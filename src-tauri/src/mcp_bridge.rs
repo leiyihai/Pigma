@@ -399,18 +399,58 @@ type Answer = Result<Value, (String, String)>;
 /// Runs tool `method` in tab `tab` and waits for the answer, or says why it
 /// couldn't
 fn run(app: &AppHandle, tab: u32, id: &str, method: &str, params: Option<&Value>) -> Result<Answer, String> {
+    run_inner(app, tab, None, id, method, params, REQUEST_TIMEOUT)
+}
+
+/// Runs a Figwright tool directly on a pinned `(tab, expected_file_key)` for the
+/// embedded Pi panel, reusing the vendored Figwright plugin runner on demand
+/// without opening a plugin window or redirecting if the active tab changes
+pub(crate) fn run_for_file(
+    app: &AppHandle,
+    tab: u32,
+    expected_file_key: &str,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Answer, String> {
+    let id = new_id();
+    run_inner(app, tab, Some(expected_file_key), &id, method, Some(&params), timeout)
+}
+
+fn run_inner(
+    app: &AppHandle,
+    tab: u32,
+    expected_file_key: Option<&str>,
+    id: &str,
+    method: &str,
+    params: Option<&Value>,
+    timeout: Duration,
+) -> Result<Answer, String> {
     const ASLEEP: &str = "This file's tab in Ligma is asleep. Select it to wake it.";
+    let tab_matches = || match expected_file_key {
+        Some(expected) => crate::tabs::file_key_of(app, tab).as_deref() == Some(expected),
+        None => true,
+    };
+    if !tab_matches() {
+        return Err("目标文件页签已关闭、重载或已切换文件，未改投其他文件".into());
+    }
     let mut params = params.cloned().unwrap_or(Value::Null);
     // The plugin then sends exported images as base64 rather than bytes,
     // which the server reads as well and which go through JSON
     if let Some(params) = params.as_object_mut() {
         params.remove("binary");
     }
-    let call = json!({ "id": id, "method": method, "params": params });
+    let call = match expected_file_key {
+        Some(expected) => json!({ "id": id, "method": method, "params": params, "expectedFileKey": expected }),
+        None => json!({ "id": id, "method": method, "params": params }),
+    };
     let start = format!("window.__ligmaMcp?.start({call}) ?? \"missing\"");
     let text = |json: String| serde_json::from_str::<String>(&json).ok();
-    let loading_until = Instant::now() + LOADING_TIMEOUT;
+    let loading_until = Instant::now() + LOADING_TIMEOUT.min(timeout);
     loop {
+        if !tab_matches() {
+            return Err("目标文件页签已关闭、重载或已切换文件，未改投其他文件".into());
+        }
         let mut started = text(eval(app, tab, &start).ok_or(ASLEEP)?);
         // Set up in the tab on its first tool call
         if started.as_deref() == Some("missing") {
@@ -427,11 +467,14 @@ fn run(app: &AppHandle, tab: u32, id: &str, method: &str, params: Option<&Value>
     // Not `??`: null means the answer isn't there yet
     let id = serde_json::to_string(id).unwrap();
     let take = format!("window.__ligmaMcp ? window.__ligmaMcp.take({id}) : \"missing\"");
-    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut wait = Duration::from_millis(5);
     while Instant::now() < deadline {
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_millis(50));
+        if !tab_matches() {
+            return Err("目标文件页签已关闭、重载或已切换文件，本次操作结果未确认，未改投其他文件".into());
+        }
         let result = eval(app, tab, &take).ok_or(ASLEEP)?;
         let answer = match serde_json::from_str::<Option<String>>(&result) {
             Ok(Some(answer)) if answer == "missing" => return Err("This file's tab in Ligma reloaded before answering".into()),
@@ -447,7 +490,7 @@ fn run(app: &AppHandle, tab: u32, id: &str, method: &str, params: Option<&Value>
             Err((field("code", "INTERNAL_ERROR"), field("message", "The plugin failed")))
         });
     }
-    Err("Tool call timed out (3 minutes)".into())
+    Err(format!("Tool call timed out ({}s)", timeout.as_secs()))
 }
 
 /// Result of `script` in tab `tab`, as JSON, or None if the tab can't run
@@ -463,126 +506,6 @@ fn eval(app: &AppHandle, tab: u32, script: &str) -> Option<String> {
     receive.recv_timeout(Duration::from_secs(30)).ok()
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn pi_canvas_snapshot(
-    app: &AppHandle,
-    tab: u32,
-    file_key: &str,
-) -> Result<Value, String> {
-    let webview = crate::tabs::scriptable(app, tab).ok_or("原生 Figwright 目标页签不可用。")?;
-    let key = json!(file_key);
-    let snapshot = format!("window.__ligmaMcp?.piCanvas.snapshot({key}) ?? null");
-    let timeout = Duration::from_millis(1200);
-    let mut value = pi_canvas_eval(&webview, snapshot.clone(), timeout)
-        .ok_or("原生 Figwright 未能及时读取目标文件。")?;
-    if value.is_null() {
-        value = pi_canvas_eval(&webview, format!("{}; {snapshot}", runner()), timeout)
-            .ok_or("原生 Figwright 未能及时读取目标文件。")?;
-    }
-    if value["ok"] != true {
-        return Err(value["error"]
-            .as_str()
-            .unwrap_or("无法核对目标文件。")
-            .into());
-    }
-
-    // Ground the scoped adapter in the actual vendored Figwright engine, not a separate MCP endpoint
-    let id = json!(new_id());
-    let start = format!(r#"window.__ligmaMcp?.start({{id:{id},method:"ping"}})"#);
-    if pi_canvas_eval(&webview, start, timeout)
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .as_deref()
-        != Some("ok")
-    {
-        return Err("Ligma 内置 Figwright 未能启动。请确认设计文件已加载后重发。".into());
-    }
-    let limit = Instant::now() + timeout;
-    while Instant::now() < limit {
-        let response = pi_canvas_eval(
-            &webview,
-            format!("window.__ligmaMcp?.take({id}) ?? null"),
-            limit.saturating_duration_since(Instant::now()),
-        );
-        match response {
-            Some(Value::Null) => std::thread::sleep(Duration::from_millis(15)),
-            Some(Value::String(raw)) => {
-                let reply: Value =
-                    serde_json::from_str(&raw).map_err(|_| "无法读取内置 Figwright 回执。")?;
-                if reply["kind"] == "tool-result"
-                    && reply["result"]["fileKey"] == file_key
-                    && reply["result"]["currentPageId"] == value["currentPage"]["id"]
-                {
-                    value["bridgeVersion"] = json!(VERSION.trim());
-                    return Ok(value);
-                }
-                break;
-            }
-            _ => break,
-        }
-    }
-    Err("无法复核内置 Figwright 的文件或页面；请在目标文件内重发。".into())
-}
-
-#[cfg(target_os = "windows")]
-fn pi_canvas_eval(webview: &Webview, script: String, timeout: Duration) -> Option<Value> {
-    let (send, receive) = mpsc::channel();
-    webview
-        .eval_with_callback(script, move |result| {
-            let _ = send.send(result);
-        })
-        .ok()?;
-    serde_json::from_str(&receive.recv_timeout(timeout).ok()?).ok()
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn pi_canvas_cancel(app: &AppHandle, tab: u32, turn: u64) {
-    if let Some(webview) = crate::tabs::scriptable(app, tab) {
-        let _ = webview.eval(format!(
-            "window.__ligmaMcp?.piCanvas.cancel({})",
-            json!(turn.to_string())
-        ));
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn pi_canvas_run(app: &AppHandle, tab: u32, id: &str, mut request: Value) -> Value {
-    let Some(webview) = crate::tabs::scriptable(app, tab) else {
-        return json!({ "ok": false, "error": "原目标页签已关闭或不可用，已停止写入。" });
-    };
-    let budget = Duration::from_secs(12);
-    let limit = Instant::now() + budget;
-    let applying = request["operation"] == "apply";
-    request["until"] = json!(now_ms().saturating_add(budget.as_millis() as u64));
-    let unknown = || {
-        json!({ "ok": false, "unknown": applying, "error": if applying {
-        "未收到完整的写入回执，结果未知。已停止，不会自动重试。"
-    } else { "原生 Figwright 读取超时或目标失效。" } })
-    };
-    let id = json!(id);
-    let start = format!("window.__ligmaMcp?.piCanvas.start({id}, {request}) ?? false");
-    match pi_canvas_eval(&webview, start, Duration::from_millis(1500)) {
-        Some(Value::Bool(true)) => {}
-        Some(Value::Bool(false)) => {
-            return json!({ "ok": false, "error": "原生 Figwright 会话已失效或正忙，未写入。" })
-        }
-        _ => return unknown(),
-    }
-    while Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(30));
-        let remain = limit.saturating_duration_since(Instant::now());
-        match pi_canvas_eval(
-            &webview,
-            format!("window.__ligmaMcp?.piCanvas.take({id}) ?? null"),
-            remain.min(Duration::from_secs(1)),
-        ) {
-            Some(Value::Null) if crate::tabs::scriptable(app, tab).is_some() => {}
-            Some(result @ Value::Object(_)) => return result,
-            _ => break,
-        }
-    }
-    unknown()
-}
-
 /// `RUNNER_JS` with the plugin's code in it
 fn runner() -> &'static str {
     static RUNNER: OnceLock<String> = OnceLock::new();
@@ -590,7 +513,6 @@ fn runner() -> &'static str {
         RUNNER_JS
             .replace("__FIND_HOST__", crate::plugins::FIND_HOST_JS)
             .replace("__PLUGIN_JS__", PLUGIN_JS)
-            .replace("__PI_CANVAS_FACTORY__", include_str!("pi_canvas_editor.js"))
     })
 }
 
@@ -718,16 +640,25 @@ __PLUGIN_JS__
     logged("end", id, answer);
   };
 
-  __PI_CANVAS_FACTORY__
   window.__ligmaMcp = {
-    piCanvas: makePiCanvas(current, ready),
-    start({ id, method, params }) {
+    start({ id, method, params, expectedFileKey }) {
       if (!ready()) return "loading";
       const found = current();
       if (found == null) {
         return window.figma == null
           ? "Figma's plugin API isn't available in this file. AI tools can only use files you can edit, once they've loaded."
           : "Figma's plugin API in this tab was closed. Reload the tab in Ligma (right-click it, then Reload) and try again.";
+      }
+      if (expectedFileKey) {
+        const urlKey = location.pathname.split("/")[2] ?? "";
+        if (urlKey && urlKey !== expectedFileKey) {
+          return "Target tab navigated to a different file";
+        }
+        try {
+          if (found.fileKey && found.fileKey !== expectedFileKey) {
+            return "Target tab navigated to a different file";
+          }
+        } catch {}
       }
       api = found;
       if (!started) {
@@ -761,7 +692,7 @@ __PLUGIN_JS__
         return JSON.stringify({ tag: BRIDGE, kind: "tool-error", id, code: "INTERNAL_ERROR", message: `The answer couldn't be sent: ${error?.message ?? error}` });
       }
     },
-    busy: () => waiting.size > 0 || window.__ligmaMcp.piCanvas.busy() || Date.now() - lastUsed < BUSY_FOR,
+    busy: () => waiting.size > 0 || Date.now() - lastUsed < BUSY_FOR,
   };
 })()"#;
 

@@ -442,8 +442,12 @@ impl PiLaunch {
         );
         if panel {
             let path = session_dir.join("panel-figwright.js");
+            let tools_path = session_dir.join("panel-figwright-tools.json");
             let source = include_str!("pi_canvas_extension.js");
-            if write_panel_extension(&session_dir, &path, source).is_ok() {
+            let tools_source = include_str!("../vendor/figwright/tools.json");
+            if write_panel_extension(&session_dir, &tools_path, tools_source).is_ok()
+                && write_panel_extension(&session_dir, &path, source).is_ok()
+            {
                 standard.extend(["-e".into(), path.to_string_lossy().into_owned()]);
             }
         }
@@ -2012,6 +2016,24 @@ async function handle(rec) {
         )
         .unwrap_err();
         assert!(err.contains("未找到"), "unexpected error: {err}");
+
+        let panel_launch = PiLaunch::resolve_with_panel(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+            true,
+        )
+        .unwrap();
+        assert!(panel_launch.args.contains(&"--no-mcp".to_string()));
+        let panel_ext = dir.join("panel-figwright.js");
+        let panel_tools = dir.join("panel-figwright-tools.json");
+        assert!(panel_ext.is_file(), "panel-figwright.js must be materialized");
+        assert!(panel_tools.is_file(), "panel-figwright-tools.json must be materialized");
+        assert!(panel_launch
+            .args
+            .windows(2)
+            .any(|w| w[0] == "-e" && Path::new(&w[1]) == panel_ext));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

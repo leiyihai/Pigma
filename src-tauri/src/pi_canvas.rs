@@ -1,334 +1,957 @@
-//! The panel's Figwright seam. A turn is bound to the editor that supplied the prompt
-//! and cannot select a different file, even if the active Ligma tab changes
+//! Embedded Pi panel's Figwright router
+//!
+//! Aligns the panel with external `@figwright/mcp`: defaults to the foreground
+//! connected file, supports explicit `list_files` / `use_file` switching across
+//! connected files, pins each dispatched call to its target `(tab, file_key)` so
+//! switching tabs mid-call never redirects it, and runs vendored Figwright plugin
+//! tools directly through `mcp_bridge::run_for_file` on demand
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use serde_json::{json, Map, Value};
+use tauri::AppHandle;
 
-use super::Owner;
+pub(super) const DIALOG: &str = "pigma:figwright:1";
+pub(super) const PROTOCOL_VERSION: &str = "0.1.0";
+const LIST_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PING_TIMEOUT: Duration = Duration::from_secs(15);
+const TOOL_TIMEOUT: Duration = Duration::from_secs(180);
 
-pub(super) const DIALOG: &str = "myfigma:canvas:1";
-const UNAVAILABLE: &str =
-    "无法连接此消息所在的可编辑 Design 文件。请打开目标文件后重发；不需要启动插件。";
-const READ_ONLY: &str =
-    "本轮没有明确授权画布写入。可发「在 A 页搭建一个界面」或「在当前页创建一个矩形」。";
-const TARGET_UNCLEAR: &str =
-    "无法唯一定位同文件内的目标页面，未写入。请使用页面的确切名称，例如「在『A』页搭建界面」。";
+const STRING_ID_FIELDS: &[&str] = &[
+    "nodeId",
+    "parentId",
+    "newParentId",
+    "pageId",
+    "root",
+    "componentId",
+    "instanceId",
+    "fromNodeId",
+];
 
-pub(super) struct Source {
+const WRITE_TOOLS: &[&str] = &[
+    "set_fills",
+    "set_text",
+    "set_text_properties",
+    "set_text_range",
+    "create_frame",
+    "set_opacity",
+    "set_visible",
+    "rename_node",
+    "delete_nodes",
+    "create_text",
+    "create_rectangle",
+    "set_corner_radius",
+    "set_strokes",
+    "move_nodes",
+    "align_nodes",
+    "create_shape",
+    "boolean_nodes",
+    "flatten_nodes",
+    "repeat_nodes",
+    "set_repeat",
+    "create_text_path",
+    "set_text_path",
+    "set_complex_stroke",
+    "create_vector",
+    "set_vector",
+    "outline_stroke",
+    "set_position",
+    "resize_nodes",
+    "set_auto_layout",
+    "set_layout_props",
+    "set_layout_grids",
+    "set_blend_mode",
+    "set_mask",
+    "set_arc",
+    "set_constraints",
+    "rotate_nodes",
+    "flip_nodes",
+    "lock_nodes",
+    "unlock_nodes",
+    "clone_node",
+    "set_effects",
+    "create_paint_style",
+    "create_text_style",
+    "create_effect_style",
+    "create_grid_style",
+    "update_paint_style",
+    "update_text_style",
+    "update_effect_style",
+    "apply_style_to_node",
+    "import_style",
+    "delete_style",
+    "create_variable_collection",
+    "update_variable_collection",
+    "add_variable_mode",
+    "create_variable",
+    "set_variable_value",
+    "bind_variable_to_node",
+    "bind_variable_to_paint",
+    "import_variable",
+    "set_node_variable_mode",
+    "rename_variable",
+    "set_variable_code_syntax",
+    "delete_variable",
+    "delete_variable_mode",
+    "delete_variable_collection",
+    "group_nodes",
+    "ungroup_nodes",
+    "reparent_nodes",
+    "reorder_nodes",
+    "find_replace_text",
+    "batch_rename_nodes",
+    "add_page",
+    "delete_page",
+    "rename_page",
+    "navigate_to_page",
+    "set_reactions",
+    "remove_reactions",
+    "update_flows",
+    "swap_component",
+    "set_instance_properties",
+    "add_component_property",
+    "bind_component_property",
+    "edit_component_property",
+    "delete_component_property",
+    "detach_instance",
+    "import_image",
+    "set_image_fill",
+    "import_svg",
+    "create_ellipse",
+    "create_component",
+    "create_section",
+    "create_instance",
+    "combine_as_variants",
+    "apply_animation_style",
+    "remove_animation_style",
+    "apply_manual_keyframe_track",
+    "remove_manual_keyframe_track",
+    "set_timeline_duration",
+    "batch",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConnectedFile {
+    pub tab: u32,
+    pub file_key: String,
+    pub name: String,
+    pub shown: bool,
+}
+
+pub(super) trait FigwrightHost: Send + Sync + 'static {
+    fn connected_files(&self) -> Vec<ConnectedFile>;
+    fn run_tool(
+        &self,
+        tab: u32,
+        expected_file_key: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Result<Value, (String, String)>, String>;
+}
+
+pub(super) struct TauriFigwrightHost {
     app: AppHandle,
-    tab: u32,
+}
+
+impl TauriFigwrightHost {
+    pub(super) fn new(app: AppHandle) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+impl FigwrightHost for TauriFigwrightHost {
+    fn connected_files(&self) -> Vec<ConnectedFile> {
+        crate::tabs::editor_files(&self.app)
+            .into_iter()
+            .map(|file| ConnectedFile {
+                tab: file.tab,
+                file_key: file.key,
+                name: file.name,
+                shown: file.shown,
+            })
+            .collect()
+    }
+
+    fn run_tool(
+        &self,
+        tab: u32,
+        expected_file_key: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Result<Value, (String, String)>, String> {
+        crate::mcp_bridge::run_for_file(&self.app, tab, expected_file_key, method, params, timeout)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BoundFile {
+    session_id: String,
     file_key: String,
-    generation: u64,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Page {
-    id: String,
-    name: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Document {
-    bridge_version: String,
-    epoch: f64,
     file_name: String,
-    current_page: Page,
-    pages: Vec<Page>,
-    writable: bool,
-}
-
-impl Source {
-    pub(super) fn capture(app: &AppHandle) -> Option<Self> {
-        let (tab, generation) = {
-            let owner = app.try_state::<Owner>()?;
-            let placement = owner.0.lock().unwrap();
-            (placement.tab?, placement.generation)
-        };
-        if !crate::tabs::pi_panel_source(app, tab) {
-            return None;
-        }
-        let file_key = crate::tabs::file_key_of(app, tab)?;
-        Some(Self {
-            app: app.clone(),
-            tab,
-            generation,
-            file_key,
-        })
-    }
-
-    fn document(&self) -> Result<Document, String> {
-        let document = crate::mcp_bridge::pi_canvas_snapshot(&self.app, self.tab, &self.file_key)?;
-        // A pending snapshot must not authorize a destination after the panel moved
-        let owner = self.app.state::<Owner>();
-        let placement = owner.0.lock().unwrap();
-        if placement.tab != Some(self.tab) || placement.generation != self.generation {
-            return Err(UNAVAILABLE.into());
-        }
-        serde_json::from_value(document).map_err(|_| UNAVAILABLE.into())
-    }
 }
 
 #[derive(Default)]
-struct Transaction {
-    next: u32,
-    confirmed: Vec<Value>,
-    stopped: Option<Value>,
+struct RouterState {
+    bound: Option<BoundFile>,
+    last_shown_key: Option<String>,
 }
 
-pub(super) struct Turn {
-    id: u64,
-    source: Option<Source>,
-    document: Result<Document, String>,
-    authorized: Result<Page, &'static str>,
-    closed: AtomicBool,
-    transaction: Mutex<Transaction>,
+struct ProbedFile {
+    file: ConnectedFile,
+    session_id: String,
+    file_name: String,
+    current_page: Option<Value>,
+    error: Option<String>,
 }
 
-impl Turn {
-    pub(super) fn begin(id: u64, source: Option<Source>, prompt: &str) -> Arc<Self> {
-        let document = source
+pub(super) struct FigwrightSession {
+    state: Mutex<RouterState>,
+    request_seq: AtomicU64,
+}
+
+impl Default for FigwrightSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FigwrightSession {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Mutex::new(RouterState::default()),
+            request_seq: AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn reset(&self) {
+        let mut guard = self.state.lock().unwrap();
+        guard.bound = None;
+        guard.last_shown_key = None;
+    }
+
+    pub(super) fn call(&self, host: &Arc<dyn FigwrightHost>, input: &Value) -> Value {
+        let Some(tool) = input.get("tool").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return failure("INVALID_PARAMS", "缺少 Figwright 工具名称");
+        };
+        let raw_params = input
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let params = normalize_id_args(raw_params);
+
+        match tool {
+            "list_files" => self.handle_list_files(host),
+            "use_file" => self.handle_use_file(host, &params),
+            "ping" => self.handle_ping(host),
+            _ => self.handle_plugin_tool(host, tool, params),
+        }
+    }
+
+    fn next_request_id(&self) -> String {
+        let seq = self.request_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        format!("pigma-req-{ms}-{seq}")
+    }
+
+    fn session_id_for(file_key: &str) -> String {
+        format!("pigma-{file_key}")
+    }
+
+    fn remember_shown(&self, files: &[ConnectedFile]) {
+        if let Some(shown) = files.iter().find(|file| file.shown) {
+            self.state.lock().unwrap().last_shown_key = Some(shown.file_key.clone());
+        }
+    }
+
+    fn default_routed_key(&self, files: &[ConnectedFile]) -> Option<String> {
+        if let Some(shown) = files.iter().find(|file| file.shown) {
+            return Some(shown.file_key.clone());
+        }
+        let last = self.state.lock().unwrap().last_shown_key.clone();
+        if let Some(last_key) = last {
+            if files.iter().any(|file| file.file_key == last_key) {
+                return Some(last_key);
+            }
+        }
+        if files.len() == 1 {
+            return Some(files[0].file_key.clone());
+        }
+        None
+    }
+
+    fn probe_connected(&self, host: &Arc<dyn FigwrightHost>) -> Vec<ProbedFile> {
+        let files = host.connected_files();
+        self.remember_shown(&files);
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let handles: Vec<_> = files
+            .into_iter()
+            .map(|file| {
+                let host = Arc::clone(host);
+                std::thread::spawn(move || probe_one(&host, file))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    }
+
+    fn format_files(&self, probed: &[ProbedFile]) -> Value {
+        let files: Vec<ConnectedFile> = probed.iter().map(|entry| entry.file.clone()).collect();
+        let routed_key = self.default_routed_key(&files);
+        let bound_key = self
+            .state
+            .lock()
+            .unwrap()
+            .bound
             .as_ref()
-            .ok_or_else(|| UNAVAILABLE.into())
-            .and_then(Source::document);
-        let authorized = match &document {
-            Ok(doc) if doc.writable => authorize(doc, prompt).cloned(),
-            Ok(_) => Err("原目标文件不可写。"),
-            Err(_) => Err(UNAVAILABLE),
-        };
-        Arc::new(Self {
-            id,
-            source,
-            document,
-            authorized,
-            closed: AtomicBool::new(false),
-            transaction: Mutex::new(Transaction::default()),
-        })
-    }
-
-    pub(super) fn close(&self) {
-        if !self.closed.swap(true, Ordering::AcqRel) {
-            if let Some(source) = &self.source {
-                crate::mcp_bridge::pi_canvas_cancel(&source.app, source.tab, self.id);
-            }
+            .map(|b| b.file_key.clone());
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for entry in probed {
+            *counts.entry(entry.file_name.as_str()).or_insert(0) += 1;
         }
-    }
-
-    pub(super) fn call(&self, input: &Value) -> Value {
-        if !input.as_object().is_some_and(|args| {
-            args.keys()
-                .all(|key| matches!(key.as_str(), "operation" | "operations"))
-        }) {
-            return failure("画布调用不能指定文件或改投页面。");
-        }
-        let Ok(mut tx) = self.transaction.try_lock() else {
-            return failure("已有画布调用正在执行，请等待结果后再操作。");
-        };
-        if self.closed.load(Ordering::Acquire) {
-            let mut reply = failure("本轮画布操作已停止。");
-            reply["confirmed"] = json!(tx.confirmed);
-            return reply;
-        }
-        let document = match &self.document {
-            Ok(document) => document,
-            Err(error) => return failure(error),
-        };
-        let Some(source) = &self.source else {
-            return failure(UNAVAILABLE);
-        };
-        let operation = input.get("operation").and_then(Value::as_str);
-        if operation == Some("inspect") {
-            return json!({
-                "ok": true, "bridgeVersion": document.bridge_version, "fileName": document.file_name,
-                "currentPage": document.current_page,
-                "pages": document.pages, "writable": document.writable,
-                "writeTarget": self.authorized.as_ref().ok(), "writeBlocker": self.authorized.as_ref().err(),
-            });
-        }
-        let applying = operation == Some("apply");
-        let (page, operations) = match operation {
-            Some("read") => (
-                self.authorized.as_ref().unwrap_or(&document.current_page),
-                None,
-            ),
-            Some("apply") => {
-                if let Some(stopped) = &tx.stopped {
-                    return stopped.clone();
-                }
-                let page = match &self.authorized {
-                    Ok(page) => page,
-                    Err(reason) => return failure(reason),
-                };
-                let Some(entries) = input["operations"]
-                    .as_array()
-                    .filter(|v| !v.is_empty() && v.len() <= 32)
-                else {
-                    return failure("每次需要提交 1 至 32 项画布操作。");
-                };
-                if tx.confirmed.len() + entries.len() > 96 {
-                    return failure("本轮画布修改已达上限，请重新发送后续指令。");
-                }
-                (page, Some(entries))
-            }
-            _ => return failure("此版本不支持该画布操作。"),
-        };
-        tx.next += 1;
-        let request_id = format!("{}:{}", self.id, tx.next);
-        let mut reply = crate::mcp_bridge::pi_canvas_run(
-            &source.app,
-            source.tab,
-            &request_id,
-            json!({
-                "operation": operation, "operations": operations, "turn": self.id.to_string(),
-                "fileKey": source.file_key, "epoch": document.epoch, "pageId": page.id,
-            }),
-        );
-        if applying {
-            let requested = operations.map_or(0, Vec::len);
-            if let Some(confirmed) = reply["confirmed"]
-                .as_array()
-                .filter(|items| items.len() <= requested)
-            {
-                tx.confirmed.extend(confirmed.iter().cloned());
-            }
-            if reply["ok"] == true && reply["confirmed"].as_array().map(Vec::len) != Some(requested)
-            {
-                reply = json!({ "ok": false, "unknown": true, "error": "无法确认全部写入结果，已停止且不重试。" });
-            }
-            if reply["ok"] != true {
-                reply["confirmed"] = json!(tx.confirmed);
-                tx.stopped = Some(reply.clone());
-            }
-        }
-        reply
-    }
-}
-
-// A model may propose operations, but only the original user's imperative authorizes writing
-fn authorize<'a>(document: &'a Document, prompt: &str) -> Result<&'a Page, &'static str> {
-    let prompt = strip_lead(prompt.trim(), &["/skill:ui-design-figma"]);
-    if [
-        "只读",
-        "仅查看",
-        "不要",
-        "不许",
-        "先别",
-        "不修改",
-        "怎么",
-        "如何",
-        "跨文件",
-        "另一个文件",
-        "其他文件",
-        "另一个稿",
-        "https://",
-        "```",
-    ]
-    .iter()
-    .any(|word| prompt.contains(word))
-    {
-        return Err(READ_ONLY);
-    }
-    let line = prompt.lines().next().unwrap_or_default();
-    let line = strip_lead(line, &["请", "帮我", "麻烦", "现在"]);
-    if let Some(scoped) = line.strip_prefix('在').map(str::trim_start) {
-        let (name, action, quoted) = page_clause(scoped).ok_or(TARGET_UNCLEAR)?;
-        if !edit_action(action) {
-            return Err(READ_ONLY);
-        }
-        if action
-            .match_indices('在')
-            .any(|(i, _)| page_clause(action[i + '在'.len_utf8()..].trim_start()).is_some())
-        {
-            return Err(TARGET_UNCLEAR);
-        }
-        if !quoted && ["当前", "现在的", "本"].contains(&name) {
-            return Ok(&document.current_page);
-        }
-        let mut matches = document.pages.iter().filter(|page| page.name == name);
-        let page = matches.next().ok_or(TARGET_UNCLEAR)?;
-        return if matches.next().is_some() {
-            Err(TARGET_UNCLEAR)
-        } else {
-            Ok(page)
-        };
-    }
-    if edit_action(line)
-        && [
-            "Figma",
-            "画布",
-            "界面",
-            "图层",
-            "矩形",
-            "设计稿",
-            "框架",
-            "当前页",
-        ]
-        .iter()
-        .any(|word| line.contains(word))
-        && !["文件", "页", "在", "到", "另一", "其他"]
+        let version = crate::mcp_bridge::VERSION.trim();
+        let items: Vec<Value> = probed
             .iter()
-            .any(|word| line.contains(word))
-    {
-        return Ok(&document.current_page);
+            .map(|entry| {
+                let mut obj = Map::new();
+                obj.insert("sessionId".into(), json!(entry.session_id));
+                obj.insert("fileName".into(), json!(entry.file_name));
+                obj.insert(
+                    "currentPage".into(),
+                    entry.current_page.clone().unwrap_or(Value::Null),
+                );
+                obj.insert("pluginVersion".into(), json!(version));
+                obj.insert(
+                    "routed".into(),
+                    json!(routed_key.as_deref() == Some(entry.file.file_key.as_str())),
+                );
+                obj.insert(
+                    "bound".into(),
+                    json!(bound_key.as_deref() == Some(entry.file.file_key.as_str())),
+                );
+                if counts.get(entry.file_name.as_str()).copied().unwrap_or(0) > 1 {
+                    obj.insert("duplicateName".into(), json!(true));
+                }
+                if let Some(error) = &entry.error {
+                    obj.insert("error".into(), json!(error));
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        json!(items)
     }
-    Err(READ_ONLY)
-}
 
-fn strip_lead<'a>(mut text: &'a str, words: &[&str]) -> &'a str {
-    while let Some(rest) = words.iter().find_map(|word| text.strip_prefix(word)) {
-        text = rest.trim_start();
-    }
-    text
-}
-
-fn edit_action(text: &str) -> bool {
-    let text = strip_lead(text.trim_start(), &["随便", "请", "帮我", "简单地", "直接"]);
-    [
-        "搭建",
-        "搭个",
-        "搭一个",
-        "创建",
-        "新建",
-        "新增",
-        "加个",
-        "加一个",
-        "画个",
-        "修改",
-        "改一下",
-        "重命名",
-    ]
-    .iter()
-    .any(|word| text.starts_with(word))
-        || text
-            .strip_prefix('把')
-            .is_some_and(|rest| rest.contains("改成"))
-}
-
-fn page_clause(text: &str) -> Option<(&str, &str, bool)> {
-    for (open, close) in [('「', '」'), ('『', '』'), ('“', '”'), ('"', '"')] {
-        if let Some(rest) = text.strip_prefix(open) {
-            let (name, tail) = rest.split_once(close)?;
-            let tail = tail.trim_start();
-            let tail = tail
-                .strip_prefix("页面")
-                .or_else(|| tail.strip_prefix('页'))
-                .unwrap_or(tail);
-            return Some((name, tail, true));
+    fn bound_json(&self) -> Value {
+        match self.state.lock().unwrap().bound.as_ref() {
+            Some(bound) => json!({
+                "sessionId": bound.session_id,
+                "fileName": bound.file_name,
+            }),
+            None => Value::Null,
         }
     }
-    text.match_indices('页').find_map(|(pos, _)| {
-        let tail = text[pos..]
-            .strip_prefix("页面")
-            .or_else(|| text[pos..].strip_prefix('页'))?;
-        edit_action(tail).then(|| (text[..pos].trim(), tail, false))
-    })
+
+    fn handle_list_files(&self, host: &Arc<dyn FigwrightHost>) -> Value {
+        let probed = self.probe_connected(host);
+        success(json!({ "files": self.format_files(&probed) }))
+    }
+
+    fn handle_use_file(&self, host: &Arc<dyn FigwrightHost>, params: &Value) -> Value {
+        let release = params
+            .get("release")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let file_name = params
+            .get("fileName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if release {
+            self.state.lock().unwrap().bound = None;
+            let probed = self.probe_connected(host);
+            return success(json!({
+                "bound": Value::Null,
+                "files": self.format_files(&probed),
+            }));
+        }
+
+        if session_id.is_none() && file_name.is_none() {
+            return failure(
+                "INVALID_PARAMS",
+                "use_file needs either fileName, sessionId, or release: true",
+            );
+        }
+
+        let probed = self.probe_connected(host);
+        if probed.is_empty() {
+            return failure(
+                "NO_FILE",
+                "当前没有已连接的 Figma 编辑文件。请打开一个可编辑文件后再调用 use_file（无需手动启动插件）。",
+            );
+        }
+
+        let chosen = if let Some(target_sid) = session_id {
+            match probed.iter().find(|entry| entry.session_id == target_sid) {
+                Some(entry) => entry,
+                None => {
+                    return failure(
+                        "FILE_NOT_FOUND",
+                        &format!(
+                            "未找到已连接会话 {target_sid}。当前已连接：{}",
+                            describe_probed(&probed)
+                        ),
+                    );
+                }
+            }
+        } else {
+            let target_name = file_name.unwrap();
+            let matches: Vec<&ProbedFile> = probed
+                .iter()
+                .filter(|entry| entry.file_name == target_name)
+                .collect();
+            match matches.as_slice() {
+                [] => {
+                    return failure(
+                        "FILE_NOT_FOUND",
+                        &format!(
+                            "未找到名为「{target_name}」的已连接文件。当前已连接：{}",
+                            describe_probed(&probed)
+                        ),
+                    );
+                }
+                [only] => *only,
+                many => {
+                    let choices = many
+                        .iter()
+                        .map(|entry| {
+                            let page = entry
+                                .current_page
+                                .as_ref()
+                                .and_then(|p| p.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("?");
+                            format!("{} (page {page})", entry.session_id)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return failure(
+                        "AMBIGUOUS_FILE",
+                        &format!(
+                            "「{target_name}」匹配到 {} 个已打开文件，请使用 sessionId 显式选择：{choices}",
+                            many.len()
+                        ),
+                    );
+                }
+            }
+        };
+
+        self.state.lock().unwrap().bound = Some(BoundFile {
+            session_id: chosen.session_id.clone(),
+            file_key: chosen.file.file_key.clone(),
+            file_name: chosen.file_name.clone(),
+        });
+
+        success(json!({
+            "bound": self.bound_json(),
+            "files": self.format_files(&probed),
+        }))
+    }
+
+    fn resolve_target(&self, host: &Arc<dyn FigwrightHost>) -> Result<(ConnectedFile, usize), (String, String)> {
+        let files = host.connected_files();
+        self.remember_shown(&files);
+        let bound = self.state.lock().unwrap().bound.clone();
+        if let Some(bound) = bound {
+            if let Some(file) = files.iter().find(|f| f.file_key == bound.file_key).cloned() {
+                return Ok((file, files.len()));
+            }
+            return Err((
+                "TARGET_DISCONNECTED".into(),
+                format!(
+                    "已选定的目标文件「{}」({}) 已关闭、休眠或断开连接，未改投其他文件。请重新打开该文件，或调用 list_files / use_file 切换目标（或 use_file({{ release: true }}) 回到当前前台文件）。",
+                    bound.file_name, bound.session_id
+                ),
+            ));
+        }
+
+        if files.is_empty() {
+            return Err((
+                "NO_FILE".into(),
+                "当前没有已连接的 Figma 编辑文件。请打开一个可编辑的 Figma 文件后重试（无需手动启动插件）。".into(),
+            ));
+        }
+
+        if let Some(key) = self.default_routed_key(&files) {
+            if let Some(file) = files.iter().find(|f| f.file_key == key).cloned() {
+                return Ok((file, files.len()));
+            }
+        }
+
+        let names = files
+            .iter()
+            .map(|f| format!("{} ({})", f.name, Self::session_id_for(&f.file_key)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err((
+            "AMBIGUOUS_FILE".into(),
+            format!("当前没有处于前台的编辑文件，且存在多个已连接文件：{names}。请先切到目标文件，或调用 use_file 指定目标。"),
+        ))
+    }
+
+    fn handle_ping(&self, host: &Arc<dyn FigwrightHost>) -> Value {
+        let version = crate::mcp_bridge::VERSION.trim();
+        let bound = self.bound_json();
+        let (target, file_count) = match self.resolve_target(host) {
+            Ok(resolved) => resolved,
+            Err((code, message)) if code == "NO_FILE" => {
+                return success(json!({
+                    "ok": true,
+                    "serverVersion": version,
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "pluginConnected": false,
+                    "fileCount": 0,
+                    "bound": bound,
+                    "message": message,
+                }));
+            }
+            Err((code, message)) => return failure(&code, &message),
+        };
+
+        match host.run_tool(target.tab, &target.file_key, "ping", json!({}), PING_TIMEOUT) {
+            Ok(Ok(mut result)) => {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("ok".into(), json!(true));
+                    obj.insert("serverVersion".into(), json!(version));
+                    obj.insert("protocolVersion".into(), json!(PROTOCOL_VERSION));
+                    obj.insert("pluginConnected".into(), json!(true));
+                    obj.insert("sessionId".into(), json!(Self::session_id_for(&target.file_key)));
+                    obj.insert("fileName".into(), json!(target.name));
+                    obj.insert("fileCount".into(), json!(file_count));
+                    obj.insert("bound".into(), bound);
+                }
+                success(result)
+            }
+            Ok(Err((code, message))) => failure(&code, &message),
+            Err(message) => failure("BRIDGE_ERROR", &message),
+        }
+    }
+
+    fn handle_plugin_tool(
+        &self,
+        host: &Arc<dyn FigwrightHost>,
+        tool: &str,
+        mut params: Value,
+    ) -> Value {
+        let (target, _) = match self.resolve_target(host) {
+            Ok(resolved) => resolved,
+            Err((code, message)) => return failure(&code, &message),
+        };
+
+        if WRITE_TOOLS.contains(&tool) {
+            if let Some(obj) = params.as_object_mut() {
+                obj.entry("requestId".to_string())
+                    .or_insert_with(|| Value::String(self.next_request_id()));
+            }
+        }
+
+        // Dispatch is pinned to the resolved `(target.tab, target.file_key)`; switching tabs
+        // while this call is in flight cannot redirect it to another file
+        match host.run_tool(target.tab, &target.file_key, tool, params, TOOL_TIMEOUT) {
+            Ok(Ok(result)) => success(result),
+            Ok(Err((code, message))) => failure(&code, &message),
+            Err(message) => failure("BRIDGE_ERROR", &message),
+        }
+    }
 }
 
-pub(super) fn failure(error: &str) -> Value {
-    json!({ "ok": false, "error": error })
+fn probe_one(host: &Arc<dyn FigwrightHost>, file: ConnectedFile) -> ProbedFile {
+    let session_id = FigwrightSession::session_id_for(&file.file_key);
+    match host.run_tool(
+        file.tab,
+        &file.file_key,
+        "list_files",
+        json!({}),
+        LIST_PROBE_TIMEOUT,
+    ) {
+        Ok(Ok(value)) => {
+            let entry = value
+                .get("files")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first());
+            let file_name = entry
+                .and_then(|e| e.get("fileName"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| file.name.clone());
+            let current_page = entry.and_then(|e| e.get("currentPage")).cloned();
+            ProbedFile {
+                file,
+                session_id,
+                file_name,
+                current_page,
+                error: None,
+            }
+        }
+        Ok(Err((_, message))) | Err(message) => ProbedFile {
+            file_name: file.name.clone(),
+            file,
+            session_id,
+            current_page: None,
+            error: Some(message),
+        },
+    }
+}
+
+fn describe_probed(probed: &[ProbedFile]) -> String {
+    probed
+        .iter()
+        .map(|entry| format!("「{}」({})", entry.file_name, entry.session_id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Normalizes Figma URL-style hyphen node IDs (`123-456` -> `123:456`), matching `@figwright/mcp`
+fn normalize_node_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains(':') {
+        return trimmed.to_string();
+    }
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() == 2
+        && !parts[0].is_empty()
+        && !parts[1].is_empty()
+        && parts[0].chars().all(|c| c.is_ascii_digit())
+        && parts[1].chars().all(|c| c.is_ascii_digit())
+    {
+        return format!("{}:{}", parts[0], parts[1]);
+    }
+    trimmed.to_string()
+}
+
+fn normalize_id_args(mut value: Value) -> Value {
+    let Some(obj) = value.as_object_mut() else {
+        return value;
+    };
+    for field in STRING_ID_FIELDS {
+        if let Some(raw) = obj.get(*field).and_then(Value::as_str).map(str::to_owned) {
+            let normalized = normalize_node_id(&raw);
+            if normalized != raw {
+                obj.insert((*field).to_string(), Value::String(normalized));
+            }
+        }
+    }
+    if let Some(ids) = obj.get_mut("nodeIds").and_then(Value::as_array_mut) {
+        for item in ids.iter_mut() {
+            if let Some(raw) = item.as_str() {
+                let normalized = normalize_node_id(raw);
+                if normalized != raw {
+                    *item = Value::String(normalized);
+                }
+            }
+        }
+    }
+    if let Some(ops) = obj.get_mut("ops").and_then(Value::as_array_mut) {
+        for op in ops.iter_mut() {
+            if let Some(params) = op.as_object_mut().and_then(|o| o.get_mut("params")) {
+                let taken = std::mem::replace(params, Value::Null);
+                *params = normalize_id_args(taken);
+            }
+        }
+    }
+    value
+}
+
+pub(super) fn success(result: Value) -> Value {
+    json!({ "ok": true, "result": result })
+}
+
+pub(super) fn failure(code: &str, error: &str) -> Value {
+    json!({ "ok": false, "code": code, "error": error })
+}
+
+/// Validates that the vendored tool catalog matches the vendored Figwright plugin version
+#[cfg(test)]
+fn vendored_tools_catalog() -> Value {
+    serde_json::from_str(include_str!("../vendor/figwright/tools.json")).expect("valid tools.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Barrier;
+
+    struct FakeHost {
+        files: Mutex<Vec<ConnectedFile>>,
+        calls: Mutex<Vec<(u32, String, String, Value)>>,
+        pages: Mutex<HashMap<String, (String, Value)>>,
+        on_call: Mutex<Option<Box<dyn Fn(u32, &str, &str, &Value) -> Result<Result<Value, (String, String)>, String> + Send>>>,
+    }
+
+    impl FakeHost {
+        fn new(files: Vec<ConnectedFile>) -> Arc<Self> {
+            Arc::new(Self {
+                files: Mutex::new(files),
+                calls: Mutex::new(Vec::new()),
+                pages: Mutex::new(HashMap::new()),
+                on_call: Mutex::new(None),
+            })
+        }
+
+        fn set_page(&self, file_key: &str, file_name: &str, page_id: &str, page_name: &str) {
+            self.pages.lock().unwrap().insert(
+                file_key.to_string(),
+                (
+                    file_name.to_string(),
+                    json!({ "id": page_id, "name": page_name }),
+                ),
+            );
+        }
+    }
+
+    impl FigwrightHost for FakeHost {
+        fn connected_files(&self) -> Vec<ConnectedFile> {
+            self.files.lock().unwrap().clone()
+        }
+
+        fn run_tool(
+            &self,
+            tab: u32,
+            expected_file_key: &str,
+            method: &str,
+            params: Value,
+            _timeout: Duration,
+        ) -> Result<Result<Value, (String, String)>, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((tab, expected_file_key.to_string(), method.to_string(), params.clone()));
+            if let Some(cb) = self.on_call.lock().unwrap().as_ref() {
+                return cb(tab, expected_file_key, method, &params);
+            }
+            if method == "list_files" {
+                let pages = self.pages.lock().unwrap();
+                let (name, page) = pages
+                    .get(expected_file_key)
+                    .cloned()
+                    .unwrap_or_else(|| ("Untitled".into(), json!({ "id": "0:1", "name": "Page 1" })));
+                return Ok(Ok(json!({
+                    "files": [{ "fileKey": null, "fileName": name, "currentPage": page }]
+                })));
+            }
+            if method == "ping" {
+                return Ok(Ok(json!({
+                    "apiVersion": "1.0.0",
+                    "editorType": "figma",
+                    "currentPageId": "0:1",
+                    "currentPageName": "Page 1",
+                    "fileKey": expected_file_key
+                })));
+            }
+            Ok(Ok(json!({ "echoMethod": method, "echoParams": params, "fileKey": expected_file_key, "tab": tab })))
+        }
+    }
+
+    #[test]
+    fn vendored_tools_match_plugin_version_and_expose_full_figwright_contract() {
+        let catalog = vendored_tools_catalog();
+        assert_eq!(
+            catalog["version"].as_str(),
+            Some(crate::mcp_bridge::VERSION.trim()),
+            "tools.json version must match vendored Figwright plugin VERSION"
+        );
+        let tools = catalog["tools"].as_array().unwrap();
+        let names: HashSet<&str> = tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for required in [
+            "ping",
+            "list_files",
+            "use_file",
+            "get_pages",
+            "get_document",
+            "get_node",
+            "get_nodes_info",
+            "get_local_components",
+            "create_instance",
+            "swap_component",
+            "set_instance_properties",
+            "add_page",
+            "navigate_to_page",
+            "get_screenshot",
+            "batch",
+        ] {
+            assert!(names.contains(required), "missing Figwright tool {required}");
+        }
+        assert!(
+            !names.contains("figwright_canvas"),
+            "legacy restricted figwright_canvas tool must not exist"
+        );
+    }
+
+    #[test]
+    fn defaults_to_foreground_file_and_switches_across_connected_files_via_use_file() {
+        let host = FakeHost::new(vec![
+            ConnectedFile { tab: 1, file_key: "fileA".into(), name: "Design Draft".into(), shown: true },
+            ConnectedFile { tab: 2, file_key: "fileB".into(), name: "Component Library".into(), shown: false },
+        ]);
+        host.set_page("fileA", "Design Draft", "1:1", "测试页面");
+        host.set_page("fileB", "Component Library", "2:1", "Buttons");
+        let host_dyn: Arc<dyn FigwrightHost> = host.clone();
+        let session = FigwrightSession::new();
+
+        // Default call targets foreground fileA without needing use_file
+        let res = session.call(&host_dyn, &json!({ "tool": "get_pages", "params": {} }));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["result"]["fileKey"], "fileA");
+
+        // list_files reports both connected files and marks fileA as routed
+        let list = session.call(&host_dyn, &json!({ "tool": "list_files", "params": {} }));
+        assert_eq!(list["ok"], true);
+        let files = list["result"]["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["fileName"], "Design Draft");
+        assert_eq!(files[0]["routed"], true);
+        assert_eq!(files[0]["bound"], false);
+        assert_eq!(files[1]["fileName"], "Component Library");
+        assert_eq!(files[1]["routed"], false);
+
+        // Claim component library by fileName -> subsequent reads go to fileB even though fileA is shown
+        let claim = session.call(&host_dyn, &json!({
+            "tool": "use_file",
+            "params": { "fileName": "Component Library" }
+        }));
+        assert_eq!(claim["ok"], true);
+        assert_eq!(claim["result"]["bound"]["sessionId"], "pigma-fileB");
+
+        let comps = session.call(&host_dyn, &json!({
+            "tool": "get_local_components",
+            "params": { "nodeId": "2-1" }
+        }));
+        assert_eq!(comps["ok"], true);
+        assert_eq!(comps["result"]["fileKey"], "fileB");
+        // URL hyphen id normalized to colon id
+        assert_eq!(comps["result"]["echoParams"]["nodeId"], "2:1");
+
+        // Switch back to foreground file via release: true
+        let released = session.call(&host_dyn, &json!({
+            "tool": "use_file",
+            "params": { "release": true }
+        }));
+        assert_eq!(released["ok"], true);
+        assert!(released["result"]["bound"].is_null());
+
+        // Write tool targets fileA and attaches requestId without any keyword authorization
+        let inst = session.call(&host_dyn, &json!({
+            "tool": "create_instance",
+            "params": { "componentId": "9-10", "parentId": "1-1" }
+        }));
+        assert_eq!(inst["ok"], true);
+        assert_eq!(inst["result"]["fileKey"], "fileA");
+        assert_eq!(inst["result"]["echoParams"]["componentId"], "9:10");
+        assert_eq!(inst["result"]["echoParams"]["parentId"], "1:1");
+        assert!(inst["result"]["echoParams"]["requestId"].as_str().is_some());
+    }
+
+    #[test]
+    fn duplicate_file_names_require_session_id_and_disconnected_bound_file_never_falls_back() {
+        let host = FakeHost::new(vec![
+            ConnectedFile { tab: 1, file_key: "dup1".into(), name: "Shared Name".into(), shown: true },
+            ConnectedFile { tab: 2, file_key: "dup2".into(), name: "Shared Name".into(), shown: false },
+        ]);
+        host.set_page("dup1", "Shared Name", "1:1", "Page A");
+        host.set_page("dup2", "Shared Name", "2:1", "Page B");
+        let host_dyn: Arc<dyn FigwrightHost> = host.clone();
+        let session = FigwrightSession::new();
+
+        let list = session.call(&host_dyn, &json!({ "tool": "list_files", "params": {} }));
+        assert_eq!(list["result"]["files"][0]["duplicateName"], true);
+        assert_eq!(list["result"]["files"][1]["duplicateName"], true);
+
+        // Claiming by ambiguous fileName fails clearly
+        let ambig = session.call(&host_dyn, &json!({
+            "tool": "use_file",
+            "params": { "fileName": "Shared Name" }
+        }));
+        assert_eq!(ambig["ok"], false);
+        assert_eq!(ambig["code"], "AMBIGUOUS_FILE");
+        assert!(ambig["error"].as_str().unwrap().contains("pigma-dup2"));
+
+        // Claiming by sessionId succeeds unambiguously
+        let ok = session.call(&host_dyn, &json!({
+            "tool": "use_file",
+            "params": { "sessionId": "pigma-dup2" }
+        }));
+        assert_eq!(ok["ok"], true);
+
+        // Close/disconnect dup2 -> tool call MUST fail explicitly and NOT fall back to dup1
+        host.files.lock().unwrap().retain(|f| f.file_key != "dup2");
+        let calls_before = host.calls.lock().unwrap().len();
+        let err = session.call(&host_dyn, &json!({ "tool": "get_pages", "params": {} }));
+        assert_eq!(err["ok"], false);
+        assert_eq!(err["code"], "TARGET_DISCONNECTED");
+        assert_eq!(
+            host.calls.lock().unwrap().len(),
+            calls_before,
+            "disconnected bound file must never dispatch to another open file"
+        );
+    }
+
+    #[test]
+    fn inflight_call_stays_pinned_when_user_switches_tabs_mid_call() {
+        let host = FakeHost::new(vec![
+            ConnectedFile { tab: 10, file_key: "fileOne".into(), name: "One".into(), shown: true },
+            ConnectedFile { tab: 20, file_key: "fileTwo".into(), name: "Two".into(), shown: false },
+        ]);
+        let entered = Arc::new(Barrier::new(2));
+        let proceed = Arc::new(Barrier::new(2));
+        let entered_cb = Arc::clone(&entered);
+        let proceed_cb = Arc::clone(&proceed);
+        *host.on_call.lock().unwrap() = Some(Box::new(move |tab, key, method, _params| {
+            entered_cb.wait();
+            proceed_cb.wait();
+            Ok(Ok(json!({ "tab": tab, "fileKey": key, "method": method })))
+        }));
+
+        let session = Arc::new(FigwrightSession::new());
+        let session_bg = Arc::clone(&session);
+        let host_bg: Arc<dyn FigwrightHost> = host.clone();
+        let handle = std::thread::spawn(move || {
+            session_bg.call(&host_bg, &json!({ "tool": "swap_component", "params": { "instanceId": "1:2", "componentId": "3:4" } }))
+        });
+
+        // Wait until the call is in flight on tab 10 (fileOne), then switch foreground tab to tab 20 (fileTwo)
+        entered.wait();
+        {
+            let mut files = host.files.lock().unwrap();
+            files[0].shown = false;
+            files[1].shown = true;
+        }
+        proceed.wait();
+
+        let result = handle.join().unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["result"]["tab"], 10);
+        assert_eq!(result["result"]["fileKey"], "fileOne");
+    }
 }

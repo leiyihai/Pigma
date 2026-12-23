@@ -4,20 +4,148 @@
   const railSelector = '[data-testid="navigation-bar"]';
   const maxPanelTop = 160;
   const railGap = 8;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const STYLE_ID = 'pigma-pi-indicator-style';
   const signal = (action, bounds = []) => {
     window.open(`https://pi-panel.ligma.invalid/${action}${bounds.length ? '?' + bounds.join(',') : ''}`, '_blank', 'noopener');
   };
+
+  const ensureStyle = () => {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      @keyframes pigma-pi-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      button[data-pigma-pi-btn] {
+        position: relative;
+        width: 32px;
+        height: 32px;
+        flex: none;
+        margin: auto auto 4px;
+        display: grid;
+        place-items: center;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--color-text, currentColor);
+        font: 600 17px system-ui;
+        cursor: pointer;
+        padding: 0;
+      }
+      button[data-pigma-pi-btn] .pigma-pi-glyph {
+        line-height: 1;
+        position: relative;
+        z-index: 1;
+      }
+      button[data-pigma-pi-btn] .pigma-pi-ring {
+        position: absolute;
+        inset: 2px;
+        width: 28px;
+        height: 28px;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 160ms ease;
+      }
+      button[data-pigma-pi-btn][data-pi-running="true"] .pigma-pi-ring {
+        opacity: 1;
+      }
+      button[data-pigma-pi-btn][data-pi-running="true"] .pigma-pi-arc {
+        transform-origin: 14px 14px;
+        animation: pigma-pi-spin 1.1s linear infinite;
+      }
+      button[data-pigma-pi-btn] .pigma-pi-dot {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--color-bg-danger, #f24822);
+        box-shadow: 0 0 0 1.5px var(--color-bg, #ffffff);
+        pointer-events: none;
+        opacity: 0;
+        transform: scale(0.6);
+        transition: opacity 140ms ease, transform 140ms ease;
+        z-index: 2;
+      }
+      button[data-pigma-pi-btn][data-pi-unread="true"] .pigma-pi-dot {
+        opacity: 1;
+        transform: scale(1);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        button[data-pigma-pi-btn][data-pi-running="true"] .pigma-pi-arc {
+          animation: none;
+        }
+        button[data-pigma-pi-btn] .pigma-pi-ring,
+        button[data-pigma-pi-btn] .pigma-pi-dot {
+          transition: none;
+        }
+      }
+    `;
+    (document.head ?? document.documentElement).append(style);
+  };
+
   const button = document.createElement('button');
   button.type = 'button';
+  button.setAttribute('data-pigma-pi-btn', '');
   button.setAttribute('aria-label', 'Pi');
   button.setAttribute('aria-pressed', 'false');
+  button.setAttribute('aria-busy', 'false');
+  button.dataset.piRunning = 'false';
+  button.dataset.piUnread = 'false';
   button.title = 'Pi';
-  button.textContent = 'π';
-  button.style.cssText = 'width:32px;height:32px;flex:none;margin:auto auto 4px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;color:var(--color-text,currentColor);font:600 17px system-ui;cursor:pointer';
+
+  const glyph = document.createElement('span');
+  glyph.className = 'pigma-pi-glyph';
+  glyph.textContent = 'π';
+
+  const ring = document.createElementNS(SVG_NS, 'svg');
+  ring.setAttribute('class', 'pigma-pi-ring');
+  ring.setAttribute('viewBox', '0 0 28 28');
+  ring.setAttribute('fill', 'none');
+  ring.setAttribute('aria-hidden', 'true');
+  const track = document.createElementNS(SVG_NS, 'circle');
+  track.setAttribute('cx', '14');
+  track.setAttribute('cy', '14');
+  track.setAttribute('r', '12');
+  track.setAttribute('stroke', 'var(--color-bg-brand, #0d99ff)');
+  track.setAttribute('stroke-opacity', '0.18');
+  track.setAttribute('stroke-width', '1.5');
+  const arc = document.createElementNS(SVG_NS, 'circle');
+  arc.setAttribute('class', 'pigma-pi-arc');
+  arc.setAttribute('cx', '14');
+  arc.setAttribute('cy', '14');
+  arc.setAttribute('r', '12');
+  arc.setAttribute('stroke', 'var(--color-bg-brand, #0d99ff)');
+  arc.setAttribute('stroke-width', '1.5');
+  arc.setAttribute('stroke-linecap', 'round');
+  arc.setAttribute('stroke-dasharray', '20 56');
+  ring.append(track, arc);
+
+  const dot = document.createElement('span');
+  dot.className = 'pigma-pi-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  button.append(ring, glyph, dot);
+
+  const applyIndicator = state => {
+    const running = Boolean(state?.running);
+    const unread = Boolean(state?.unread);
+    button.dataset.piRunning = running ? 'true' : 'false';
+    button.dataset.piUnread = unread ? 'true' : 'false';
+    button.setAttribute('aria-busy', running ? 'true' : 'false');
+    button.title = running ? 'Pi（运行中）' : unread ? 'Pi（有未读结果）' : 'Pi';
+  };
+  window.__pigmaPiStatus = applyIndicator;
+
   let open = false;
   let last = '';
   let frame = 0;
   let watched = [];
+  let synced = false;
   const observeSize = new ResizeObserver(() => schedule());
   const stop = () => {
     if (!open) return;
@@ -88,8 +216,8 @@
     const [x, , width] = bounds;
     let rightInset = 0;
     if (knownThread) {
-      // The live editor's native resize target covers a few pixels of the thread edge.
-      // Keep it interactive; only this recognized target can clip the rightmost strip.
+      // The live editor's native resize target covers a few pixels of the thread edge
+      // Keep it interactive; only this recognized target can clip the rightmost strip
       for (const y of rows) {
         let inset = 0;
         for (; inset < 8; inset++) {
@@ -130,8 +258,8 @@
     if (!bounds) return;
     let header;
     if (thread) {
-      // The real Agents editor has a 1px decorative wrapper around its thread.
-      // Pair that measured thread with its own toolbar, not the file/plan heading above it.
+      // The real Agents editor has a 1px decorative wrapper around its thread
+      // Pair that measured thread with its own toolbar, not the file/plan heading above it
       const matches = [...document.querySelectorAll('[data-testid="canvas-action-panel-header"]')].filter(el => {
         if (!visible(el)) return false;
         const r = el.getBoundingClientRect();
@@ -163,9 +291,16 @@
       stop();
       return;
     }
+    ensureStyle();
     const [rail] = rails;
     const bottom = rail.querySelector('[data-testid="navigation-bar-bottom-section"]') ?? rail;
-    if (button.parentElement !== bottom) bottom.append(button);
+    if (button.parentElement !== bottom) {
+      bottom.append(button);
+      if (!synced) {
+        synced = true;
+        signal('status');
+      }
+    }
     if (!open) return;
     const bounds = measure(rail);
     if (!bounds) {
