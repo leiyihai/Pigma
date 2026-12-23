@@ -1,45 +1,286 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { Type } from 'typebox';
 
-const step = Type.Object({
-  kind: Type.Union(['frame', 'section', 'rectangle', 'text', 'update'].map(kind => Type.Literal(kind))),
-  ref: Type.Optional(Type.String({ description: 'Name a created container for later steps in this call.' })),
-  parentRef: Type.Optional(Type.String()),
-  parentId: Type.Optional(Type.String({ description: 'Existing container in the authorized page. Omit for top level.' })),
-  nodeId: Type.Optional(Type.String({ description: 'Existing layer ID for update.' })),
-  name: Type.Optional(Type.String()),
-  x: Type.Optional(Type.Number()), y: Type.Optional(Type.Number()),
-  width: Type.Optional(Type.Number()), height: Type.Optional(Type.Number()),
-  fill: Type.Optional(Type.String({ description: 'Solid #RRGGBB fill.' })),
-  text: Type.Optional(Type.String()),
-  fontSize: Type.Optional(Type.Number()),
-  cornerRadius: Type.Optional(Type.Number()),
-}, { additionalProperties: false });
+const FIGWRIGHT_DIALOG = 'pigma:figwright:1';
+const IMAGE_PATH_TOOLS = new Set(['import_image', 'set_image_fill']);
+const MAX_IMAGE_FILE_BYTES = 8 * 1024 * 1024;
+const INLINE_IMAGE_BUDGET_BYTES = 4 * 1024 * 1024;
+const RASTER_MIME = { PNG: 'image/png', JPG: 'image/jpeg', JPEG: 'image/jpeg' };
 
-// The embedded host alone handles this tagged request; normal terminal dialogs still cancel
-export default function (pi) {
-  pi.registerTool({
-    name: 'figwright_canvas',
-    label: 'Figwright 画布',
-    description: 'Ligma 原生 Figwright：inspect 核对本轮文件、页面与写入授权；read 读取绑定页的结构；apply 批量创建框架、分区、矩形、文字，或更新该页已有节点。不能切文件或改投页面。',
-    promptSnippet: '用原生 Figwright 读取并按用户授权编辑 Ligma 画布。',
-    promptGuidelines: [
-      '在内嵌 Pi 面板处理 Figma 任务时，使用 figwright_canvas；不要启动 Figma 插件或通过 shell 调用其他桥接。',
-      '先 inspect 核对目标和授权；没有 writeTarget 就不写。apply 后用 read 核对本次修改。',
-      '遇到拒绝或未知写入结果时，不重试、不调用替代工具；告诉用户原因，以及 confirmed 中已确认的改动。',
-    ],
-    parameters: Type.Object({
-      operation: Type.Union([Type.Literal('inspect'), Type.Literal('read'), Type.Literal('apply')]),
-      operations: Type.Optional(Type.Array(step, { minItems: 1, maxItems: 32 })),
-    }, { additionalProperties: false }),
-    executionMode: 'sequential',
-    async execute(_id, params, signal, _onUpdate, ctx) {
-      const value = await ctx.ui.input('myfigma:canvas:1', JSON.stringify(params), { signal });
-      return {
-        content: [{ type: 'text', text: value ?? '{"ok":false,"error":"原生 Figwright 请求已取消。"}' }],
-        details: {},
-      };
-    },
+function loadCatalog() {
+  const url = new URL('./panel-figwright-tools.json', import.meta.url);
+  return JSON.parse(readFileSync(url, 'utf8'));
+}
+
+function isSupportedImageBytes(buf) {
+  if (buf.length < 4) return false;
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isJpg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+  return isPng || isJpg || isGif;
+}
+
+function detectImageExt(buf) {
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return { format: 'PNG', ext: 'png' };
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { format: 'JPG', ext: 'jpg' };
+  if (buf.length >= 4 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return { format: 'GIF', ext: 'gif' };
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return { format: 'WEBP', ext: 'webp' };
+  return { format: 'BIN', ext: 'bin' };
+}
+
+function resolveImagePathArgs(args, toolName) {
+  if (!args || typeof args !== 'object' || args.path === undefined) return args;
+  const { path: rawPath, ...rest } = args;
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new Error(`${toolName}: path must be a non-empty string`);
+  }
+  if (rest.data !== undefined || rest.url !== undefined) {
+    throw new Error(`${toolName}: provide exactly one of path, data or url`);
+  }
+  const filePath = resolve(rawPath);
+  const bytes = readFileSync(filePath);
+  if (!isSupportedImageBytes(bytes)) {
+    throw new Error(`${toolName}: ${filePath} is not a PNG, JPEG or GIF image`);
+  }
+  if (bytes.length > MAX_IMAGE_FILE_BYTES) {
+    throw new Error(`${toolName}: ${filePath} exceeds the 8MB image import limit`);
+  }
+  return { ...rest, data: bytes.toString('base64') };
+}
+
+function resolveBatchImagePaths(args) {
+  if (!args || typeof args !== 'object' || !Array.isArray(args.ops)) return args;
+  let changed = false;
+  const ops = args.ops.map(op => {
+    if (!op || typeof op !== 'object' || !IMAGE_PATH_TOOLS.has(op.tool)) return op;
+    if (!op.params || typeof op.params !== 'object' || op.params.path === undefined) return op;
+    changed = true;
+    return { ...op, params: resolveImagePathArgs(op.params, op.tool) };
   });
+  return changed ? { ...args, ops } : args;
+}
+
+function sanitizeFileSegment(value) {
+  return String(value ?? 'file').replace(/[^a-zA-Z0-9._-]+/g, '_');
+}
+
+function formatScreenshotContent(result) {
+  const images = Array.isArray(result?.images) ? result.images : [];
+  const blocks = [];
+  const deferred = [];
+  const oversized = [];
+  let spent = 0;
+
+  for (const img of images) {
+    if (!img || img.base64 === null || img.base64 === undefined) {
+      blocks.push({ type: 'text', text: `${img?.nodeId ?? 'unknown'}: not exportable` });
+      continue;
+    }
+    const emptyNote = img.empty
+      ? ' — empty (node renders nothing)'
+      : img.recovered
+        ? ' — recovered (clipped/off-canvas; rendered at intrinsic bounds)'
+        : '';
+    const dims = img.width !== undefined && img.height !== undefined
+      ? ` ${img.width}x${img.height}px${img.scale !== undefined ? ` @${img.scale}x` : ''}`
+      : '';
+    const mimeType = RASTER_MIME[img.format];
+    const payload = mimeType
+      ? { type: 'image', data: img.base64, mimeType }
+      : {
+          type: 'text',
+          text: `${img.nodeId} (${img.format})${emptyNote}:\n${Buffer.from(img.base64, 'base64').toString('utf8')}`,
+        };
+    const size = mimeType ? img.base64.length : payload.text.length;
+    if (spent + size > INLINE_IMAGE_BUDGET_BYTES) {
+      if (size > INLINE_IMAGE_BUDGET_BYTES) oversized.push(img.nodeId);
+      else deferred.push(img.nodeId);
+      continue;
+    }
+    spent += size;
+    if (mimeType) {
+      blocks.push({ type: 'text', text: `${img.nodeId} (${img.format}${dims})${emptyNote}` });
+    }
+    blocks.push(payload);
+  }
+
+  if (deferred.length) {
+    blocks.push({ type: 'text', text: `Deferred due to size budget (call get_screenshot separately): ${deferred.join(', ')}` });
+  }
+  if (oversized.length) {
+    blocks.push({ type: 'text', text: `Too large to inline (use save_screenshots or lower scale): ${oversized.join(', ')}` });
+  }
+  if (!blocks.length) {
+    blocks.push({ type: 'text', text: JSON.stringify(result) });
+  }
+  return blocks;
+}
+
+async function callHost(ctx, signal, tool, params) {
+  const payload = JSON.stringify({ tool, params: params ?? {} });
+  const raw = await ctx.ui.input(FIGWRIGHT_DIALOG, payload, { signal });
+  if (raw === undefined || raw === null) {
+    throw new Error('Figwright 调用已取消');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('无法解析 Figwright 返回结果');
+  }
+  if (!parsed || parsed.ok !== true) {
+    throw new Error(parsed?.error || 'Figwright 工具调用失败');
+  }
+  return parsed.result;
+}
+
+function writeScreenshotsToDisk(outDir, images) {
+  const dir = resolve(outDir);
+  mkdirSync(dir, { recursive: true });
+  const files = [];
+  for (const img of Array.isArray(images) ? images : []) {
+    if (!img || !img.base64) {
+      files.push({ nodeId: img?.nodeId ?? null, path: null });
+      continue;
+    }
+    const ext = String(img.format ?? 'PNG').toLowerCase();
+    const outPath = join(dir, `${sanitizeFileSegment(img.nodeId)}.${ext}`);
+    writeFileSync(outPath, Buffer.from(img.base64, 'base64'));
+    files.push({
+      nodeId: img.nodeId,
+      format: img.format,
+      width: img.width,
+      height: img.height,
+      path: outPath,
+    });
+  }
+  return { files };
+}
+
+function writeImageFillsToDisk(outDir, nodes) {
+  const dir = resolve(outDir);
+  mkdirSync(dir, { recursive: true });
+  const written = new Set();
+  const outNodes = (Array.isArray(nodes) ? nodes : []).map(node => {
+    const images = (Array.isArray(node.images) ? node.images : []).map(img => {
+      if (!img?.base64 || !img.imageHash) {
+        return { imageHash: img?.imageHash ?? null, path: null };
+      }
+      const buf = Buffer.from(img.base64, 'base64');
+      const { format, ext } = detectImageExt(buf);
+      const outPath = join(dir, `${sanitizeFileSegment(img.imageHash)}.${ext}`);
+      if (!written.has(outPath)) {
+        writeFileSync(outPath, buf);
+        written.add(outPath);
+      }
+      return {
+        imageHash: img.imageHash,
+        scaleMode: img.scaleMode,
+        visible: img.visible,
+        format,
+        path: outPath,
+      };
+    });
+    return {
+      nodeId: node.nodeId,
+      images,
+      ...(node.mixed === true ? { mixed: true } : {}),
+    };
+  });
+  return { nodes: outNodes };
+}
+
+function writeExportFile(outPath, payload) {
+  if (!payload?.base64) {
+    return { nodeId: payload?.nodeId ?? null, path: null, ...(payload?.empty ? { empty: true } : {}) };
+  }
+  const dest = resolve(outPath);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, Buffer.from(payload.base64, 'base64'));
+  return { nodeId: payload.nodeId, path: dest, ...(payload.empty ? { empty: true } : {}) };
+}
+
+export default function (pi) {
+  const catalog = loadCatalog();
+  const tools = Array.isArray(catalog?.tools) ? catalog.tools : [];
+
+  for (const spec of tools) {
+    const isFileTool = spec.name === 'list_files' || spec.name === 'use_file' || spec.name === 'ping';
+    pi.registerTool({
+      name: spec.name,
+      label: spec.name,
+      description: spec.description,
+      ...(isFileTool ? {
+        promptGuidelines: [
+          'Pigma 已内置 Figwright 插件环境，直接调用 Figwright 工具操作 Figma，无需提示用户手动启动插件。',
+          '默认操作当前屏幕上的 Figma 文件；涉及多个已打开文件时用 list_files 和 use_file 切换目标。',
+        ],
+      } : {}),
+      parameters: spec.parameters,
+      async execute(_id, rawParams, signal, _onUpdate, ctx) {
+        let params = rawParams && typeof rawParams === 'object' ? { ...rawParams } : {};
+
+        if (spec.name === 'save_screenshots') {
+          const { outDir, ...pluginParams } = params;
+          if (typeof outDir !== 'string' || !outDir.trim()) {
+            throw new Error('save_screenshots: outDir must be a non-empty string');
+          }
+          pluginParams.scale = pluginParams.scale ?? 1;
+          const result = await callHost(ctx, signal, 'get_screenshot', pluginParams);
+          return {
+            content: [{ type: 'text', text: JSON.stringify(writeScreenshotsToDisk(outDir, result?.images)) }],
+            details: {},
+          };
+        }
+
+        if (spec.name === 'save_image_fills') {
+          const { outDir, ...pluginParams } = params;
+          if (typeof outDir !== 'string' || !outDir.trim()) {
+            throw new Error('save_image_fills: outDir must be a non-empty string');
+          }
+          const result = await callHost(ctx, signal, 'save_image_fills', pluginParams);
+          return {
+            content: [{ type: 'text', text: JSON.stringify(writeImageFillsToDisk(outDir, result?.nodes)) }],
+            details: {},
+          };
+        }
+
+        if (spec.name === 'export_pdf' || spec.name === 'export_video') {
+          const { outPath, ...pluginParams } = params;
+          if (typeof outPath !== 'string' || !outPath.trim()) {
+            throw new Error(`${spec.name}: outPath must be a non-empty string`);
+          }
+          const result = await callHost(ctx, signal, spec.name, pluginParams);
+          return {
+            content: [{ type: 'text', text: JSON.stringify(writeExportFile(outPath, result)) }],
+            details: {},
+          };
+        }
+
+        if (spec.name === 'get_screenshot') {
+          const result = await callHost(ctx, signal, 'get_screenshot', { ...params, forVision: true });
+          return {
+            content: formatScreenshotContent(result),
+            details: {},
+          };
+        }
+
+        if (IMAGE_PATH_TOOLS.has(spec.name)) {
+          params = resolveImagePathArgs(params, spec.name);
+        } else if (spec.name === 'batch') {
+          params = resolveBatchImagePaths(params);
+        }
+
+        const result = await callHost(ctx, signal, spec.name, params);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result) }],
+          details: {},
+        };
+      },
+    });
+  }
+
   pi.registerTool({
     name: 'publish_generated_image',
     label: '交付生成图原件',

@@ -32,6 +32,7 @@ use super::{artifact, canvas, ASSET_URL, LABEL};
 
 const CHANNEL: &str = "pi-chat";
 const MAX_WEB_MESSAGE_BYTES: usize = 96 * 1024 * 1024;
+const MAX_FIGWRIGHT_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COPY_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOOL_ARGS_CHARS: usize = 1000;
 const MAX_TOOL_TEXT_CHARS: usize = 3000;
@@ -50,6 +51,12 @@ const THINKING_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
 const ABORT_TIMEOUT: Duration = Duration::from_secs(65);
 const ABORT_SETTLE_WAIT: Duration = Duration::from_millis(1500);
 const NEW_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct PiIndicatorState {
+    pub running: bool,
+    pub unread: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseDecision {
@@ -164,9 +171,10 @@ trait PanelTransport: Send + Sync + 'static {
     fn theme(&self) -> Value {
         json!({ "font": null })
     }
-    fn canvas_source(&self) -> Option<canvas::Source> {
+    fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
         None
     }
+    fn on_indicator_changed(&self, _state: PiIndicatorState) {}
     fn copy_text(&self, _text: &str) -> bool {
         false
     }
@@ -225,8 +233,12 @@ impl PanelTransport for TauriPanelTransport {
         PiLaunch::resolve_panel(dir, Some(workspace))
     }
 
-    fn canvas_source(&self) -> Option<canvas::Source> {
-        canvas::Source::capture(&self.app)
+    fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
+        Some(canvas::TauriFigwrightHost::new(self.app.clone()))
+    }
+
+    fn on_indicator_changed(&self, state: PiIndicatorState) {
+        super::broadcast_indicator(&self.app, state);
     }
 
     fn session_dir(&self) -> Result<PathBuf, String> {
@@ -484,7 +496,11 @@ impl GeneratedImageStore {
 struct ChatState {
     client: Option<Arc<PiRpcClient>>,
     workspace_candidate: Option<Arc<PiRpcClient>>,
-    canvas_turn: Option<Arc<canvas::Turn>>,
+    prompt_dispatched: bool,
+    panel_open: bool,
+    unread_result: bool,
+    turn_user_aborted: bool,
+    last_indicator: PiIndicatorState,
     artifact_scope: Option<artifact::Scope>,
     turn_artifacts: HashSet<String>,
     shown_artifacts: HashSet<String>,
@@ -527,9 +543,20 @@ struct ChatState {
 }
 
 impl ChatState {
-    fn close_canvas_turn(&mut self) {
-        if let Some(turn) = self.canvas_turn.take() {
-            turn.close();
+    fn indicator(&self) -> PiIndicatorState {
+        PiIndicatorState {
+            running: self.sending || self.busy,
+            unread: self.unread_result,
+        }
+    }
+
+    fn take_indicator_update(&mut self) -> Option<PiIndicatorState> {
+        let next = self.indicator();
+        if next != self.last_indicator {
+            self.last_indicator = next;
+            Some(next)
+        } else {
+            None
         }
     }
 
@@ -614,6 +641,7 @@ impl ChatState {
 
 struct PiChatSession {
     state: Mutex<ChatState>,
+    figwright: Arc<canvas::FigwrightSession>,
     settled_cv: Condvar,
     launch_lock: Mutex<()>,
     rpc_events: Mutex<()>,
@@ -693,19 +721,23 @@ impl PiEventHandler for SessionEventSink {
         if record["title"] != canvas::DIALOG {
             return None;
         }
-        let turn = {
+        let active = {
             let state = self.session.state.lock().unwrap();
-            (state.client_epoch == self.epoch && !state.stopping && !state.shutting_down)
-                .then(|| state.canvas_turn.clone())
-                .flatten()
+            state.client_epoch == self.epoch && !state.stopping && !state.shutting_down
         };
         let input = record["placeholder"]
             .as_str()
-            .filter(|raw| raw.len() <= 64 * 1024)
+            .filter(|raw| raw.len() <= MAX_FIGWRIGHT_INPUT_BYTES)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-        Some(Box::new(move || match (turn, input) {
-            (Some(turn), Some(input)) => turn.call(&input).to_string(),
-            _ => canvas::failure("没有可用的画布操作或已离开本轮对话。").to_string(),
+        let figwright = Arc::clone(&self.session.figwright);
+        let host = active.then(|| self.session.transport.figwright_host()).flatten();
+        Some(Box::new(move || match (host, input) {
+            (Some(host), Some(input)) => figwright.call(&host, &input).to_string(),
+            (None, _) if active => {
+                canvas::failure("NO_HOST", "当前环境未连接到 Figma 画布宿主").to_string()
+            }
+            (_, None) => canvas::failure("INVALID_PARAMS", "Figwright 调用参数无效").to_string(),
+            _ => canvas::failure("CANCELLED", "当前会话已停止或已切换，未执行 Figwright 调用").to_string(),
         }))
     }
 
@@ -730,12 +762,35 @@ impl PiChatSession {
     fn new(transport: Arc<dyn PanelTransport>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(ChatState::default()),
+            figwright: Arc::new(canvas::FigwrightSession::new()),
             settled_cv: Condvar::new(),
             launch_lock: Mutex::new(()),
             rpc_events: Mutex::new(()),
             next_client_epoch: AtomicU64::new(0),
             transport,
         })
+    }
+
+    fn sync_indicator(&self) {
+        let next = self.state.lock().unwrap().take_indicator_update();
+        if let Some(next) = next {
+            self.transport.on_indicator_changed(next);
+        }
+    }
+
+    fn set_panel_open(&self, open: bool) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.panel_open = open;
+            if open {
+                state.unread_result = false;
+            }
+        }
+        self.sync_indicator();
+    }
+
+    fn indicator_state(&self) -> PiIndicatorState {
+        self.state.lock().unwrap().indicator()
     }
 
     fn is_busy(&self) -> bool {
@@ -765,10 +820,14 @@ impl PiChatSession {
 
     fn shut_down(&self) {
         let _launch = self.launch_lock.lock().unwrap();
+        self.figwright.reset();
         let (client, candidate) = {
             let mut state = self.state.lock().unwrap();
             state.shutting_down = true;
-            state.close_canvas_turn();
+            state.prompt_dispatched = false;
+            state.panel_open = false;
+            state.unread_result = false;
+            state.turn_user_aborted = false;
             state.client_epoch = 0;
             state.workspace_switching = false;
             state.busy = false;
@@ -790,6 +849,7 @@ impl PiChatSession {
             state.generated_images.clear();
             (state.client.take(), state.workspace_candidate.take())
         };
+        self.sync_indicator();
         self.transport.invalidate_insert();
         self.transport.cleanup_drag();
         self.settled_cv.notify_all();
@@ -1192,6 +1252,7 @@ impl PiChatSession {
                 return Err("目标工作区的 Pi 已退出，未切换。".into());
             }
             book.activate(&root, &target)?;
+            self.figwright.reset();
             let (previous, hydration, status) = {
                 let mut state = self.state.lock().unwrap();
                 let previous = state.client.replace(client);
@@ -1568,6 +1629,7 @@ impl PiChatSession {
 
             match client.switch_session(&target_path, NEW_SESSION_TIMEOUT) {
                 Ok(SwitchSessionOutcome::Switched) => {
+                    session.figwright.reset();
                     {
                         let mut state = session.state.lock().unwrap();
                         state.current_assistant_id = None;
@@ -1810,6 +1872,8 @@ impl PiChatSession {
                 return;
             }
             state.sending = true;
+            state.prompt_dispatched = false;
+            state.turn_user_aborted = false;
             state.cancel_pending_send = false;
             state.terminal_dialog_cancelled = false;
             state.turn_id += 1;
@@ -1820,11 +1884,10 @@ impl PiChatSession {
             state.turn_input_image_hashes.extend(input_hashes);
             state.turn_id
         };
+        self.sync_indicator();
 
-        let canvas_source = self.transport.canvas_source();
         let session = Arc::clone(self);
         std::thread::spawn(move || {
-            let canvas_turn = canvas::Turn::begin(current_turn_id, canvas_source, &text);
             let client = match session.ensure_client() {
                 Ok(client) => client,
                 Err(err) => {
@@ -1838,16 +1901,19 @@ impl PiChatSession {
                 if state.cancel_pending_send || state.shutting_down {
                     state.cancel_pending_send = false;
                     state.sending = false;
+                    state.prompt_dispatched = false;
                     state.stopping = false;
+                    state.turn_user_aborted = false;
                     state.buffering_turn = false;
                     state.buffered_events.clear();
                     true
                 } else {
-                    state.canvas_turn = Some(canvas_turn);
+                    state.prompt_dispatched = true;
                     false
                 }
             };
             if cancelled_before_send {
+                session.sync_indicator();
                 session.settled_cv.notify_all();
                 session.post_send_error(&request_id, "已停止发送。");
                 session.transport.post(json!({
@@ -1871,12 +1937,17 @@ impl PiChatSession {
                         let already_settled = state.settled_turn_id >= current_turn_id;
                         state.sending = false;
                         if disposition == PromptDisposition::Handled {
-                            state.close_canvas_turn();
+                            state.prompt_dispatched = false;
+                            if !state.panel_open && !state.turn_user_aborted {
+                                state.unread_result = true;
+                            }
+                            state.turn_user_aborted = false;
                         }
                         state.busy = disposition != PromptDisposition::Handled && !already_settled;
                         state.buffering_turn = false;
                         std::mem::take(&mut state.buffered_events)
                     };
+                    session.sync_indicator();
                     session.transport.post(json!({
                         "channel": CHANNEL,
                         "event": "send_result",
@@ -1926,8 +1997,8 @@ impl PiChatSession {
                 return;
             }
             state.stopping = true;
-            let pending_startup = state.sending && state.canvas_turn.is_none();
-            state.close_canvas_turn();
+            state.turn_user_aborted = true;
+            let pending_startup = state.sending && !state.prompt_dispatched;
             if pending_startup {
                 state.cancel_pending_send = true;
             }
@@ -1952,11 +2023,14 @@ impl PiChatSession {
                     let mut state = session.state.lock().unwrap();
                     state.busy = false;
                     state.sending = false;
+                    state.prompt_dispatched = false;
                     state.stopping = false;
+                    state.turn_user_aborted = false;
                     state.buffering_turn = false;
                     state.buffered_events.clear();
                     state.current_assistant_id = None;
                 }
+                session.sync_indicator();
                 session.settled_cv.notify_all();
                 session.transport.post(json!({
                     "channel": CHANNEL,
@@ -1995,6 +2069,8 @@ impl PiChatSession {
                     if need_synthetic_settle {
                         state.busy = false;
                         state.sending = false;
+                        state.prompt_dispatched = false;
+                        state.turn_user_aborted = false;
                         state.buffering_turn = false;
                         state.current_assistant_id = None;
                         state.settled_turn_id = state.settled_turn_id.max(turn_id);
@@ -2002,6 +2078,7 @@ impl PiChatSession {
                     }
                     let state_ev = state.state_event();
                     drop(state);
+                    session.sync_indicator();
 
                     for ev in drained {
                         session.transport.post(ev);
@@ -2028,10 +2105,13 @@ impl PiChatSession {
                         if !client.is_running() {
                             state.busy = false;
                             state.sending = false;
+                            state.prompt_dispatched = false;
+                            state.turn_user_aborted = false;
                             state.current_assistant_id = None;
                         }
                         state.state_event()
                     };
+                    session.sync_indicator();
                     session.transport.post(json!({
                         "channel": CHANNEL,
                         "event": "abort_result",
@@ -2067,6 +2147,7 @@ impl PiChatSession {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
             let Some(client) = client.filter(|c| c.is_running()) else {
+                session.figwright.reset();
                 let state_ev = {
                     let mut state = session.state.lock().unwrap();
                     state.resetting = false;
@@ -2092,6 +2173,7 @@ impl PiChatSession {
 
             match client.new_session(NEW_SESSION_TIMEOUT) {
                 Ok(NewSessionOutcome::Reset) => {
+                    session.figwright.reset();
                     let state_ev = {
                         let mut state = session.state.lock().unwrap();
                         state.resetting = false;
@@ -2205,13 +2287,19 @@ impl PiChatSession {
     fn finish_send_error(&self, request_id: &str, error: &str) {
         {
             let mut state = self.state.lock().unwrap();
-            state.close_canvas_turn();
+            let aborted = state.cancel_pending_send || state.stopping || state.turn_user_aborted;
             state.sending = false;
+            state.prompt_dispatched = false;
             state.stopping = false;
             state.cancel_pending_send = false;
+            state.turn_user_aborted = false;
             state.buffering_turn = false;
             state.buffered_events.clear();
+            if !aborted && !state.panel_open && !state.shutting_down {
+                state.unread_result = true;
+            }
         }
+        self.sync_indicator();
         self.settled_cv.notify_all();
         self.post_send_error(request_id, error);
         self.post_state();
@@ -2245,14 +2333,17 @@ impl PiChatSession {
     fn handle_process_exit(&self, message: String) {
         {
             let mut state = self.state.lock().unwrap();
+            let was_running = state.sending || state.busy;
+            let was_aborted = state.stopping || state.turn_user_aborted || state.shutting_down;
             state.client = None;
-            state.close_canvas_turn();
+            state.prompt_dispatched = false;
             state.status_loaded = false;
             state.status_initializing = false;
             state.switching = false;
             state.busy = false;
             state.sending = false;
             state.stopping = false;
+            state.turn_user_aborted = false;
             state.resetting = false;
             state.cancel_pending_send = false;
             state.pending_model_target = None;
@@ -2261,7 +2352,11 @@ impl PiChatSession {
             state.current_assistant_id = None;
             state.status.set_usage(SubscriptionUsage::unavailable());
             state.reset_turn_image_state();
+            if was_running && !was_aborted && !state.panel_open {
+                state.unread_result = true;
+            }
         }
+        self.sync_indicator();
         self.transport.invalidate_insert();
         self.transport.cleanup_drag();
         self.settled_cv.notify_all();
@@ -2488,7 +2583,7 @@ impl PiChatSession {
                                 self.emit_published_image(token, turn_id, message_id);
                             }
                         }
-                        if !is_error && !raw_images.is_empty() {
+                        if !is_error && !raw_images.is_empty() && !is_inspection_image_tool(tool_name) {
                             if is_read_tool(tool_name) {
                                 if !had_production_tool
                                     || self.is_preexisting_read_file(
@@ -2522,19 +2617,26 @@ impl PiChatSession {
                 }
             }
             "agent_settled" => {
-                let aborted = record
+                let record_aborted = record
                     .get("aborted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let terminal_dialog_cancelled = {
+                let (aborted, terminal_dialog_cancelled) = {
                     let mut state = self.state.lock().unwrap();
+                    let aborted = record_aborted || state.turn_user_aborted;
                     state.busy = false;
+                    state.sending = false;
+                    state.prompt_dispatched = false;
                     state.stopping = false;
+                    state.turn_user_aborted = false;
                     state.current_assistant_id = None;
                     state.settled_turn_id = state.turn_id;
-                    state.close_canvas_turn();
-                    state.terminal_dialog_cancelled
+                    if !aborted && !state.panel_open && !state.shutting_down {
+                        state.unread_result = true;
+                    }
+                    (aborted, state.terminal_dialog_cancelled)
                 };
+                self.sync_indicator();
                 self.settled_cv.notify_all();
                 self.emit_or_buffer(json!({
                     "channel": CHANNEL,
@@ -3119,6 +3221,18 @@ pub(super) fn is_busy(app: &AppHandle) -> bool {
         .is_some_and(|rt| rt.session.is_busy())
 }
 
+pub(super) fn set_panel_open(app: &AppHandle, open: bool) {
+    if let Some(rt) = app.try_state::<PiChatRuntime>() {
+        rt.session.set_panel_open(open);
+    }
+}
+
+pub(super) fn indicator_state(app: &AppHandle) -> PiIndicatorState {
+    app.try_state::<PiChatRuntime>()
+        .map(|rt| rt.session.indicator_state())
+        .unwrap_or_default()
+}
+
 pub(super) fn on_close_requested(app: &AppHandle) -> CloseDecision {
     app.try_state::<PiChatRuntime>()
         .map(|rt| rt.session.on_close_requested())
@@ -3439,6 +3553,10 @@ fn tool_base_name(name: &str) -> String {
 
 fn is_read_tool(name: &str) -> bool {
     tool_base_name(name) == "read"
+}
+
+fn is_inspection_image_tool(name: &str) -> bool {
+    tool_base_name(name) == "get_screenshot"
 }
 
 fn is_production_tool(name: &str) -> bool {
@@ -3892,7 +4010,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                 };
 
                 let mut promoted = Vec::new();
-                if !is_error && !raw_images.is_empty() {
+                if !is_error && !raw_images.is_empty() && !is_inspection_image_tool(&tool_name) {
                     if is_read_tool(&tool_name) {
                         if !turn_had_production_tool {
                             for img in &raw_images {
@@ -6488,5 +6606,378 @@ process.stdin.on('data', chunk => {{
 
         session.shut_down();
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn panel_figwright_bridge_and_pi_indicator_cover_full_lifecycle() {
+        struct BridgeHost {
+            files: Mutex<Vec<canvas::ConnectedFile>>,
+            calls: Mutex<Vec<(u32, String, String, Value)>>,
+        }
+
+        impl canvas::FigwrightHost for BridgeHost {
+            fn connected_files(&self) -> Vec<canvas::ConnectedFile> {
+                self.files.lock().unwrap().clone()
+            }
+
+            fn run_tool(
+                &self,
+                tab: u32,
+                expected_file_key: &str,
+                method: &str,
+                params: Value,
+                _timeout: Duration,
+            ) -> Result<Result<Value, (String, String)>, String> {
+                self.calls.lock().unwrap().push((
+                    tab,
+                    expected_file_key.to_string(),
+                    method.to_string(),
+                    params.clone(),
+                ));
+                match method {
+                    "list_files" => {
+                        let name = if expected_file_key == "libKey" {
+                            "Shared UI Kit"
+                        } else {
+                            "Feature Draft"
+                        };
+                        let page = if expected_file_key == "libKey" {
+                            json!({ "id": "20:1", "name": "Components" })
+                        } else {
+                            json!({ "id": "10:1", "name": "Test Sandbox" })
+                        };
+                        Ok(Ok(json!({
+                            "files": [{ "fileKey": null, "fileName": name, "currentPage": page }]
+                        })))
+                    }
+                    "get_local_components" => Ok(Ok(json!({
+                        "fileKey": expected_file_key,
+                        "components": [{ "id": "20:99", "name": "Primary Button" }]
+                    }))),
+                    "create_instance" => Ok(Ok(json!({
+                        "ok": true,
+                        "nodeId": "10:500",
+                        "fileKey": expected_file_key,
+                        "parentId": params["parentId"]
+                    }))),
+                    _ => Ok(Ok(json!({ "ok": true, "method": method, "fileKey": expected_file_key }))),
+                }
+            }
+        }
+
+        const FAKE_PI_FIGWRIGHT_AND_INDICATOR: &str = r#"
+const pendingUi = new Map();
+let buf = '';
+let activeRun = null;
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    const rec = JSON.parse(line);
+    void handle(rec);
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+async function askHost(title, payload) {
+  const uiId = 'fw-' + Math.random().toString(36).slice(2);
+  const wait = new Promise(resolve => pendingUi.set(uiId, resolve));
+  send({ type: 'extension_ui_request', id: uiId, method: 'input', title, placeholder: JSON.stringify(payload) });
+  const reply = await wait;
+  return JSON.parse(reply.value);
+}
+async function handle(rec) {
+  if (rec.type === 'extension_ui_response' && typeof rec.id === 'string') {
+    const fn = pendingUi.get(rec.id);
+    if (fn) { pendingUi.delete(rec.id); fn(rec); }
+    return;
+  }
+  const id = String(rec.id ?? '');
+  if (rec.type === 'clear_queue') {
+    send({ id, type: 'response', command: 'clear_queue', success: true, data: { steering: [], followUp: [] } });
+    return;
+  }
+  if (rec.type === 'abort') {
+    if (activeRun) { const fn = activeRun; activeRun = null; fn(); }
+    send({ id, type: 'response', command: 'abort', success: true });
+    return;
+  }
+  if (rec.type === 'get_state' || rec.type === 'get_available_models' || rec.type === 'get_available_thinking_levels' || rec.type === 'get_session_stats' || rec.type === 'get_messages') {
+    send({ id, type: 'response', command: rec.type, success: true, data: {} });
+    return;
+  }
+  if (rec.type === 'prompt') {
+    const msg = String(rec.message ?? '');
+    if (msg === '[fail-prompt]') {
+      await new Promise(r => setTimeout(r, 80));
+      send({ id, type: 'response', command: 'prompt', success: false, error: '模拟发送失败' });
+      return;
+    }
+    send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+    send({ type: 'message_start', message: { role: 'assistant' } });
+    if (msg === '[figwright-cross-file]') {
+      const files = await askHost('pigma:figwright:1', { tool: 'list_files', params: {} });
+      const claim = await askHost('pigma:figwright:1', { tool: 'use_file', params: { fileName: 'Shared UI Kit' } });
+      const comps = await askHost('pigma:figwright:1', { tool: 'get_local_components', params: { nodeId: '20-1' } });
+      const back = await askHost('pigma:figwright:1', { tool: 'use_file', params: { release: true } });
+      const created = await askHost('pigma:figwright:1', { tool: 'create_instance', params: { componentId: '20-99', parentId: '10-1' } });
+      const summary = JSON.stringify({ filesCount: files.result.files.length, claimed: claim.result.bound.fileName, compFile: comps.result.fileKey, released: back.result.bound, createdNode: created.result.nodeId, createdFile: created.result.fileKey });
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: summary }] } });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+    if (msg === '[bg-slow-ok]' || msg === '[bg-slow-abort]' || msg === '[bg-slow-crash]' || msg === '[bg-slow-model-err]') {
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'working' } });
+      await new Promise(resolve => {
+        let done = false;
+        const finish = (aborted, crashed, modelErr) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          activeRun = null;
+          if (crashed) {
+            process.exit(2);
+            return;
+          }
+          send({
+            type: 'message_end',
+            message: {
+              role: 'assistant',
+              stopReason: aborted ? 'aborted' : (modelErr ? 'error' : 'stop'),
+              errorMessage: modelErr ? '上游模型报错' : undefined,
+              content: [{ type: 'text', text: aborted ? 'stopped' : 'done' }]
+            }
+          });
+          send({ type: 'agent_settled', aborted });
+          resolve();
+        };
+        const delay = msg === '[bg-slow-abort]' ? 10000 : 120;
+        const timer = setTimeout(() => finish(false, msg === '[bg-slow-crash]', msg === '[bg-slow-model-err]'), delay);
+        activeRun = () => finish(true, false, false);
+      });
+      return;
+    }
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] } });
+    send({ type: 'agent_settled', aborted: false });
+  }
+}
+"#;
+
+        struct FullSeamTransport {
+            launch: PiLaunch,
+            host: Arc<BridgeHost>,
+            events: Mutex<Vec<Value>>,
+            indicators: Mutex<Vec<PiIndicatorState>>,
+        }
+
+        impl PanelTransport for FullSeamTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+            fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
+                Some(self.host.clone())
+            }
+            fn on_indicator_changed(&self, state: PiIndicatorState) {
+                self.indicators.lock().unwrap().push(state);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-figwright-seam-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-seam.mjs");
+        std::fs::write(&script, FAKE_PI_FIGWRIGHT_AND_INDICATOR).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let host = Arc::new(BridgeHost {
+            files: Mutex::new(vec![
+                canvas::ConnectedFile {
+                    tab: 1,
+                    file_key: "draftKey".into(),
+                    name: "Feature Draft".into(),
+                    shown: true,
+                },
+                canvas::ConnectedFile {
+                    tab: 2,
+                    file_key: "libKey".into(),
+                    name: "Shared UI Kit".into(),
+                    shown: false,
+                },
+            ]),
+            calls: Mutex::new(Vec::new()),
+        });
+        let transport = Arc::new(FullSeamTransport {
+            launch,
+            host: host.clone(),
+            events: Mutex::new(Vec::new()),
+            indicators: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for event; seen={:?}", transport.events.lock().unwrap());
+        };
+        let wait_indicator = |expected: PiIndicatorState| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if session.indicator_state() == expected {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for indicator {:?}; current={:?}; history={:?}",
+                expected,
+                session.indicator_state(),
+                transport.indicators.lock().unwrap()
+            );
+        };
+
+        // 1. Panel open: cross-file Figwright workflow succeeds without unread dot
+        session.set_panel_open(true);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("fw-1".into()),
+            text: Some("[figwright-cross-file]".into()),
+            ..Envelope::default()
+        });
+        let end_ev = wait_event(&|e| e["event"] == "assistant_end");
+        let summary: Value = serde_json::from_str(end_ev["text"].as_str().unwrap()).unwrap();
+        assert_eq!(summary["filesCount"], 2);
+        assert_eq!(summary["claimed"], "Shared UI Kit");
+        assert_eq!(summary["compFile"], "libKey");
+        assert!(summary["released"].is_null());
+        assert_eq!(summary["createdNode"], "10:500");
+        assert_eq!(summary["createdFile"], "draftKey");
+        wait_event(&|e| e["event"] == "agent_settled");
+        wait_indicator(PiIndicatorState { running: false, unread: false });
+
+        // 2. Background success sets unread dot, and opening panel clears it
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("bg-ok".into()),
+            text: Some("[bg-slow-ok]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "text_delta");
+        session.set_panel_open(false);
+        assert_eq!(session.indicator_state(), PiIndicatorState { running: true, unread: false });
+        wait_event(&|e| e["event"] == "agent_settled");
+        wait_indicator(PiIndicatorState { running: false, unread: true });
+
+        session.set_panel_open(true);
+        assert_eq!(session.indicator_state(), PiIndicatorState { running: false, unread: false });
+
+        // 3. Background failure (model error) sets unread dot, opening clears it
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("bg-err".into()),
+            text: Some("[bg-slow-model-err]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "text_delta");
+        session.set_panel_open(false);
+        wait_event(&|e| e["event"] == "agent_settled");
+        wait_indicator(PiIndicatorState { running: false, unread: true });
+        session.set_panel_open(true);
+        assert_eq!(session.indicator_state(), PiIndicatorState { running: false, unread: false });
+
+        // 4. Active user stop does NOT add unread dot (even if panel collapses)
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("bg-ab".into()),
+            text: Some("[bg-slow-abort]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "text_delta");
+        session.set_panel_open(false);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("abort".into()),
+            request_id: Some("ab-req".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled" && e["aborted"] == true);
+        wait_indicator(PiIndicatorState { running: false, unread: false });
+
+        // 5. Background send rejection sets unread dot
+        transport.events.lock().unwrap().clear();
+        session.set_panel_open(false);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("bg-fail".into()),
+            text: Some("[fail-prompt]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "send_result" && e["requestId"] == "bg-fail");
+        wait_indicator(PiIndicatorState { running: false, unread: true });
+        session.set_panel_open(true);
+        assert_eq!(session.indicator_state(), PiIndicatorState { running: false, unread: false });
+
+        // 6. Background process crash while running sets unread dot
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("bg-crash".into()),
+            text: Some("[bg-slow-crash]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "text_delta");
+        session.set_panel_open(false);
+        wait_event(&|e| e["event"] == "process_exited");
+        wait_indicator(PiIndicatorState { running: false, unread: true });
+
+        // 7. Figwright get_screenshot image result must NOT pollute generated_image cards
+        transport.events.lock().unwrap().clear();
+        let png_b64 = make_solid_png_b64(16, 16, [12, 130, 240, 255]);
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-shot",
+                "toolName": "get_screenshot",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": png_b64 }]
+            }
+        }));
+        assert!(
+            transport.events.lock().unwrap().iter().all(|e| e["event"] != "generated_image"),
+            "Figwright get_screenshot must not create AI generated_image cards"
+        );
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

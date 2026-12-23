@@ -109,12 +109,39 @@ pub fn hide(app: &AppHandle, id: u32) {
     let Some(state) = app.try_state::<Owner>() else {
         return;
     };
-    let mut owner = state.0.lock().unwrap();
-    if owner.tab == Some(id) {
-        owner.set(None);
-        if let Some(panel) = app.get_webview(LABEL) {
-            let _ = panel.hide();
+    let mut hid = false;
+    {
+        let mut owner = state.0.lock().unwrap();
+        if owner.tab == Some(id) {
+            owner.set(None);
+            hid = true;
+            if let Some(panel) = app.get_webview(LABEL) {
+                let _ = panel.hide();
+            }
         }
+    }
+    if hid {
+        chat::set_panel_open(app, false);
+    }
+}
+
+pub(super) fn broadcast_indicator(app: &AppHandle, state: chat::PiIndicatorState) {
+    let Ok(payload) = serde_json::to_string(&state) else {
+        return;
+    };
+    let script = format!("window.__pigmaPiStatus?.({payload})");
+    for webview in crate::tabs::scriptable_tabs(app) {
+        let _ = webview.eval(&script);
+    }
+}
+
+fn send_indicator_to_tab(app: &AppHandle, id: u32, state: chat::PiIndicatorState) {
+    let Ok(payload) = serde_json::to_string(&state) else {
+        return;
+    };
+    let script = format!("window.__pigmaPiStatus?.({payload})");
+    if let Some(webview) = crate::tabs::scriptable(app, id) {
+        let _ = webview.eval(&script);
     }
 }
 
@@ -139,6 +166,10 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     }
     if url.path() == "/hide" && url.query().is_none() {
         hide(app, id);
+        return;
+    }
+    if url.path() == "/status" && url.query().is_none() {
+        send_indicator_to_tab(app, id, chat::indicator_state(app));
         return;
     }
     let open = url.path() == "/open";
@@ -219,6 +250,8 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
         });
         if panel.show().is_ok() {
             owner.set(Some(id));
+            drop(owner);
+            chat::set_panel_open(app, true);
         }
     }
 }
