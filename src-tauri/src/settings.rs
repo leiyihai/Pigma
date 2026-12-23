@@ -255,7 +255,7 @@ impl Default for Settings {
             ligma_home: true,
             ligma_home_start: "home".into(),
             ligma_home_new_tab_search: true,
-            ligma_mcp: true,
+            ligma_mcp: false,
         }
     }
 }
@@ -346,7 +346,7 @@ pub fn open_window_at(app: &AppHandle, section: Option<&str>) -> tauri::Result<(
     // Shown by `get_settings`, once the page is at the interface scale
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("settings.html".into()))
-        .title("Settings")
+        .title("Pigma 设置")
         .inner_size(size.width, size.height)
         .visible(false)
         .resizable(false)
@@ -571,7 +571,6 @@ pub fn change(app: &AppHandle, settings: Settings) -> Result<(), String> {
     crate::copy_code::apply_settings(app, &settings);
     crate::lasso::apply_settings(app, &settings);
     crate::effects::apply_settings(app, &settings);
-    crate::mcp_bridge::apply_settings(app, &settings);
     let plugins_changed = {
         let current = app.state::<Current>();
         let mut current = current.0.lock().unwrap();

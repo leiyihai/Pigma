@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Home</title>
+<title>Pigma 主页</title>
 <!-- Ligma's own home page, in place of Figma's file browser: your files by
      when you last worked on them, a month rail to go back in time and a
      search window on Ctrl K. In Ligma's Home tab it runs on www.figma.com
@@ -1145,7 +1145,7 @@
   }
 </style>
 </head>
-<body data-preferred-theme="light">
+<body data-preferred-theme="light" data-pigma-shell="home">
 <div id="app">
   <nav id="side" aria-label="Files"></nav>
   <main>
@@ -1658,7 +1658,7 @@ function thumb(file) {
 const Live = {
   uid: null,
   users: [],
-  status: "Loading your files",
+  status: "正在加载文件",
   error: null,
   signedOut: false,
   ready: new Set(),
@@ -2073,7 +2073,7 @@ function boot() {
   return (booting ??= start().finally(() => (booting = null)));
 }
 async function start() {
-  Live.status = "Loading your files";
+  Live.status = "正在加载文件";
   Live.error = null;
   showCached();
   takeReturn();
@@ -2360,11 +2360,11 @@ const startOfToday = () => new Date().setHours(0, 0, 0, 0);
 function bucket(t) {
   const t0 = startOfToday();
   const date = new Date(t);
-  if (t >= t0) return { key: "today", label: "Today" };
-  if (t >= t0 - DAY) return { key: "yesterday", label: "Yesterday" };
-  if (t >= t0 - 6 * DAY) return { key: "wd" + date.getDay(), label: date.toLocaleDateString(undefined, { weekday: "long" }) };
+  if (t >= t0) return { key: "today", label: "今天" };
+  if (t >= t0 - DAY) return { key: "yesterday", label: "昨天" };
+  if (t >= t0 - 6 * DAY) return { key: "wd" + date.getDay(), label: date.toLocaleDateString("zh-CN", { weekday: "long" }) };
   const year = date.getFullYear() !== new Date().getFullYear();
-  return { key: `m${date.getFullYear()}-${date.getMonth()}`, label: date.toLocaleDateString(undefined, { month: "long", ...(year && { year: "numeric" }) }) };
+  return { key: `m${date.getFullYear()}-${date.getMonth()}`, label: date.toLocaleDateString("zh-CN", { month: "long", ...(year && { year: "numeric" }) }) };
 }
 const monthOf = (t) => {
   const date = new Date(t);
@@ -2372,40 +2372,40 @@ const monthOf = (t) => {
 };
 function ago(t) {
   const minutes = Math.round((Date.now() - t) / MIN);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (t >= startOfToday()) return `${Math.round(minutes / 60)} h ago`;
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (t >= startOfToday()) return `${Math.round(minutes / 60)} 小时前`;
   return null;
 }
 function when(t) {
   const recent = ago(t);
   if (recent) return recent;
   const date = new Date(t);
-  if (t >= startOfToday() - 6 * DAY) return "at " + date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return "on " + date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(date.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
+  if (t >= startOfToday() - 6 * DAY) return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return date.toLocaleDateString("zh-CN", { month: "short", day: "numeric", ...(date.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
 }
 function short(t) {
   const recent = ago(t);
   if (recent) return recent;
   const t0 = startOfToday();
-  if (t >= t0 - DAY) return "Yesterday";
+  if (t >= t0 - DAY) return "昨天";
   const date = new Date(t);
-  if (t >= t0 - 6 * DAY) return date.toLocaleDateString(undefined, { weekday: "short" });
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(date.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
+  if (t >= t0 - 6 * DAY) return date.toLocaleDateString("zh-CN", { weekday: "short" });
+  return date.toLocaleDateString("zh-CN", { month: "short", day: "numeric", ...(date.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
 }
 function activity(file) {
   const at = when(file.at);
   // Figma says when a file changed, not who changed it
-  if (!file.by) return `${file.kind === "open" ? "You opened it" : "Edited"} ${at}`;
+  if (!file.by) return `${file.kind === "open" ? "打开于" : "编辑于"} ${at}`;
   const who = firstName(file.by);
   switch (file.kind) {
-    case "open": return `You opened it ${at}`;
-    case "create": return `You created it ${at}`;
-    case "comment": return `${who} commented ${at}`;
-    case "mention": return `${who} mentioned you ${at}`;
-    case "rename": return `You renamed it ${at}`;
-    case "move": return `You moved it here ${at}`;
-    default: return `${who} edited ${at}`;
+    case "open": return `打开于 ${at}`;
+    case "create": return `创建于 ${at}`;
+    case "comment": return `${who} 评论于 ${at}`;
+    case "mention": return `${who} 提及了你 · ${at}`;
+    case "rename": return `重命名于 ${at}`;
+    case "move": return `移入于 ${at}`;
+    default: return `${who} 编辑于 ${at}`;
   }
 }
 
@@ -6639,7 +6639,7 @@ function accountTab(u) {
     ${setRow("Email", `<span>${u.email ? veil(u.email) : ""}</span>${u.email_validated_at ? "" : `<em>Not verified yet</em>`}`, `${u.email_validated_at ? "" : `<button class="btn sm quiet${busyCls("verify")}" data-acs="verify">Send link again</button>`}${figmaBtn("account", "Change email")}`)}
     ${roleRow}
     ${setRow("Language", `<span>${esc(languageOf(u))}</span><em>Figma's own pages, files and emails. Home stays in English</em>`, `<button class="btn sm${busyCls("language")}" data-acs="language" aria-haspopup="menu">Change language</button>`)}
-    ${setRow("Theme", `<span>${{ light: "Light", dark: "Dark", system: "System theme" }[scheme]}</span><em>For Figma and Ligma. Colors are in <a class="slink" data-acs="ligma">Ligma's settings</a></em>`, `<div class="seg" role="group" aria-label="Theme">${[["light", "Light"], ["dark", "Dark"], ["system", "System"]].map(([v, l]) => `<button data-acs="scheme" data-value="${v}" aria-pressed="${scheme === v}">${l}</button>`).join("")}</div>`)}
+    ${setRow("Theme", `<span>${{ light: "Light", dark: "Dark", system: "System theme" }[scheme]}</span><em>用于 Figma 和 Pigma。配色可在 <a class="slink" data-acs="ligma">Pigma 设置</a> 中调整</em>`, `<div class="seg" role="group" aria-label="Theme">${[["light", "Light"], ["dark", "Dark"], ["system", "System"]].map(([v, l]) => `<button data-acs="scheme" data-value="${v}" aria-pressed="${scheme === v}">${l}</button>`).join("")}</div>`)}
     ${infoRow("Delete account", "Your files, drafts and Community profile go with it. Figma asks you to confirm in its own settings", figmaBtn("account", "Delete in Figma", "danger"), "apart")}`;
 }
 
@@ -6674,7 +6674,7 @@ function notificationsTab() {
     <div class="srow"><div class="sl"><span>Send notifications by email</span><em>You'll still get emails about your account and billing</em></div><button class="sw" role="switch" aria-checked="${on}" aria-label="Send notifications by email" data-acs="channel"${acsState.busy.has("channel") ? " disabled" : ""}></button></div>
     ${multi.map((pol) => `<div class="pol" role="radiogroup" aria-labelledby="pol-${esc(pol.type)}"><b id="pol-${esc(pol.type)}">${esc(pol.titleText ?? pol.type)}</b><div class="opts"${on ? "" : ' aria-disabled="true"'}>${options(pol).map(([value, text]) => `<label class="opt"><input type="radio" name="pol-${esc(pol.type)}" data-policy="${esc(pol.type)}" value="${esc(value)}"${pol.value === value ? " checked" : ""}${on ? "" : " disabled"}>${esc(text)}</label>`).join("")}</div></div>`).join("")}
     ${single.map((pol) => `<div class="pol"><b>${esc(pol.titleText ?? pol.type)}</b><div class="opts"${on ? "" : ' aria-disabled="true"'}><label class="opt"><input type="checkbox" data-policy="${esc(pol.type)}" data-single="1"${pol.value ? " checked" : ""}${on ? "" : " disabled"}>${esc(pol.optionText ?? pol.type)}</label></div></div>`).join("")}
-    <h3>In Ligma</h3>
+    <h3>在 Pigma 中</h3>
     ${infoRow("Inbox", "The bell at the top of the sidebar has every comment, mention, invite and request as it arrives", `<button class="btn sm" data-acs="inbox">Open the inbox</button>`)}`;
 }
 
@@ -7092,7 +7092,7 @@ acs.addEventListener("click", (e) => {
   if (act === "photo") return acsPhoto.click();
   if (act === "figma") return figmaSettings(el.dataset.figmaTab);
   if (act === "open") return window.open(el.dataset.url, "_blank");
-  if (act === "ligma") return LIVE ? signal("settings") : toast("Opens Ligma's settings");
+  if (act === "ligma") return LIVE ? signal("settings") : toast("打开 Pigma 设置");
   if (act === "inbox") {
     closeSettings();
     return openInbox();

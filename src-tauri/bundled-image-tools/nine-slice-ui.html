@@ -1,0 +1,1434 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      color-scheme: light;
+      --panel: #f2f2f7;
+      --surface: #e5e5ea;
+      --field: #fff;
+      --text: #1c1c1e;
+      --muted: #55555d;
+      --border: #d1d1d6;
+      --field-border: #8e8e93;
+      --brand: #0064d2;
+      --brand-hover: #0056b8;
+      --on-brand: #fff;
+      --focus: #007aff;
+      --selection: #cce5ff;
+      --switch-off: #d1d1d6;
+      --switch-on: #24843e;
+      --danger: #b42318;
+      --control-radius: 8px;
+    }
+    :root.figma-dark {
+      color-scheme: dark;
+      --panel: #1c1c1e;
+      --surface: #3a3a3c;
+      --field: #2c2c2e;
+      --text: #f2f2f7;
+      --muted: #aeaeb2;
+      --border: #48484a;
+      --field-border: #7c7c82;
+      --brand: #64aaff;
+      --brand-hover: #85bcff;
+      --on-brand: #101c2c;
+      --focus: #64aaff;
+      --selection: #184e80;
+      --switch-off: #48484a;
+      --switch-on: #288743;
+      --danger: #ff9b94;
+    }
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 7px; background: var(--panel); color: var(--text); font: 12px/1.4 Inter, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; user-select: none; }
+    button { font: inherit; color: inherit; }
+    button:focus-visible, .status-line:focus-visible, .status-detail:focus-visible, #processing-mode label:has(input:focus-visible), .switch input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .preview-workspace {
+      --checker-dark: #232325;
+      --checker-light: #2c2c2e;
+      --preview-chrome: #1c1c1e;
+      --preview-text: #f2f2f7;
+      --preview-focus: #64aaff;
+      min-width: 0;
+      position: relative;
+      border: 1px solid var(--checker-light);
+      border-radius: 8px;
+      background: var(--preview-chrome);
+      color: var(--preview-text);
+    }
+    #canvas-container { height: clamp(160px, 37vh, 236px); border-radius: 7px; overflow: hidden; position: relative; display: grid; place-items: center; background: repeating-conic-gradient(var(--checker-light) 0% 25%, var(--checker-dark) 0% 50%) 0 0 / 16px 16px; }
+    .preview-workspace:has(#canvas-container[hidden]) { display: none; }
+    .preview-overlay { position: absolute; inset: auto 0 0; z-index: 1; display: flex; align-items: center; gap: 5px; padding: 2px 6px 2px 8px; border-top: 1px solid #ffffff20; border-radius: 0 0 7px 7px; background: color-mix(in srgb, var(--preview-chrome) 78%, transparent); pointer-events: none; }
+    .preview-name { min-width: 0; padding: 2px 0; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; pointer-events: auto; }
+    #viewport { position: absolute; transform-origin: 0 0; transition: transform 0.1s ease-out; }
+    #preview-img { display: block; image-rendering: pixelated; pointer-events: none; }
+    #empty-hint { max-width: 32ch; margin: 12px; color: #c7c7cc; font-size: 13px; text-align: center; }
+    [hidden] { display: none !important; }
+    #batch-warning, #batch-result { font-size: 11px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+    #batch-result ul { margin: 4px 0 0; padding-left: 18px; }
+    #batch-mode-status { font-weight: 600; }
+    .guide-wrapper { position: absolute; background: transparent; pointer-events: all; z-index: 10; display: flex; align-items: center; justify-content: center; }
+    .guide-wrapper-h { height: 20px; width: 40000px; left: -20000px; cursor: ns-resize; }
+    .guide-wrapper-v { width: 20px; height: 40000px; top: -20000px; cursor: ew-resize; }
+    .guide-visual { background: #00ff00; pointer-events: none; position: absolute; }
+    .guide-visual-h { height: 1px; width: 100%; top: 50%; transform: translateY(-50%); }
+    .guide-visual-v { width: 1px; height: 100%; left: 50%; transform: translateX(-50%); }
+    .interact-bar { flex: none; display: flex; align-items: center; gap: 2px; margin-inline-start: auto; }
+    .tool-btn { width: 24px; height: 24px; padding: 0; border-radius: 4px; border: 0; background: transparent; color: color-mix(in srgb, var(--preview-text) 76%, transparent); cursor: pointer; display: grid; place-items: center; pointer-events: auto; }
+    .tool-btn:is(:hover, :focus-visible) { background: var(--preview-chrome); color: var(--preview-text); }
+    .tool-btn:focus-visible { outline-color: var(--preview-focus); }
+    .tool-btn.active { background: var(--preview-focus); color: var(--preview-chrome); }
+    .zoom-txt { font-size: 11px; font-variant-numeric: tabular-nums; padding: 0 3px 0 4px; border-left: 1px solid var(--checker-light); text-align: right; min-width: 5ch; }
+    .help-wrap { position: relative; display: inline-flex; align-items: center; }
+    .help-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--field-border); border-radius: 50%; font-size: 9px; color: var(--muted); margin-left: 4px; cursor: help; font-weight: 700; }
+    .tooltip { visibility: hidden; width: min(214px, calc(100vw - 16px)); background: var(--panel); color: var(--text); border: 1px solid var(--field-border); text-align: left; border-radius: 5px; padding: 10px; position: fixed; z-index: 2000; left: 0; top: 0; opacity: 0; font-size: 11px; line-height: 1.5; pointer-events: none; }
+    .help-wrap:is(:hover, :focus-within) .tooltip { visibility: visible; opacity: 1; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .margin-panel { padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .margin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; margin-top: 6px; }
+    .margin-field { display: grid; align-items: center; border-radius: var(--control-radius); }
+    .margin-field > * { grid-area: 1 / 1; }
+    .margin-field > span { position: relative; z-index: 1; width: 47%; padding-inline-start: 9px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+    .margin-all > span { color: var(--text); font-weight: 600; }
+    .margin-field input { appearance: textfield; width: 100%; min-width: 0; height: 34px; padding: 0 9px 0 49%; border: 1px solid var(--field-border); border-radius: inherit; background: var(--field); color: var(--text); text-align: right; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; user-select: text; }
+    .margin-field input:focus { outline: none; border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); }
+    .margin-field input::selection { color: var(--text); background: var(--selection); }
+    @media (forced-colors: active) {
+      .margin-field input:focus { outline: 2px solid Highlight; outline-offset: -2px; }
+    }
+    .margin-field input::-webkit-inner-spin-button, .margin-field input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+    #all { background: var(--surface); font-weight: 600; }
+    .options { display: grid; gap: 2px; }
+    .options .row { min-height: 24px; }
+    .edit-status { margin: 0; font-weight: 500; }
+    .edit-status:empty { display: none; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .actions button { flex: 1 1 110px; min-height: 38px; padding: 6px 10px; border-radius: var(--control-radius); font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+    .actions button.primary { flex-grow: 1.6; background: var(--brand); color: var(--on-brand); border: 1px solid transparent; }
+    .actions button.primary:hover:not(:disabled) { background: var(--brand-hover); }
+    .actions button:disabled { opacity: .65; cursor: not-allowed; }
+    #processing-mode { display: flex; flex-wrap: wrap; align-items: stretch; gap: 5px; }
+    #processing-label { flex-basis: 100%; color: var(--muted); font-weight: 600; }
+    #processing-mode label { flex: 1 1 auto; min-width: 0; gap: 6px; padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--control-radius); cursor: pointer; overflow-wrap: anywhere; }
+    #processing-mode label:hover { background: var(--surface); }
+    #processing-mode label:has(input:checked) { background: color-mix(in srgb, var(--brand) 10%, var(--field)); border-color: color-mix(in srgb, var(--brand) 55%, var(--field-border)); }
+    #processing-mode input { flex: none; margin: 0; accent-color: var(--brand); }
+    #compact-btn { display: none; background: var(--field); border: 1px solid var(--field-border); }
+    #compact-btn:hover:not(:disabled) { background: var(--surface); }
+    .edit-status.error { color: var(--danger); }
+    #locate-btn { display: none; }
+    .switch { position: relative; flex: 0 0 32px; height: 18px; }
+    .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; }
+    .switch input:disabled + .slider { opacity: .55; cursor: default; }
+    .slider { position: absolute; inset: 0; cursor: pointer; border: 1px solid var(--field-border); background: var(--switch-off); border-radius: 20px; }
+    .slider:before { position: absolute; content: ""; height: 12px; width: 12px; left: 2px; top: 2px; background: #fff; border-radius: 50%; box-shadow: 0 1px 2px #0005; }
+    input:checked + .slider { background: var(--switch-on); border-color: var(--switch-on); }
+    input:checked + .slider:before { transform: translateX(14px); }
+    .footer { position: relative; margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
+    .footer-status { min-width: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .status-line { display: block; padding-block: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: help; }
+    .status-line:empty { display: none; }
+    .status-line.error { color: var(--danger); }
+    .status-detail { position: absolute; inset: auto 0 calc(100% - 7px); z-index: 20; visibility: hidden; display: grid; gap: 4px; max-height: min(210px, 45vh); overflow: auto; overflow-wrap: anywhere; padding: 9px 11px; border: 1px solid var(--field-border); border-radius: var(--control-radius); background: var(--panel); color: var(--text); }
+    .footer-status:not([data-dismissed]):has(.status-line:not(:empty)):is(:hover, :focus-within) .status-detail { visibility: visible; }
+    .language-control { position: relative; }
+    .lang-trigger { display: flex; align-items: center; gap: 6px; background: transparent; border: 0; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 11px; color: var(--muted); }
+    .lang-list { display: none; position: absolute; bottom: 100%; right: 0; background: var(--panel); border: 1px solid var(--field-border); border-radius: 5px; padding: 4px; z-index: 2000; min-width: 120px; }
+    .lang-list.show { display: grid; }
+    .lang-item { padding: 6px 8px; border: 0; background: transparent; border-radius: 3px; cursor: pointer; text-align: left; }
+    .lang-trigger:hover, .lang-item:hover { background: var(--surface); color: var(--text); }
+    @media (max-width: 300px) {
+      body { padding-inline: 10px; }
+      .preview-overlay { padding-inline: 6px 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) { #viewport { transition: none; } }
+  </style>
+</head>
+<body>
+  <div class="preview-workspace">
+    <div id="canvas-container">
+      <div id="empty-hint" data-t="emptyHint">在画布中选择图片图层</div>
+      <div id="viewport" style="display:none;">
+        <img id="preview-img" draggable="false" src="">
+        <div id="g-top" class="guide-wrapper guide-wrapper-h"><div class="guide-visual guide-visual-h"></div></div>
+        <div id="g-bottom" class="guide-wrapper guide-wrapper-h"><div class="guide-visual guide-visual-h"></div></div>
+        <div id="g-left" class="guide-wrapper guide-wrapper-v"><div class="guide-visual guide-visual-v"></div></div>
+        <div id="g-right" class="guide-wrapper guide-wrapper-v"><div class="guide-visual guide-visual-v"></div></div>
+      </div>
+    </div>
+
+    <div id="preview-overlay" class="preview-overlay" hidden>
+      <span id="preview-name" class="preview-name" hidden></span>
+      <div id="preview-tools" class="interact-bar">
+        <button id="btn-pan" class="tool-btn" aria-pressed="false" onclick="togglePanMode()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg></button>
+        <button class="tool-btn" onclick="changeZoom(0.1)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+        <button class="tool-btn" onclick="changeZoom(-0.1)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+        <button class="tool-btn" onclick="resetView()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M15 3h6v6M9 21H3v-6M21 15v6h-6M3 9V3h6"/></svg></button>
+        <span id="zoom-txt" class="zoom-txt">100%</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="margin-panel" class="margin-panel" hidden>
+    <label class="margin-field margin-all"><span data-t="allLabel">统一边距 (All)</span><input id="all" type="number" value="0" onfocus="this.select()"></label>
+    <div class="margin-grid">
+      <label class="margin-field"><span data-t="topLabel">上</span><input id="top" type="number" value="0" onfocus="this.select()"></label>
+      <label class="margin-field"><span data-t="bottomLabel">下</span><input id="bottom" type="number" value="0" onfocus="this.select()"></label>
+      <label class="margin-field"><span data-t="leftLabel">左</span><input id="left" type="number" value="0" onfocus="this.select()"></label>
+      <label class="margin-field"><span data-t="rightLabel">右</span><input id="right" type="number" value="0" onfocus="this.select()"></label>
+    </div>
+  </div>
+
+  <div id="options" class="options" hidden>
+    <div class="row">
+        <span><span data-t="batchMode" id="batch-mode-label">批量模式</span> <span class="help-wrap"><span class="help-icon">?</span><span class="tooltip" data-t="batchTip"></span></span></span>
+        <label class="switch"><input id="batchMode" type="checkbox" aria-labelledby="batch-mode-label"><span class="slider"></span></label>
+    </div>
+    <div class="row" id="overlap-row">
+        <span><span data-t="overlap" id="overlap-label">消除缝隙</span> <span class="help-wrap"><span class="help-icon">?</span><span class="tooltip" data-t="overlapTip"></span></span></span>
+        <label class="switch"><input id="overlap" type="checkbox" aria-labelledby="overlap-label"><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <div id="processing-mode" role="radiogroup" aria-labelledby="processing-label" hidden>
+    <span id="processing-label">处理方式</span>
+    <label class="help-wrap">
+      <input type="radio" name="processing" value="compress" aria-labelledby="compress-label" aria-describedby="compress-tip" checked>
+      <span id="compress-label">压缩（默认）</span>
+      <span id="compress-tip" class="tooltip" role="tooltip"></span>
+    </label>
+    <label class="help-wrap">
+      <input type="radio" name="processing" value="splice" aria-labelledby="splice-label" aria-describedby="splice-tip">
+      <span id="splice-label">删段拼接</span>
+      <span id="splice-tip" class="tooltip" role="tooltip"></span>
+    </label>
+    <label class="help-wrap">
+      <input type="radio" name="processing" value="original" aria-labelledby="original-label" aria-describedby="original-tip">
+      <span id="original-label">原图直出</span>
+      <span id="original-tip" class="tooltip" role="tooltip"></span>
+    </label>
+  </div>
+  <div id="delete-original-options" class="options" hidden>
+    <div class="row">
+      <span id="delete-original-label">删除原图</span>
+      <label class="switch"><input id="deleteOriginal" type="checkbox" aria-labelledby="delete-original-label" aria-describedby="batch-warning"><span class="slider"></span></label>
+    </div>
+    <p id="batch-warning"></p>
+  </div>
+  <div class="actions">
+    <button id="main-btn" class="primary" onclick="submit()" data-t="generateBtn" hidden>生成九宫格组件</button>
+    <button id="compact-btn" onclick="submitCompact('generate-compact-image')" data-t="compactImageBtn">生成九宫格图片</button>
+    <button id="locate-btn" class="primary" onclick="locateMainComponent()" data-t="locateBtn">定位主组件</button>
+  </div>
+  <div class="footer">
+    <div id="footer-status" class="footer-status">
+      <span id="status-line" class="status-line" tabindex="0" aria-live="polite"></span>
+      <div id="status-detail" class="status-detail" tabindex="0">
+        <span id="batch-mode-status" data-t="batchOverlay" hidden>📦 批量模式已开启</span>
+        <p id="edit-status" class="edit-status"></p>
+        <div id="batch-result" role="status" hidden></div>
+      </div>
+    </div>
+    <div class="language-control">
+      <button id="lang-menu" class="lang-trigger" title="语言 / Language" aria-label="语言 / Language" aria-expanded="false" aria-controls="lang-list" onclick="toggleLangList()">
+        <span id="current-lang-code">ZH</span>
+        <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div id="lang-list" class="lang-list">
+        <button class="lang-item" title="English" onclick="setLang('en')">English</button>
+        <button class="lang-item" title="简体中文" onclick="setLang('zh')">简体中文</button>
+        <button class="lang-item" title="日本語" onclick="setLang('ja')">日本語</button>
+        <button class="lang-item" title="한국어" onclick="setLang('ko')">한국어</button>
+        <button class="lang-item" title="Русский" onclick="setLang('ru')">Русский</button>
+        <button class="lang-item" title="Deutsch" onclick="setLang('de')">Deutsch</button>
+        <button class="lang-item" title="Français" onclick="setLang('fr')">Français</button>
+      </div>
+    </div>
+  </div>
+
+  <script>"use strict";
+var NineSliceCompact = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // ../packages/nine-slice/src/compact.ts
+  var compact_exports = {};
+  __export(compact_exports, {
+    COMPACT_COLOR_TOLERANCE: () => COMPACT_COLOR_TOLERANCE,
+    COMPACT_GRADIENT_RATIO: () => COMPACT_GRADIENT_RATIO,
+    SpliceMarginsError: () => SpliceMarginsError,
+    analyzeCompactUniformity: () => analyzeCompactUniformity,
+    compactImage: () => compactImage,
+    compactPixelMargins: () => compactPixelMargins,
+    compactTarget: () => compactTarget,
+    coverImage: () => coverImage,
+    createCompactPlan: () => createCompactPlan,
+    spliceImage: () => spliceImage,
+    splicePixelMargins: () => splicePixelMargins
+  });
+  var COMPACT_COLOR_TOLERANCE = 6;
+  var COMPACT_GRADIENT_RATIO = 0.25;
+  var MAX_SIZE = 1e6;
+  function compactTarget(original, uniform) {
+    if (!Number.isFinite(original) || original <= 0) {
+      throw new RangeError("\u53EF\u62C9\u4F38\u533A\u57DF\u7684\u539F\u59CB\u5C3A\u5BF8\u5FC5\u987B\u4E3A\u6709\u9650\u6B63\u6570\u3002");
+    }
+    return uniform ? 1 : Math.max(1, Math.round(original * COMPACT_GRADIENT_RATIO));
+  }
+  function quantizedSize(size) {
+    const width = Math.round(size.width);
+    const height = Math.round(size.height);
+    if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || width <= 0 || height <= 0 || width > MAX_SIZE || height > MAX_SIZE) {
+      throw new RangeError("\u56FE\u7247\u5C3A\u5BF8\u5FC5\u987B\u4E3A\u6709\u9650\u6B63\u6570\u3002");
+    }
+    return { width, height };
+  }
+  function quantizedMargins(margins) {
+    const values = [margins.left, margins.top, margins.right, margins.bottom];
+    if (!values.every((value) => Number.isFinite(value) && value >= 0)) {
+      throw new RangeError("\u8FB9\u8DDD\u5FC5\u987B\u4E3A\u6709\u9650\u975E\u8D1F\u6570\u3002");
+    }
+    return {
+      left: Math.round(margins.left),
+      top: Math.round(margins.top),
+      right: Math.round(margins.right),
+      bottom: Math.round(margins.bottom)
+    };
+  }
+  function pixelMargins(size, margins) {
+    const source = quantizedSize(size);
+    const px = quantizedMargins(margins);
+    const center = { width: source.width - px.left - px.right, height: source.height - px.top - px.bottom };
+    if (center.width <= 0 || center.height <= 0) {
+      throw new RangeError("\u8FB9\u8DDD\u5FC5\u987B\u4E3A\u975E\u8D1F\u6570\uFF0C\u4E14\u5DE6\u53F3\u4E4B\u548C\u5C0F\u4E8E\u5BBD\u5EA6\u3001\u4E0A\u4E0B\u4E4B\u548C\u5C0F\u4E8E\u9AD8\u5EA6\u3002");
+    }
+    return { source, pixelMargins: px, center };
+  }
+  function compactPixelMargins(size, margins) {
+    return pixelMargins(size, margins).pixelMargins;
+  }
+  var SpliceMarginsError = class extends RangeError {
+    constructor(reason) {
+      super(reason);
+      this.reason = reason;
+    }
+  };
+  function splicePixelMargins(size, margins) {
+    const px = compactPixelMargins(size, margins);
+    if (px.left === 0 !== (px.right === 0)) throw new SpliceMarginsError("spliceHorizontalPair");
+    if (px.top === 0 !== (px.bottom === 0)) throw new SpliceMarginsError("spliceVerticalPair");
+    if (px.left === 0 && px.top === 0) throw new SpliceMarginsError("spliceMissingGuides");
+    return px;
+  }
+  function createCompactPlan(size, margins, uniform) {
+    const { source, pixelMargins: px, center } = pixelMargins(size, margins);
+    const targets = {
+      width: px.left === 0 && px.right === 0 ? center.width : compactTarget(center.width, uniform.horizontal),
+      height: px.top === 0 && px.bottom === 0 ? center.height : compactTarget(center.height, uniform.vertical)
+    };
+    return {
+      width: px.left + targets.width + px.right,
+      height: px.top + targets.height + px.bottom,
+      source,
+      pixelMargins: px,
+      targets,
+      uniform: { horizontal: uniform.horizontal, vertical: uniform.vertical }
+    };
+  }
+  function validateImage(image) {
+    if (!image || !Number.isInteger(image.width) || !Number.isInteger(image.height) || image.width <= 0 || image.height <= 0) {
+      throw new RangeError("\u56FE\u7247\u5C3A\u5BF8\u5FC5\u987B\u4E3A\u6B63\u6574\u6570\u50CF\u7D20\u3002");
+    }
+    if (!image.data || image.data.length !== image.width * image.height * 4) {
+      throw new RangeError("\u50CF\u7D20\u6570\u636E\u957F\u5EA6\u4E0E\u56FE\u7247\u5C3A\u5BF8\u4E0D\u5339\u914D\u3002");
+    }
+  }
+  function horizontalUniform(image, px, center) {
+    const { width, height, data } = image;
+    const columns = center.width;
+    const bands = [[0, px.top], [px.top, px.top + center.height], [px.top + center.height, height]];
+    for (const [y0, y1] of bands) {
+      if (y1 <= y0) continue;
+      const sums = new Float64Array(columns * 4);
+      for (let y = y0; y < y1; y++) {
+        let index = (y * width + px.left) * 4;
+        for (let x = 0; x < columns; x++, index += 4) {
+          const alpha = data[index + 3];
+          const offset = x * 4;
+          sums[offset] += data[index] * alpha / 255;
+          sums[offset + 1] += data[index + 1] * alpha / 255;
+          sums[offset + 2] += data[index + 2] * alpha / 255;
+          sums[offset + 3] += alpha;
+        }
+      }
+      const count = y1 - y0;
+      const mean = [0, 0, 0, 0];
+      for (let x = 0; x < columns; x++)
+        for (let channel = 0; channel < 4; channel++) mean[channel] += sums[x * 4 + channel] / count;
+      for (let channel = 0; channel < 4; channel++) mean[channel] /= columns;
+      for (let x = 0; x < columns; x++)
+        for (let channel = 0; channel < 4; channel++)
+          if (Math.abs(sums[x * 4 + channel] / count - mean[channel]) > COMPACT_COLOR_TOLERANCE) return false;
+    }
+    return true;
+  }
+  function verticalUniform(image, px, center) {
+    const { width, height, data } = image;
+    const rows = center.height;
+    const bands = [[0, px.left], [px.left, px.left + center.width], [px.left + center.width, width]];
+    for (const [x0, x1] of bands) {
+      if (x1 <= x0) continue;
+      const sums = new Float64Array(rows * 4);
+      for (let y = 0; y < rows; y++) {
+        let index = ((px.top + y) * width + x0) * 4;
+        for (let x = x0; x < x1; x++, index += 4) {
+          const alpha = data[index + 3];
+          const offset = y * 4;
+          sums[offset] += data[index] * alpha / 255;
+          sums[offset + 1] += data[index + 1] * alpha / 255;
+          sums[offset + 2] += data[index + 2] * alpha / 255;
+          sums[offset + 3] += alpha;
+        }
+      }
+      const count = x1 - x0;
+      const mean = [0, 0, 0, 0];
+      for (let y = 0; y < rows; y++)
+        for (let channel = 0; channel < 4; channel++) mean[channel] += sums[y * 4 + channel] / count;
+      for (let channel = 0; channel < 4; channel++) mean[channel] /= rows;
+      for (let y = 0; y < rows; y++)
+        for (let channel = 0; channel < 4; channel++)
+          if (Math.abs(sums[y * 4 + channel] / count - mean[channel]) > COMPACT_COLOR_TOLERANCE) return false;
+    }
+    return true;
+  }
+  function analyzeCompactUniformity(image, margins) {
+    validateImage(image);
+    const { pixelMargins: px, center } = pixelMargins(image, margins);
+    return { horizontal: horizontalUniform(image, px, center), vertical: verticalUniform(image, px, center) };
+  }
+  function sourceWeights(start, end, sourceSize) {
+    const total = end - start;
+    if (!(total > 0)) {
+      const index = Math.min(sourceSize - 1, Math.max(0, Math.floor(start)));
+      return [{ index, weight: 1 }];
+    }
+    const weights = [];
+    const first = Math.max(0, Math.floor(start));
+    const last = Math.min(sourceSize, Math.ceil(end));
+    let sum = 0;
+    for (let index = first; index < last; index++) {
+      const weight = Math.min(end, index + 1) - Math.max(start, index);
+      if (weight > 1e-9) {
+        weights.push({ index, weight });
+        sum += weight;
+      }
+    }
+    if (weights.length === 0) {
+      const index = Math.min(sourceSize - 1, Math.max(0, Math.floor(start)));
+      return [{ index, weight: 1 }];
+    }
+    for (const entry of weights) entry.weight /= sum;
+    return weights;
+  }
+  function axisWeights(sourceSize, before, centerSource, target, after) {
+    const weights = new Array(before + target + after);
+    const segments = [
+      { sourceStart: 0, sourceEnd: before, targetStart: 0, targetEnd: before },
+      {
+        sourceStart: before,
+        sourceEnd: before + centerSource,
+        targetStart: before,
+        targetEnd: before + target
+      },
+      {
+        sourceStart: before + centerSource,
+        sourceEnd: sourceSize,
+        targetStart: before + target,
+        targetEnd: before + target + after
+      }
+    ];
+    for (const segment of segments) {
+      const targetSpan = segment.targetEnd - segment.targetStart;
+      if (targetSpan <= 0) continue;
+      const scale = (segment.sourceEnd - segment.sourceStart) / targetSpan;
+      for (let position = segment.targetStart; position < segment.targetEnd; position++) {
+        const start = segment.sourceStart + (position - segment.targetStart) * scale;
+        weights[position] = sourceWeights(start, start + scale, sourceSize);
+      }
+    }
+    return weights;
+  }
+  function resampleHorizontal(image, weights, outWidth) {
+    const { width, height, data } = image;
+    const out = new Float32Array(outWidth * height * 4);
+    for (let y = 0; y < height; y++) {
+      const row = y * width * 4;
+      const outRow = y * outWidth * 4;
+      for (let x = 0; x < outWidth; x++) {
+        let red = 0, green = 0, blue = 0, alpha = 0;
+        for (const { index, weight } of weights[x]) {
+          const source = row + index * 4;
+          const sourceAlpha = data[source + 3];
+          red += data[source] * sourceAlpha * weight;
+          green += data[source + 1] * sourceAlpha * weight;
+          blue += data[source + 2] * sourceAlpha * weight;
+          alpha += sourceAlpha * weight;
+        }
+        const target = outRow + x * 4;
+        out[target] = red / 255;
+        out[target + 1] = green / 255;
+        out[target + 2] = blue / 255;
+        out[target + 3] = alpha;
+      }
+    }
+    return out;
+  }
+  function resampleVertical(premultiplied, width, weights, outHeight) {
+    const out = new Uint8ClampedArray(width * outHeight * 4);
+    for (let y = 0; y < outHeight; y++) {
+      for (let x = 0; x < width; x++) {
+        let red = 0, green = 0, blue = 0, alpha = 0;
+        for (const { index, weight } of weights[y]) {
+          const source = (index * width + x) * 4;
+          red += premultiplied[source] * weight;
+          green += premultiplied[source + 1] * weight;
+          blue += premultiplied[source + 2] * weight;
+          alpha += premultiplied[source + 3] * weight;
+        }
+        const target = (y * width + x) * 4;
+        if (alpha > 0) {
+          out[target] = red * 255 / alpha;
+          out[target + 1] = green * 255 / alpha;
+          out[target + 2] = blue * 255 / alpha;
+        }
+        out[target + 3] = alpha;
+      }
+    }
+    return out;
+  }
+  function copyBlock(source, target, { fromX, fromY, toX, toY, width, height }) {
+    if (width <= 0 || height <= 0) return;
+    for (let y = 0; y < height; y++) {
+      const sourceRow = ((fromY + y) * source.width + fromX) * 4;
+      const targetRow = ((toY + y) * target.width + toX) * 4;
+      target.data.set(source.data.subarray(sourceRow, sourceRow + width * 4), targetRow);
+    }
+  }
+  function spliceImage(image, margins) {
+    validateImage(image);
+    const px = splicePixelMargins(image, margins);
+    const width = px.left ? px.left + 1 + px.right : image.width;
+    const height = px.top ? px.top + 1 + px.bottom : image.height;
+    const data = new Uint8ClampedArray(width * height * 4);
+    const target = { width, height, data };
+    for (let y = 0; y < height; y++) {
+      const sourceY = !px.top || y < px.top ? y : y === px.top ? px.top - 1 : image.height - height + y;
+      const row = { fromY: sourceY, toY: y, height: 1 };
+      copyBlock(image, target, { ...row, fromX: 0, toX: 0, width: px.left || width });
+      if (px.left) {
+        copyBlock(image, target, { ...row, fromX: px.left - 1, toX: px.left, width: 1 });
+        copyBlock(image, target, { ...row, fromX: image.width - px.right, toX: px.left + 1, width: px.right });
+      }
+    }
+    return { plan: { width, height, pixelMargins: px }, data };
+  }
+  function coverImage(image, size) {
+    validateImage(image);
+    if (!Number.isInteger(size.width) || !Number.isInteger(size.height))
+      throw new RangeError("FILL \u53D6\u6837\u7684\u76EE\u6807\u5C3A\u5BF8\u5FC5\u987B\u4E3A\u6574\u6570\u50CF\u7D20\u3002");
+    const target = quantizedSize(size);
+    if (image.width === target.width && image.height === target.height)
+      return { width: image.width, height: image.height, data: image.data };
+    const scale = Math.max(target.width / image.width, target.height / image.height);
+    const visibleWidth = target.width / scale;
+    const visibleHeight = target.height / scale;
+    const weightsX = coverWeights((image.width - visibleWidth) / 2, visibleWidth, target.width, image.width);
+    const weightsY = coverWeights((image.height - visibleHeight) / 2, visibleHeight, target.height, image.height);
+    const premultiplied = resampleHorizontal(image, weightsX, target.width);
+    const data = resampleVertical(premultiplied, target.width, weightsY, target.height);
+    return { width: target.width, height: target.height, data };
+  }
+  function coverWeights(offset, visible, target, sourceSize) {
+    const weights = new Array(target);
+    const step = visible / target;
+    for (let position = 0; position < target; position++) {
+      const start = offset + position * step;
+      weights[position] = sourceWeights(start, start + step, sourceSize);
+    }
+    return weights;
+  }
+  function compactImage(image, margins) {
+    validateImage(image);
+    const uniform = analyzeCompactUniformity(image, margins);
+    const plan = createCompactPlan(image, margins, uniform);
+    const px = plan.pixelMargins;
+    const center = { width: image.width - px.left - px.right, height: image.height - px.top - px.bottom };
+    const weightsX = axisWeights(image.width, px.left, center.width, plan.targets.width, px.right);
+    const weightsY = axisWeights(image.height, px.top, center.height, plan.targets.height, px.bottom);
+    const premultiplied = resampleHorizontal(image, weightsX, plan.width);
+    const data = resampleVertical(premultiplied, plan.width, weightsY, plan.height);
+    const rightTarget = px.left + plan.targets.width;
+    const bottomTarget = px.top + plan.targets.height;
+    const target = { width: plan.width, height: plan.height, data };
+    copyBlock(image, target, { fromX: 0, fromY: 0, toX: 0, toY: 0, width: px.left, height: px.top });
+    copyBlock(image, target, {
+      fromX: image.width - px.right,
+      fromY: 0,
+      toX: rightTarget,
+      toY: 0,
+      width: px.right,
+      height: px.top
+    });
+    copyBlock(image, target, {
+      fromX: 0,
+      fromY: image.height - px.bottom,
+      toX: 0,
+      toY: bottomTarget,
+      width: px.left,
+      height: px.bottom
+    });
+    copyBlock(image, target, {
+      fromX: image.width - px.right,
+      fromY: image.height - px.bottom,
+      toX: rightTarget,
+      toY: bottomTarget,
+      width: px.right,
+      height: px.bottom
+    });
+    return { plan, data };
+  }
+  return __toCommonJS(compact_exports);
+})();
+</script>
+  <script>
+    const i18n = {
+      zh: { code: "ZH", updateBtn: "更新九宫格组件", editStatus: "正在编辑现有组件", editInstance: "选中实例；请定位主组件后编辑", locateMain: "请选中主组件后编辑", updateHint: "按当前边距更新已有九宫格组件；批量模式不适用于编辑", editLegacy: "旧版组件：按切片结构推导边距", unsupportedComponent: "无法识别该组件：请选择本工具生成的九宫格主组件、普通单图组件或普通图片图层。未做修改。", unsupportedInstance: "选中的是实例；请定位主组件后编辑，不会自动改造实例。", unsupportedAutoLayout: "该组件使用了 Auto Layout，普通单图组件升级不支持自动布局；未做修改。", unsupportedNotFilled: "图片子层未完整铺满组件（需位于 0,0 且尺寸与组件画布一致，允许极小浮点误差）；未做修改。", unsupportedDecorated: "图片子层带圆角、描边或效果；升级会丢失这些视觉属性，因此未做修改。", unsupportedMultipleChildren: "普通单图组件只能包含一张可见图片；该组件有多个子层，未做修改。", unsupportedExtraContent: "普通单图组件只能有一张可见图片，不能混入其他可见内容（根节点或图片子层的额外填充、描边、效果、圆角或子层）；未做修改。", locateBtn: "定位主组件", locateHint: "在画布中选中该实例的主组件；不会修改实例或主组件。", upgradeBtn: "升级为九宫格组件", upgradeStatus: "普通单图组件：按原图像素预览，升级保留组件与实例", upgradeHint: "按原图像素设置边距，在同一个主组件上完成手动九宫格升级；组件 ID、当前宽高与实例关联均保留", batchOverlay: "📦 批量模式已开启", emptyHint: "在画布中选择图片图层", controlHint: "鼠标中键拖拽平移 / 滚轮缩放", allLabel: "统一边距 (All)", topLabel: "上", bottomLabel: "下", leftLabel: "左", rightLabel: "右", batchMode: "批量模式", batchTip: "同步处理多张图片。开启后，选中的所有图层将统一应用当前切片数值。", overlap: "消除缝隙", overlapTip: "修正渲染缝隙。开启后切片间将产生 1px 重叠以消除拼接黑线（透明图片慎用）。", compactImageBtn: "生成九宫格图片", plainImageStatus: "普通图片图层：精简后生成九宫格图片或九宫格组件", compactImageHint: "按当前边距精简后生成九宫格图片；边距按整数像素取整，新图片放在原图右侧并保留原图", generateCompactHint: "按当前边距精简后生成九宫格图片，再用它生成九宫格组件；边距按整数像素取整，原图保留", overlapCompactTip: "九宫格图片的四边带为 1px 或 25%，不使用 0.5px 重叠；普通图片图层上的精简动作固定关闭消除缝隙。", unsupportedNotImage: "当前选区不是普通图片图层；请选择图片图层，已有组件请使用对应入口。未做修改。", unsupportedImageUnreadable: "无法读取该图片的像素数据，不能生成九宫格图片或组件；原图未修改。", compactInvalidMargins: "边距无法用于九宫格图片：需为非负数，且左右之和小于宽度、上下之和小于高度。", compactComputeFailed: "九宫格图片处理失败，未生成；请重试或更换图片。", generateBtn: "生成九宫格组件" },
+      en: { code: "EN", updateBtn: "Update 9-Slice", editStatus: "Editing existing component", editInstance: "Instance selected; locate the main component to edit", locateMain: "Select the main component to edit", updateHint: "Update the existing 9-slice with these margins; Batch mode does not apply", editLegacy: "legacy component: margins derived from slices", unsupportedComponent: "Unrecognized component. Select a 9-slice main component created by this tool, a plain single-image component, or an image layer. Nothing changed.", unsupportedInstance: "An instance is selected. Locate its main component to edit; instances are never converted automatically.", unsupportedAutoLayout: "This component uses Auto Layout, which the plain single-image upgrade does not support. Nothing changed.", unsupportedNotFilled: "The image child does not fully cover the component (it must sit at 0,0 with the component canvas size, allowing for tiny floating-point differences). Nothing changed.", unsupportedDecorated: "The image child uses corner radius, strokes or effects that the upgrade would drop. Nothing changed.", unsupportedMultipleChildren: "A plain single-image component may contain only one visible image; this component has multiple child layers. Nothing changed.", unsupportedExtraContent: "A plain single-image component may contain only one visible image and no other visible content (extra fills, strokes, effects, corner radius or child layers on the root or image child). Nothing changed.", locateBtn: "Locate main component", locateHint: "Select the main component of this instance on the canvas; the instance and its master are not modified.", upgradeBtn: "Upgrade to 9-slice", upgradeStatus: "Plain single-image component: previewed in original image pixels; the component and its instances stay linked", upgradeHint: "Set margins in original image pixels and complete the manual 9-slice upgrade on this same main component; its ID, current size and instances are kept", batchOverlay: "📦 Batch Mode Active", emptyHint: "Please select an image layer", controlHint: "Middle click to pan / Scroll to zoom", allLabel: "All Margins", topLabel: "Top", bottomLabel: "Bottom", leftLabel: "Left", rightLabel: "Right", batchMode: "Batch Mode", batchTip: "Sync multiple images. All selected layers will use the same slice values.", overlap: "Fix Gaps", overlapTip: "Fix rendering gaps. Creates a 1px overlap to eliminate lines.", compactImageBtn: "Generate Compact Image", plainImageStatus: "Plain image layer: generate a nine-slice image or a nine-slice component after compacting", compactImageHint: "Compact the image from these margins, then create a nine-slice image to the right of the source; margins are rounded to whole pixels and the source is kept", generateCompactHint: "Compact the image from these margins, then build a nine-slice component from it; margins are rounded to whole pixels and the source is kept", overlapCompactTip: "A nine-slice image keeps 1px or 25% side bands, so the 0.5px gap overlap does not apply; the compact actions always disable Fix Gaps.", unsupportedNotImage: "The selection is not a plain image layer. Select an image layer, or use the matching entry for an existing component. Nothing changed.", unsupportedImageUnreadable: "The pixels of this image cannot be read, so no nine-slice image or component can be generated. The source is unchanged.", compactInvalidMargins: "These margins cannot be used for a nine-slice image: they must be non-negative and each pair must be smaller than the image width and height.", compactComputeFailed: "Processing the nine-slice image failed, so nothing was generated. Retry or choose another image.", generateBtn: "Generate 9-Slice" },
+      ja: { code: "JP", batchOverlay: "📦 一括モード有効", emptyHint: "画像レイヤーを選択してください", controlHint: "中ボタンでパン / スクロールでズーム", allLabel: "一括余白", topLabel: "上", bottomLabel: "下", leftLabel: "左", rightLabel: "右", batchMode: "一括モード", batchTip: "複数の画像を同期します。", overlap: "隙間を補正", overlapTip: "1pxの重なりを作り、境界線を消去します。", generateBtn: "コンポーネント作成" },
+      ko: { code: "KO", batchOverlay: "📦 일괄 모드 활성화", emptyHint: "이미지 레이어를 선택하세요", controlHint: "중앙 클릭으로 이동 / 스크롤로 확대", allLabel: "전체 여백", topLabel: "상", bottomLabel: "하", leftLabel: "좌", rightLabel: "우", batchMode: "일괄 모드", batchTip: "모든 레이어에 동일한 수치가 적용됩니다.", overlap: "간격 수정", overlapTip: "1px 중첩을 생성하여 선을 제거합니다.", generateBtn: "구성 요소 생성" },
+      ru: { code: "RU", batchOverlay: "📦 Пакетный режим", emptyHint: "Выберите слой с изображением", controlHint: "Колесо: масштаб / Кнопка: панорама", allLabel: "Все отступы", topLabel: "Верх", bottomLabel: "Низ", leftLabel: "Лев", rightLabel: "Прав", batchMode: "Пакетный", batchTip: "Применить ко всем слоям.", overlap: "Без швов", overlapTip: "Устраняет линии на стыках.", generateBtn: "Создать компонент" },
+      de: { code: "DE", batchOverlay: "📦 Batch-Modus", emptyHint: "Bildebene auswählen", controlHint: "Mittelklick: Schwenken / Scrollen: Zoom", allLabel: "Alle Ränder", topLabel: "Oben", bottomLabel: "Unten", leftLabel: "Links", rightLabel: "Rechts", batchMode: "Batch-Modus", batchTip: "Alle ausgewählten Ebenen synchronisieren.", overlap: "Lücken fixen", overlapTip: "Erzeugt 1px Überlappung.", generateBtn: "Komponente erstellen" },
+      fr: { code: "FR", batchOverlay: "📦 Mode par lot", emptyHint: "Sélectionnez un calque image", controlHint: "Clic milieu: panoramique / Scroll: zoom", allLabel: "Toutes marges", topLabel: "Haut", bottomLabel: "Bas", leftLabel: "Gauche", rightLabel: "Droite", batchMode: "Mode lot", batchTip: "Synchroniser tous les calques.", overlap: "Réparer vides", overlapTip: "Crée un chevauchement de 1px.", generateBtn: "Générer composant" }
+    };
+
+    Object.assign(i18n.zh, {
+      processingLabel: '处理方式', compressLabel: '压缩（默认）', spliceLabel: '删段拼接',
+      compressTip: '缩小可拉伸区域，尽量保留渐变或纹理。',
+      spliceTip: '删除两条绿线之间的像素，拼合两侧，并留出 1px 供拉伸；原图不变。',
+      spliceHorizontalPair: '请补齐左、右边距，或将两者都设为 0。',
+      spliceVerticalPair: '请补齐上、下边距，或将两者都设为 0。',
+      spliceMissingGuides: '请先设置绿线：至少为一个方向设置两侧边距。'
+    });
+    Object.assign(i18n.en, {
+      processingLabel: 'Processing', compressLabel: 'Compress (default)', spliceLabel: 'Delete & join',
+      compressTip: 'Shrink the stretchable area while retaining gradients or textures as much as possible.',
+      spliceTip: 'Delete the pixels between the green guides, join the fixed sides, and leave 1px to stretch. The original stays unchanged.',
+      spliceHorizontalPair: 'Set both left and right margins, or set both to zero.',
+      spliceVerticalPair: 'Set both top and bottom margins, or set both to zero.',
+      spliceMissingGuides: 'Set the green guides first: add both margins in at least one direction.'
+    });
+
+    Object.assign(i18n.zh, {
+      originalLabel: '原图直出', originalTip: '跳过精简，按所选图层尺寸用整张原图生成九宫格组件。',
+      batchTip: '按同一组像素边距处理所选图片图层。',
+      batchCount: '已选 {count} 项', batchWorkingShort: '正在批量生成…',
+      batchReference: '绿线参考：', batchWaiting: '正在读取选区…',
+      batchWorking: '正在生成，画布选区变化不会改变本批目标。',
+      batchStale: '选区已变化，请确认当前选区后重试。',
+      batchInterrupted: '批量生成中断，请检查画布中已生成的结果。',
+      deleteOriginal: '删除原图',
+      batchDelete: '默认保留原图。开启后，仅整批成功才删除所有原图；Auto Layout 中剩余图层可能重排。',
+      batchSummary: '成功 {success} · 跳过 {skipped} · 失败 {failed}',
+      batchDeleteFailed: '未能完成原图删除，请检查画布。'
+    });
+    Object.assign(i18n.en, {
+      originalLabel: 'Use original image', originalTip: 'Build components at the selected layer size from the whole image without compacting.',
+      batchTip: 'Apply one set of pixel margins to all selected image layers.',
+      batchCount: '{count} selected', batchWorkingShort: 'Generating batch…',
+      batchReference: 'Guide reference: ', batchWaiting: 'Reading selection…',
+      batchWorking: 'Generating. Canvas selection changes will not change this batch.',
+      batchStale: 'Selection changed. Check the current selection and retry.',
+      batchInterrupted: 'Batch generation was interrupted. Check the outputs already on the canvas.',
+      deleteOriginal: 'Delete originals',
+      batchDelete: 'Originals are kept by default. If enabled, originals are deleted only if the entire batch succeeds. Remaining Auto Layout layers may reflow.',
+      batchSummary: '{success} succeeded · {skipped} skipped · {failed} failed',
+      batchDeleteFailed: 'Could not finish deleting originals. Check the canvas.'
+    });
+    for (const [lang, deleteOriginal, batchDelete] of [
+      ['ja', '元画像を削除', '既定では元画像を保持します。有効にすると、全件が成功した場合のみ削除されます。Auto Layout 内の残りのレイヤーが再配置されることがあります。'],
+      ['ko', '원본 이미지 삭제', '기본값은 원본 유지입니다. 이 옵션을 켜면 일괄 작업 전체가 성공한 경우에만 삭제됩니다. Auto Layout의 나머지 레이어가 재배치될 수 있습니다.'],
+      ['ru', 'Удалить оригиналы', 'По умолчанию оригиналы сохраняются. При включении они удаляются только после успешной обработки всех элементов. Остальные слои в Auto Layout могут сместиться.'],
+      ['de', 'Originale löschen', 'Standardmäßig bleiben die Originale erhalten. Ist die Option aktiv, werden sie nur gelöscht, wenn der gesamte Batch erfolgreich war. Verbleibende Ebenen im Auto Layout können neu angeordnet werden.'],
+      ['fr', 'Supprimer les originaux', 'Par défaut, les originaux sont conservés. Si cette option est activée, ils ne sont supprimés que si tout le lot réussit. Les calques restants dans Auto Layout peuvent être réorganisés.']
+    ]) Object.assign(i18n[lang], { deleteOriginal, batchDelete });
+
+    let currentLang = 'zh';
+    function toggleLangList(open = !el('lang-list').classList.contains('show')) {
+      el('lang-list').classList.toggle('show', open);
+      el('lang-menu').setAttribute('aria-expanded', String(open));
+    }
+
+    function setLang(lang, persist = true) {
+      if (lang === 'auto') {
+        const sys = navigator.language.toLowerCase();
+        // 匹配字典键名，匹配不到则默认 en
+        lang = Object.keys(i18n).find(k => sys.startsWith(k)) || 'en';
+      }
+
+      // 冷门语言保底：如果请求的语言不在字典里，强行 fallback 到 en
+      if (!i18n[lang]) lang = 'en';
+
+      currentLang = lang;
+      // Titles are keyed by control, not by DOM order: the panel has changed
+      // shape between releases and index-based hints silently shift.
+      const hints = lang === 'zh' ? {
+        'btn-pan': '切换平移模式；选中图片后拖动预览（也可按鼠标中键）',
+        'changeZoom(0.1)': '放大选中图片的预览，不改变原图或组件尺寸',
+        'changeZoom(-0.1)': '缩小选中图片的预览，不改变原图或组件尺寸',
+        'resetView()': '将选中图片适配到预览区域',
+        'locate-btn': '在画布中选中该实例的主组件；不会修改实例或主组件',
+        'compact-btn': '按当前边距精简后生成九宫格图片；边距按整数像素取整，新图片放在右侧，原图保留',
+        'main-btn': '按当前边距精简后生成九宫格组件；边距按整数像素取整，原图保留'
+      } : {
+        'btn-pan': 'Toggle pan mode; drag the selected image preview (or use the middle mouse button)',
+        'changeZoom(0.1)': 'Zoom in the preview without resizing the source or component',
+        'changeZoom(-0.1)': 'Zoom out the preview without resizing the source or component',
+        'resetView()': 'Fit the selected image to the preview',
+        'locate-btn': 'Select the main component of this instance on the canvas; the instance and its master are not modified',
+        'compact-btn': 'Compact the image from these margins and create a nine-slice image; margins round to whole pixels and the source is kept',
+        'main-btn': 'Compact the image from these margins and build a nine-slice component; margins round to whole pixels and the source is kept'
+      };
+      document.querySelectorAll('button').forEach(button => {
+        const hint = hints[button.id] || hints[button.getAttribute('onclick')];
+        if (!hint) return;
+        button.title = hint;
+        if (button.classList.contains('tool-btn')) button.setAttribute('aria-label', hint);
+      });
+      document.getElementById('current-lang-code').innerText = i18n[lang].code;
+      document.querySelectorAll('[data-t]').forEach(el => {
+        const key = el.getAttribute('data-t');
+        if (i18n[lang][key]) el.innerText = i18n[lang][key];
+      });
+      document.documentElement.lang = lang;
+      if (el('lang-list').contains(document.activeElement)) el('lang-menu').focus();
+      toggleLangList(false);
+      renderEditState();
+      if (persist) savePreferences();
+    }
+
+    function editText(key) {
+      return (i18n[currentLang] && i18n[currentLang][key]) || i18n.en[key];
+    }
+
+    function unsupportedText(state) {
+      if (state === 'instance') return editText('unsupportedInstance');
+      var keys = {
+        'auto-layout': 'unsupportedAutoLayout',
+        'image-child-not-filled': 'unsupportedNotFilled',
+        'image-child-decorated': 'unsupportedDecorated',
+        'multiple-children': 'unsupportedMultipleChildren',
+        'extra-content': 'unsupportedExtraContent',
+        'not-image': 'unsupportedNotImage',
+        'image-unreadable': 'unsupportedImageUnreadable'
+      };
+      var key = keys[state];
+      return (key && editText(key)) || editText('unsupportedComponent');
+    }
+
+    function showLocateAction() {
+      var locate = el('locate-btn');
+      locate.style.display = 'block';
+      locate.disabled = false;
+      locate.title = editText('locateHint');
+    }
+
+    function setOverlapHint(text) {
+      var tip = document.querySelector('.tooltip[data-t="overlapTip"]');
+      if (tip) tip.textContent = text;
+    }
+
+    function currentProcessingMode() {
+      return el('batchMode').checked ? batchProcessing : processingModes.get(plainImageState?.id) || 'compress';
+    }
+
+    function renderProcessingMode() {
+      var group = el('processing-mode'), batch = el('batchMode').checked;
+      group.hidden = !batch && (!plainImageState || !sourceBytes || !!editState || !!unsupportedState);
+      if (group.hidden) return;
+      el('processing-label').textContent = editText('processingLabel');
+      var mode = currentProcessingMode();
+      group.querySelectorAll('input').forEach(input => {
+        input.checked = input.value === mode;
+        input.disabled = compactBusy || !!batchJob;
+        el(input.value + '-label').textContent = editText(input.value + 'Label');
+        el(input.value + '-tip').textContent = editText(input.value + 'Tip');
+      });
+    }
+
+    function renderFooterStatus() {
+      const status = el('edit-status'), result = el('batch-result'), line = el('status-line');
+      let summary = status.textContent;
+      let error = status.classList.contains('error');
+      if (batchJob) {
+        summary = editText('batchWorkingShort');
+      } else if (!result.hidden && batchResult) {
+        error = batchResult.deletionFailed || batchResult.type === 'batch-interrupted' || batchResult.type === 'batch-rejected';
+        if (batchResult.deletionFailed) summary = editText('batchDeleteFailed');
+        else if (batchResult.type === 'batch-interrupted') summary = editText('batchInterrupted');
+        else summary = result.firstChild?.textContent || '';
+      } else if (el('batchMode').checked && batchPreview) {
+        summary = editText('batchCount').replace('{count}', batchPreview.count);
+      }
+      if (line.textContent !== summary) line.textContent = summary;
+      line.classList.toggle('error', Boolean(error));
+    }
+
+    function renderEditState() {
+      renderEditControls();
+      renderFooterStatus();
+    }
+
+    function renderEditControls() {
+      renderProcessingMode();
+      var status = el('edit-status'), button = el('main-btn'), locate = el('locate-btn');
+      var compact = el('compact-btn');
+      status.classList.remove('error');
+      locate.style.display = 'none';
+      locate.disabled = true;
+      // Every non-plain state restores the general seam-overlap explanation;
+      // the plain image branch below replaces it with the compact rule.
+      setOverlapHint(editText('overlapTip'));
+      // Button A only belongs to a plain image layer; edit, upgrade and
+      // unsupported states keep their existing single main action.
+      compact.style.display = 'none';
+      compact.disabled = true;
+      var batch = el('batchMode').checked;
+      var plain = !batch && !editState && !unsupportedState && plainImageState && sourceBytes;
+      var original = (batch || plain) && currentProcessingMode() === 'original';
+      button.hidden = batch ? !batchJob && !batchPreview?.count
+        : !!unsupportedState || editState?.editable === false || (!editState && !plain);
+      compact.hidden = button.hidden;
+      var canDelete = canDeleteBatchOriginals();
+      el('deleteOriginal').checked = canDelete && deleteBatchOriginals;
+      el('deleteOriginal').disabled = !canDelete || !!batchJob;
+      el('delete-original-options').hidden = !canDelete;
+      el('delete-original-label').textContent = editText('deleteOriginal');
+      el('batch-warning').textContent = editText('batchDelete');
+      el('overlap').checked = original ? originalOverlap : !batch && !!editState?.overlap;
+      el('overlap').disabled = !!batchJob || ((batch || !!plain) && !original);
+      el('overlap-row').hidden = batch && !original;
+      for (var key of marginFields) el(key).disabled = !!batchJob;
+      el('batch-result').hidden = !batch || !batchResult;
+      if (batch) {
+        status.textContent = batchJob ? editText('batchWorking') : !batchPreview ? editText('batchWaiting')
+          : editText('batchCount').replace('{count}', batchPreview.count) +
+            (plainImageState ? ' · ' + editText('batchReference') + plainImageState.name : '');
+        button.disabled = compactBusy || !!batchJob || !batchPreview?.count;
+        button.innerText = editText('generateBtn');
+        button.title = original ? editText('originalTip') : editText('generateCompactHint');
+        compact.style.display = original ? 'none' : 'block';
+        compact.disabled = button.disabled;
+        compact.innerText = editText('compactImageBtn');
+        compact.title = editText('compactImageHint');
+        el('batchMode').disabled = !!batchJob;
+        renderBatchResult();
+        return;
+      }
+      if (unsupportedState) {
+        status.textContent = unsupportedText(unsupportedState);
+        button.disabled = true;
+        el('batchMode').disabled = !batchAvailable;
+        button.title = status.textContent;
+        if (unsupportedState === 'instance') showLocateAction();
+        return;
+      }
+      if (!editState) {
+        if (plainImageState && sourceBytes) {
+          status.textContent = '';
+          button.disabled = compactBusy;
+          button.innerText = editText('generateBtn');
+          compact.style.display = original ? 'none' : 'block';
+          compact.disabled = original || compactBusy;
+          compact.innerText = editText('compactImageBtn');
+          compact.title = editText('compactImageHint');
+          el('batchMode').disabled = compactBusy;
+          if (!original) setOverlapHint(editText('overlapCompactTip'));
+          button.title = original ? editText('originalTip') : editText('generateCompactHint');
+          return;
+        }
+        status.textContent = '';
+        button.disabled = true;
+        button.innerText = editText('generateBtn');
+        el('batchMode').disabled = !batchAvailable;
+        button.title = currentLang === 'zh'
+          ? '请在画布选中普通图片图层；已有组件请使用对应入口'
+          : 'Select a plain image layer on the canvas; existing components use their own entry';
+        return;
+      }
+      if (editState.editable === false) {
+        status.textContent = editText('editInstance') + '：' + editState.name;
+        button.innerText = editText('locateMain');
+        button.disabled = true;
+        el('batchMode').disabled = !batchAvailable;
+        button.title = editText('editInstance');
+        showLocateAction();
+        return;
+      }
+      if (editState.target === 'upgrade') {
+        var size = editState.imageSize ? '原图 ' + editState.imageSize.width + '×' + editState.imageSize.height : '';
+        status.textContent = editText('upgradeStatus') + '：' + editState.name +
+          (size ? ' · ' + size : '');
+        button.innerText = editText('upgradeBtn');
+        button.disabled = false;
+        el('batchMode').disabled = !batchAvailable;
+        button.title = editText('upgradeHint');
+        return;
+      }
+      var state = editState.legacy ? editText('editLegacy') : '';
+      status.textContent = editText('editStatus') + '：' + editState.name + (state ? ' · ' + state : '');
+      button.innerText = editText('updateBtn');
+      button.disabled = false;
+      el('batchMode').disabled = !batchAvailable;
+      button.title = editText('updateHint');
+    }
+
+    window.addEventListener('click', event => {
+      if (!event.target.closest('#lang-menu, #lang-list')) toggleLangList(false);
+    });
+    window.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      if (el('lang-list').classList.contains('show')) {
+        toggleLangList(false);
+        el('lang-menu').focus();
+        return;
+      }
+      const footerStatus = el('footer-status');
+      if (footerStatus.matches(':hover, :focus-within')) {
+        if (document.activeElement === el('status-detail')) el('status-line').focus();
+        footerStatus.dataset.dismissed = '';
+      }
+    });
+
+    var state = { zoom: 1, x: 0, y: 0, imgW: 0, imgH: 0, isPanMode: false };
+    var editState = null;
+    var unsupportedState = null;
+    // The latest plain image layer and its bytes are the only input for the
+    // compact actions. They are replaced on every selection preview.
+    var plainImageState = null;
+    var sourceBytes = null;
+    var plainMargins = {};
+    var processingModes = new Map();
+    var compactBusy = false;
+    var batchAvailable = false, batchPreview = null, currentPreview = null;
+    var batchProcessing = 'compress', batchJob = null, batchResult = null;
+    const sideFields = ['top', 'bottom', 'left', 'right'];
+    const marginFields = [...sideFields, 'all'];
+    var batchMargins = {}, singleInputs = {};
+    var originalOverlap = false;
+    var deleteBatchOriginals = false;
+    var el = function(id) { return document.getElementById(id); };
+    const footerStatus = el('footer-status');
+    footerStatus.addEventListener('pointerenter', () => delete footerStatus.dataset.dismissed);
+    footerStatus.addEventListener('focusin', event => {
+      if (!footerStatus.contains(event.relatedTarget)) delete footerStatus.dataset.dismissed;
+    });
+    function canDeleteBatchOriginals() {
+      return el('batchMode').checked && batchProcessing === 'original' && !!batchPreview?.count && !!sourceBytes;
+    }
+    el('processing-mode').addEventListener('change', e => {
+      if (el('batchMode').checked) {
+        deleteBatchOriginals = false;
+        batchProcessing = e.target.value;
+      } else if (plainImageState) processingModes.set(plainImageState.id, e.target.value);
+      if (currentPreview) el('preview-img').style.objectFit = previewFit();
+      renderEditState();
+    });
+    function placeHelpTooltip(wrap) {
+      var tip = wrap.querySelector('.tooltip'); if (!tip) return;
+      var anchor = wrap.getBoundingClientRect(), width = tip.offsetWidth, height = tip.offsetHeight, margin = 8;
+      var left = Math.max(margin, Math.min(window.innerWidth - width - margin, anchor.left));
+      var top = anchor.top - height - 8;
+      if (top < margin) top = Math.min(window.innerHeight - height - margin, anchor.bottom + 8);
+      tip.style.left = left + 'px'; tip.style.top = top + 'px';
+    }
+    document.querySelectorAll('.help-wrap').forEach(function(wrap) {
+      wrap.addEventListener('mouseenter', function() { placeHelpTooltip(wrap); });
+      wrap.addEventListener('focusin', function() { placeHelpTooltip(wrap); });
+    });
+    var container = el('canvas-container');
+    var viewport = el('viewport');
+
+    var previewURL = null;
+    window.onmessage = function(e) {
+      const fromFigmaHost = e.source === top && e.origin === 'https://www.figma.com';
+      if (e.source !== parent && !fromFigmaHost) return;
+      var msg = e.data && e.data.pluginMessage;
+      if (!msg) return;
+      if (msg.type === 'init-settings') {
+        var s = msg.settings;
+        // Startup preferences can arrive after the preview; never overwrite image margins.
+        originalOverlap = !!s.overlap;
+        deleteBatchOriginals = false;
+        if (s.batchMode) {
+          el('batchMode').checked = true;
+          switchBatchMode();
+        }
+        setLang(s.lang || 'auto', false);
+        updateUIState();
+        syncGuidesFromInputs();
+      }
+      if (msg.type === 'batch-source' && msg.token === batchJob?.token) void processBatchSource(msg);
+      if (['batch-result', 'batch-rejected', 'batch-interrupted'].includes(msg.type) && msg.token === batchJob?.token) {
+        batchJob = null;
+        batchResult = msg;
+        renderEditState();
+      }
+      if (msg.type === 'update-preview') {
+        var inBatch = el('batchMode').checked;
+        if (inBatch !== !!msg.batch) return;
+        if (msg.batch?.token !== batchPreview?.token || !msg.plainImage || !msg.bytes) deleteBatchOriginals = false;
+        batchPreview = msg.batch || null;
+        batchAvailable = !!msg.batchAvailable;
+        currentPreview = msg;
+        var previousPlainId = plainImageState && plainImageState.id;
+        editState = msg.edit || null;
+        unsupportedState = msg.unsupported || null;
+        plainImageState = msg.plainImage || null;
+        sourceBytes = plainImageState && msg.bytes ? msg.bytes : null;
+        if (editState) {
+          sideFields.forEach(k => { el(k).value = editState.margins[k]; });
+          syncAllFromSides();
+          syncGuidesFromInputs();
+        } else if (!inBatch && plainImageState && plainImageState.id !== previousPlainId) {
+          // A newly selected plain image starts at its edges. Re-selecting an
+          // image that the designer already adjusted restores that image's own
+          // margins instead of carrying the previous layer's values across.
+          var remembered = plainMargins[plainImageState.id];
+          sideFields.forEach(k => { el(k).value = remembered?.[k] ?? '0'; });
+          syncAllFromSides();
+          syncGuidesFromInputs();
+        }
+        renderEditState();
+        displayPreview(msg);
+      }
+    };
+
+    function displayPreview(msg) {
+      if (previewURL) URL.revokeObjectURL(previewURL);
+      previewURL = msg?.bytes ? URL.createObjectURL(new Blob([msg.bytes], { type: 'image/png' })) : null;
+      if (previewURL) {
+        container.hidden = false;
+        el('preview-img').src = previewURL;
+        viewport.style.display = 'block';
+        updatePreviewSize(msg);
+      } else {
+        el('preview-img').removeAttribute('src');
+        state.imgW = state.imgH = 0;
+        viewport.style.display = 'none';
+      }
+      updateUIState();
+    }
+
+    function updatePreviewSize(msg) {
+      var { width, height } = msg;
+      var img = el('preview-img');
+      img.style.width = width + 'px';
+      img.style.height = height + 'px';
+      img.style.objectFit = previewFit();
+      state.imgW = width; state.imgH = height;
+      resetView();
+    }
+
+    // 原图直出 reuses the whole raw image inside the selected layer's box, so
+    // the preview stretches it the way the component will. Compressing samples
+    // the layer's visible FILL pixels, so a FILL layer previews as a cover crop.
+    function previewFit() {
+      var original = currentProcessingMode() === 'original';
+      return !original && plainImageState && (plainImageState.scaleMode || 'FILL') === 'FILL' ? 'cover' : 'fill';
+    }
+
+    function resetView() { if(state.imgW === 0) return; var pad = 40; var ratio = Math.min((container.clientWidth-pad)/state.imgW, (container.clientHeight-pad)/state.imgH); state.zoom = ratio; state.x = (container.clientWidth/2)-(state.imgW*state.zoom/2); state.y = (container.clientHeight/2)-(state.imgH*state.zoom/2); updateViewport(); }
+    function updateViewport() { viewport.style.left = state.x + 'px'; viewport.style.top = state.y + 'px'; viewport.style.transform = 'scale(' + state.zoom + ')'; el('zoom-txt').innerText = Math.round(state.zoom * 100) + '%'; var thick = 1 / state.zoom; document.querySelectorAll('.guide-visual-h').forEach(g => g.style.height = thick + 'px'); document.querySelectorAll('.guide-visual-v').forEach(g => g.style.width = thick + 'px'); document.querySelectorAll('.guide-wrapper-h').forEach(g => g.style.height = (20 / state.zoom) + 'px'); document.querySelectorAll('.guide-wrapper-v').forEach(g => g.style.width = (20 / state.zoom) + 'px'); syncGuidesFromInputs(); }
+
+    var isDragging = false, lastX, lastY;
+    container.onmousedown = (e) => { if (state.isPanMode || e.button === 1) { isDragging = true; lastX = e.clientX; lastY = e.clientY; container.style.cursor = 'grabbing'; e.preventDefault(); } };
+    window.onmousemove = (e) => { if (isDragging) { state.x += (e.clientX - lastX); state.y += (e.clientY - lastY); lastX = e.clientX; lastY = e.clientY; updateViewport(); } if (activeGuide) dragGuide(e); };
+    window.onmouseup = () => { isDragging = false; activeGuide = null; container.style.cursor = state.isPanMode ? 'grab' : 'default'; };
+    container.onwheel = (e) => { if (state.imgW === 0) return; e.preventDefault(); var delta = e.deltaY > 0 ? -0.05 : 0.05; var oldZoom = state.zoom; state.zoom = Math.max(0.01, state.zoom + delta); state.x -= (state.imgW * (state.zoom - oldZoom)) / 2; state.y -= (state.imgH * (state.zoom - oldZoom)) / 2; updateViewport(); };
+
+    function togglePanMode() {
+      state.isPanMode = !state.isPanMode;
+      el('btn-pan').classList.toggle('active', state.isPanMode);
+      el('btn-pan').setAttribute('aria-pressed', String(state.isPanMode));
+      container.style.cursor = state.isPanMode ? 'grab' : 'default';
+    }
+    function changeZoom(delta) { var oldZoom = state.zoom; state.zoom = Math.max(0.01, state.zoom + delta); state.x -= (state.imgW * (state.zoom - oldZoom)) / 2; state.y -= (state.imgH * (state.zoom - oldZoom)) / 2; updateViewport(); }
+
+    var activeGuide = null;
+    ['top','bottom','left','right'].forEach(dir => { el('g-'+dir).onmousedown = (e) => { if(e.button === 0 && !state.isPanMode && !el('margin-panel').hidden) { activeGuide = dir; e.stopPropagation(); } }; });
+    const oppositeGuide = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+    function dragGuide(e) {
+      if (state.imgW <= 0 || state.imgH <= 0) return;
+      var rect = el('preview-img').getBoundingClientRect();
+      var distances = { top: e.clientY - rect.top, bottom: rect.bottom - e.clientY,
+        left: e.clientX - rect.left, right: rect.right - e.clientX };
+      var axisSize = activeGuide === 'top' || activeGuide === 'bottom' ? state.imgH : state.imgW;
+      var opposite = Math.max(0, Number(el(oppositeGuide[activeGuide]).value) || 0);
+      // Leave 1px both in the displayed geometry and after raster rounding.
+      var max = Math.min(Math.floor(axisSize - opposite - 1), Math.round(axisSize) - Math.round(opposite) - 1);
+      el(activeGuide).value = Math.max(0, Math.min(max, Math.round(distances[activeGuide] / state.zoom)));
+      syncAllFromSides();
+      syncGuidesFromInputs();
+      rememberPlainMargins();
+    }
+    function syncGuidesFromInputs() { if(state.imgW === 0) return; var t = Number(el('top').value) || 0, b = Number(el('bottom').value) || 0, l = Number(el('left').value) || 0, r = Number(el('right').value) || 0; var halfHit = 10 / state.zoom; el('g-top').style.top = (t - halfHit) + 'px'; el('g-bottom').style.top = (state.imgH - b - halfHit) + 'px'; el('g-left').style.left = (l - halfHit) + 'px'; el('g-right').style.left = (state.imgW - r - halfHit) + 'px'; }
+
+    function switchBatchMode() {
+      var enabled = el('batchMode').checked;
+      var readFields = () => Object.fromEntries(marginFields.map(k => [k, el(k).value]));
+      if (enabled) singleInputs = readFields();
+      else batchMargins = readFields();
+      for (var key of marginFields) el(key).value = (enabled ? batchMargins : singleInputs)[key] ?? 0;
+      deleteBatchOriginals = false;
+      batchPreview = currentPreview = plainImageState = editState = unsupportedState = sourceBytes = null;
+      displayPreview(null);
+      parent.postMessage({ pluginMessage: { type: 'batch-mode', enabled } }, '*');
+      renderEditState();
+    }
+    el('batchMode').onchange = () => { switchBatchMode(); savePreferences(); };
+    el('overlap').onchange = () => {
+      if (editState) editState.overlap = el('overlap').checked;
+      else if (currentProcessingMode() === 'original') originalOverlap = el('overlap').checked;
+      savePreferences();
+    };
+    el('deleteOriginal').onchange = () => {
+      deleteBatchOriginals = canDeleteBatchOriginals() && !batchJob && el('deleteOriginal').checked;
+    };
+
+    function updateUIState() {
+      const isBatch = el('batchMode').checked && !editState;
+      const hasPreview = state.imgW > 0;
+      const canEditMargins = !unsupportedState && editState?.editable !== false
+        && (hasPreview || !!editState || !!batchPreview?.count);
+      el('batch-mode-status').hidden = !isBatch;
+      el('empty-hint').hidden = hasPreview;
+      container.hidden = !hasPreview && !isBatch && !!(unsupportedState || editState);
+      el('preview-overlay').hidden = !hasPreview;
+      const name = hasPreview ? (plainImageState?.name || editState?.name || '') : '';
+      const nameLabel = el('preview-name');
+      nameLabel.textContent = name;
+      nameLabel.title = name;
+      nameLabel.hidden = !name;
+      el('margin-panel').hidden = !canEditMargins;
+      el('options').hidden = !canEditMargins && !isBatch && !batchAvailable;
+    }
+
+    function currentSettings() {
+      return {
+        top: Number(el('top').value), bottom: Number(el('bottom').value), left: Number(el('left').value), right: Number(el('right').value), all: Number(el('all').value), overlap: el('overlap').checked, batchMode: el('batchMode').checked, lang: currentLang
+      };
+    }
+    function rememberPlainMargins() {
+      if (plainImageState && !el('batchMode').checked) {
+        plainMargins[plainImageState.id] = Object.fromEntries(sideFields.map(k => [k, Number(el(k).value)]));
+      }
+    }
+
+    function savePreferences() {
+      // Persist the original-output gap preference, not the edited component's value.
+      parent.postMessage({ pluginMessage: { type: 'save-only', overlap: originalOverlap,
+        batchMode: el('batchMode').checked, lang: currentLang }}, '*');
+    }
+
+    function syncAllFromSides() {
+      const first = el(sideFields[0]).valueAsNumber;
+      el('all').value = sideFields.every(side => el(side).valueAsNumber === first) ? String(first) : '';
+    }
+
+    marginFields.forEach(id => {
+      const input = el(id);
+      input.min = '0';
+      input.step = 'any';
+      const applyMarginInput = () => {
+        if (id === 'all') sideFields.forEach(key => { el(key).value = input.value; });
+        else syncAllFromSides();
+        syncGuidesFromInputs();
+        rememberPlainMargins();
+      };
+      input.addEventListener('input', applyMarginInput);
+      input.addEventListener('keydown', event => {
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        // A mixed unified field has no single value to step; leave the sides alone.
+        if (input.value.trim() === '' || !Number.isFinite(input.valueAsNumber)) return;
+        const [decimal, exponent = '0'] = input.value.toLowerCase().split('e');
+        const precision = Math.max(0, (decimal.split('.')[1]?.length || 0) - Number(exponent));
+        const next = Math.max(0, (Number(input.value) || 0) + (event.key === 'ArrowUp' ? 1 : -1));
+        // Keep the entered decimal precision instead of exposing binary rounding noise.
+        input.value = String(Number(next.toFixed(Math.min(precision, 100))));
+        applyMarginInput();
+      });
+    });
+
+    function submit() {
+      if (el('batchMode').checked) {
+        startBatch('component');
+      } else if (plainImageState && sourceBytes) {
+        if (currentProcessingMode() === 'original') {
+          var settings = currentSettings();
+          for (var side of sideFields) if (el(side).validity.badInput) settings[side] = -1;
+          parent.postMessage({ pluginMessage: { type: 'generate', targetId: plainImageState.id, ...settings } }, '*');
+        } else {
+          void submitCompact('generate-compact-component');
+        }
+      } else if (editState?.editable && editState.targetId) {
+        var type = editState.target === 'upgrade' ? 'upgrade-component' : 'update-component';
+        parent.postMessage({ pluginMessage: { type, targetId: editState.targetId, ...currentSettings() }}, '*');
+      }
+    }
+
+    function startBatch(output) {
+      if (batchJob || compactBusy || !batchPreview?.count) return;
+      var margins = readInputMargins(false);
+      // A partially typed number must not become a zero margin.
+      for (var side of Object.keys(margins)) if (el(side).validity.badInput) margins[side] = -1;
+      batchJob = { token: batchPreview.token, mode: batchProcessing, margins };
+      batchResult = null;
+      var original = batchJob.mode === 'original';
+      var deleteOriginal = canDeleteBatchOriginals() && deleteBatchOriginals;
+      deleteBatchOriginals = false;
+      parent.postMessage({ pluginMessage: { type: 'batch-start', ...batchJob, output,
+        deleteOriginal, overlap: original && originalOverlap } }, '*');
+      renderEditState();
+    }
+
+    async function processBatchSource(msg) {
+      var job = batchJob;
+      if (!job || job.mode === 'original') return;
+      var reply = { type: 'batch-pixels', token: msg.token, index: msg.index };
+      try {
+        var result = await buildCompactRequest({ source: msg.source, bytes: msg.bytes,
+          splice: job.mode === 'splice', margins: job.margins, batch: true });
+        Object.assign(reply, { bytes: result.bytes, width: result.width, height: result.height, margins: result.margins });
+      } catch (error) {
+        reply.issue = error instanceof BatchMarginsError ? 'margins'
+          : error instanceof ImageSamplingError ? 'unreadable' : 'processing';
+      }
+      if (job === batchJob) parent.postMessage({ pluginMessage: reply }, '*');
+    }
+
+    function renderBatchResult() {
+      var result = el('batch-result');
+      if (!batchResult) { result.textContent = ''; return; }
+      if (batchResult.type === 'batch-rejected') { result.textContent = editText('batchStale'); return; }
+      result.textContent = editText('batchSummary').replace('{success}', batchResult.success)
+        .replace('{skipped}', batchResult.skipped).replace('{failed}', batchResult.failed);
+      if (batchResult.type === 'batch-interrupted') result.append(' · ' + editText('batchInterrupted'));
+      if (batchResult.deletionFailed) result.append(' · ' + editText('batchDeleteFailed'));
+      if (!batchResult.issues?.length) return;
+      var list = document.createElement('ul');
+      for (var issue of batchResult.issues) {
+        var item = document.createElement('li');
+        item.textContent = issue.name + '：' + batchResult.reasons[issue.reason][currentLang === 'zh' ? 0 : 1] +
+          (issue.detail ? ' — ' + issue.detail : '');
+        list.append(item);
+      }
+      result.append(list);
+    }
+
+    // The compact raster slices at whole pixels. The panel reports the same
+    // integers it used, so the generated slices and the private record cannot
+    // drift from the pixels that were compacted.
+    function applyPixelMargins(pixelMargins) {
+      var rounded = {
+        left: String(pixelMargins.left), top: String(pixelMargins.top),
+        right: String(pixelMargins.right), bottom: String(pixelMargins.bottom)
+      };
+      if (['left', 'top', 'right', 'bottom'].every(function(side) { return el(side).value === rounded[side]; })) return;
+      ['left', 'top', 'right', 'bottom'].forEach(function(side) { el(side).value = rounded[side]; });
+      // The All field is a shortcut for equal sides; keep it truthful when it no longer is.
+      if (rounded.left === rounded.top && rounded.top === rounded.right && rounded.right === rounded.bottom) {
+        el('all').value = rounded.left;
+      }
+      syncGuidesFromInputs();
+      rememberPlainMargins();
+    }
+
+    function samplingSize(source) {
+      return {
+        width: Math.max(1, Math.round(Number(source.width) || 0)),
+        height: Math.max(1, Math.round(Number(source.height) || 0))
+      };
+    }
+
+    function readStraightPixels(bitmap) {
+      var canvas = document.createElement('canvas');
+      var gl = canvas.getContext('webgl', { antialias: false });
+      if (!gl) throw new Error('无法创建无预乘像素采样画布');
+      var texture = gl.createTexture(), framebuffer = gl.createFramebuffer();
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        // Use the decoded image as the framebuffer itself: no draw, blending,
+        // resampling or round trip through a premultiplied 2D canvas.
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        if (!texture || !framebuffer || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error('无法读取无预乘图片像素');
+        }
+        // ImageBitmap uploads top row first; reading the attached texture back
+        // in the same order needs no vertical flip.
+        var pixels = new Uint8Array(bitmap.width * bitmap.height * 4);
+        gl.readPixels(0, 0, bitmap.width, bitmap.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) throw new Error('无预乘图片采样失败');
+        return pixels;
+      } finally {
+        gl.deleteFramebuffer(framebuffer);
+        gl.deleteTexture(texture);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    }
+
+    // Approximate the layer's visible pixels. FILL is a centred cover crop;
+    // other scale modes keep the legacy stretch rather than reinterpreting them.
+    async function visiblePixelImage({ source, bytes, size, splice }) {
+      var fill = (source.scaleMode || 'FILL') === 'FILL';
+      var blob = new Blob([bytes], { type: 'image/png' });
+      var bitmap = splice && fill ? await createImageBitmap(blob, { premultiplyAlpha: 'none' })
+        : await createImageBitmap(blob);
+      try {
+        if (!fill) {
+          var stretched = document.createElement('canvas');
+          stretched.width = size.width; stretched.height = size.height;
+          var stretchedContext = stretched.getContext('2d', { willReadFrequently: true });
+          if (!stretchedContext) throw new Error('无法创建图片画布');
+          stretchedContext.clearRect(0, 0, size.width, size.height);
+          stretchedContext.drawImage(bitmap, 0, 0, size.width, size.height);
+          return { width: size.width, height: size.height,
+            data: stretchedContext.getImageData(0, 0, size.width, size.height).data };
+        }
+        var pixels = splice ? readStraightPixels(bitmap) : readCanvasPixels(bitmap);
+        return NineSliceCompact.coverImage({ width: bitmap.width, height: bitmap.height, data: pixels }, size);
+      } finally {
+        if (typeof bitmap.close === 'function') bitmap.close();
+      }
+    }
+
+    function readCanvasPixels(bitmap) {
+      var natural = document.createElement('canvas');
+      natural.width = bitmap.width; natural.height = bitmap.height;
+      var context = natural.getContext('2d', { willReadFrequently: true });
+      if (!context) throw new Error('无法创建图片画布');
+      context.drawImage(bitmap, 0, 0);
+      return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    }
+
+    class ImageSamplingError extends Error {}
+
+    class BatchMarginsError extends Error {}
+
+    function readInputMargins(splice) {
+      var margins = {};
+      for (var side of ['left', 'top', 'right', 'bottom']) {
+        var input = el(side);
+        if (splice && input.validity.badInput) throw new RangeError('边距不是有效的数字。');
+        margins[side] = Number(input.value) || 0;
+      }
+      return margins;
+    }
+
+    async function buildCompactRequest({ type, source, bytes, splice, margins = readInputMargins(splice), batch = false }) {
+      var size = samplingSize(source);
+      var [normalizeMargins, processPixels] = splice
+        ? [NineSliceCompact.splicePixelMargins, NineSliceCompact.spliceImage]
+        : [NineSliceCompact.compactPixelMargins, NineSliceCompact.compactImage];
+      // Validate the guides before decoding. The public raster functions also
+      // validate callers that don't go through this UI.
+      var pixelMargins;
+      try { pixelMargins = normalizeMargins(size, margins); }
+      catch (error) { if (batch) throw new BatchMarginsError(); throw error; }
+      var visible = await visiblePixelImage({ source, bytes, size, splice }).catch(error => {
+        if (splice || batch) throw new ImageSamplingError('无法读取图片像素。', { cause: error });
+        throw error;
+      });
+      var compact = processPixels(visible, pixelMargins);
+      var output = document.createElement('canvas');
+      output.width = compact.plan.width; output.height = compact.plan.height;
+      var pixels = new ImageData(compact.data, output.width, output.height);
+      if (splice) {
+        // A 2D canvas can round RGB when it premultiplies partial alpha.
+        // Encode the sampled RGBA directly, without another colour conversion.
+        var bitmapContext = output.getContext('bitmaprenderer');
+        if (!bitmapContext) throw new Error('无法创建九宫格图片画布');
+        var bitmap = await createImageBitmap(pixels, { premultiplyAlpha: 'none' });
+        bitmapContext.transferFromImageBitmap(bitmap);
+      } else {
+        var outputContext = output.getContext('2d');
+        if (!outputContext) throw new Error('无法创建九宫格图片画布');
+        outputContext.putImageData(pixels, 0, 0);
+      }
+      var blob = await new Promise(function(resolve) { output.toBlob(resolve, 'image/png'); });
+      if (!blob) throw new Error('九宫格图片编码失败');
+      return {
+        type: type, bytes: new Uint8Array(await blob.arrayBuffer()),
+        width: compact.plan.width, height: compact.plan.height,
+        margins: compact.plan.pixelMargins, overlap: false,
+        sourceId: source.id, lang: currentLang
+      };
+    }
+
+    async function submitCompact(type) {
+      if (el('batchMode').checked) { startBatch('image'); return; }
+      var source = plainImageState, bytes = sourceBytes;
+      if (compactBusy || !source || !bytes) return;
+      var splice = processingModes.get(source.id) === 'splice';
+      var isStale = () => splice && plainImageState !== source;
+      compactBusy = true;
+      var failureKey;
+      renderEditState();
+      try {
+        var request = await buildCompactRequest({ type, source, bytes, splice });
+        // Keep the legacy compression RPC; its sourceId is checked by Figma's main thread.
+        if (isStale()) return;
+        applyPixelMargins(request.margins);
+        parent.postMessage({ pluginMessage: request }, '*');
+      } catch (error) {
+        console.error('生成九宫格图片失败', error);
+        failureKey = error instanceof NineSliceCompact.SpliceMarginsError ? error.reason
+          : error instanceof ImageSamplingError ? 'unsupportedImageUnreadable'
+          : error instanceof RangeError ? 'compactInvalidMargins' : 'compactComputeFailed';
+      } finally {
+        compactBusy = false;
+        renderEditState();
+        if (failureKey && !isStale()) {
+          var status = el('edit-status');
+          status.classList.add('error');
+          status.textContent = editText(failureKey);
+          renderFooterStatus();
+        }
+      }
+    }
+    function locateMainComponent() {
+      parent.postMessage({ pluginMessage: { type: 'locate-main-component' }}, '*');
+    }
+    parent.postMessage({ pluginMessage: { type: 'ui-ready' } }, '*');
+  </script>
+</body>
+</html>

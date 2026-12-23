@@ -307,6 +307,26 @@ fn script(manifest: &Manifest, command: Option<String>) -> Result<String, String
     ))
 }
 
+fn eval_plugin(app: &AppHandle, tab: u32, name: &str, script: String) {
+    let Some(webview) = crate::tabs::scriptable(app, tab) else {
+        return;
+    };
+    let (handle, name_owned) = (app.clone(), name.to_owned());
+    let result = webview.eval_with_callback(script, move |result| {
+        let message = match serde_json::from_str::<Value>(&result).ok().as_ref().and_then(Value::as_str) {
+            Some("ok") => return,
+            Some("unavailable") => "Plugins run in files you can edit, once they've loaded, and not while another plugin is running.",
+            Some("reload") => "Figma's plugin connection in this tab was closed. Reload the tab (right-click it, then Reload) and try again.",
+            // A syntax error stops the whole script, so nothing comes back
+            _ => "Its code couldn't be loaded. Check that main in manifest.json points to built JavaScript.",
+        };
+        fail(&handle, &name_owned, message);
+    });
+    if let Err(error) = result {
+        log::error!("Couldn't run plugin {name}: {error}");
+    }
+}
+
 /// Runs the plugin at `manifest` in tab `tab`, with menu command `command`
 fn run(app: &AppHandle, tab: u32, manifest_path: &Path, command: Option<String>) {
     let manifest = match read_manifest(manifest_path) {
@@ -320,23 +340,47 @@ fn run(app: &AppHandle, tab: u32, manifest_path: &Path, command: Option<String>)
         Ok(script) => script,
         Err(error) => return fail(app, &manifest.name, &error),
     };
-    let Some(webview) = crate::tabs::scriptable(app, tab) else {
+    eval_plugin(app, tab, &manifest.name, script);
+}
+
+/// Runs a built-in plugin bundled with Pigma, preferring an enabled local dev
+/// plugin with the same manifest `id` when present so developers can test edits
+/// without rebuilding Pigma.
+pub fn run_builtin(
+    app: &AppHandle,
+    tab: u32,
+    id: &str,
+    name: &str,
+    code: &str,
+    html: &str,
+    command: Option<String>,
+) {
+    if let Some(entry) = load(app).into_iter().find(|entry| {
+        entry.enabled
+            && read_manifest(&entry.manifest).ok().is_some_and(|manifest| {
+                manifest.id.as_deref() == Some(id) && problem(&manifest).is_none()
+            })
+    }) {
+        run(app, tab, &entry.manifest, command);
         return;
-    };
-    let (handle, name) = (app.clone(), manifest.name.clone());
-    let result = webview.eval_with_callback(script, move |result| {
-        let message = match serde_json::from_str::<Value>(&result).ok().as_ref().and_then(Value::as_str) {
-            Some("ok") => return,
-            Some("unavailable") => "Plugins run in files you can edit, once they've loaded, and not while another plugin is running.",
-            Some("reload") => "Figma's plugin connection in this tab was closed. Reload the tab (right-click it, then Reload) and try again.",
-            // A syntax error stops the whole script, so nothing comes back
-            _ => "Its code couldn't be loaded. Check that main in manifest.json points to built JavaScript.",
-        };
-        fail(&handle, &name, message);
-    });
-    if let Err(error) = result {
-        log::error!("Couldn't run plugin {}: {error}", manifest.name);
     }
+    if code.trim().is_empty() || html.trim().is_empty() || code.contains("pigma-image-tools stub:") {
+        fail(app, name, "内置插件产物未打包，请先运行 prepare-image-tools.mjs 再编译 Pigma。");
+        return;
+    }
+    let spec = serde_json::json!({
+        "name": name,
+        "storage": id,
+        "editorTypes": ["figma"],
+        "command": command.unwrap_or_default(),
+        "html": html,
+        "uiFiles": Value::Null,
+    });
+    let runner = RUNNER_JS.replace("__FIND_HOST__", FIND_HOST_JS);
+    let script = format!(
+        "({runner})({spec}, function (figma, __html__, __uiFiles__, setTimeout, setInterval, clearTimeout, clearInterval) {{\n{code}\n}})"
+    );
+    eval_plugin(app, tab, name, script);
 }
 
 fn fail(app: &AppHandle, name: &str, message: &str) {
@@ -474,6 +518,7 @@ const RUNNER_JS: &str = r#"(spec, main) => {
     api.notify(`${spec.name}: ${error?.message ?? error}`, { error: true });
   };
   const overrides = {
+    __pigmaNoPluginId: true,
     command: spec.command,
     parameters: { on() {}, off() {}, once() {} },
     closePlugin(message) {

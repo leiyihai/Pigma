@@ -1,0 +1,1061 @@
+// Connects the isolated Pi panel UI (assistant-ui ThreadViewport + #94 draft composer + #99 status bar)
+// to the native WebView2 host bridge (`channel: "pi-chat"`).
+
+import { ContextMenu, ImageCardController } from './image-card.js';
+import { SessionBar } from './session-bar.js';
+import { readBuiltin, SlashMenu } from './slash-menu.js';
+import { WorkspaceBar } from './workspace-bar.js';
+import { StatusBar } from './status-bar.js';
+import { ThreadViewport } from './thread.js';
+import { applyTheme } from './theme.js';
+
+const CHANNEL = 'pi-chat';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(doc, tag, attrs = {}) {
+  const globalDoc = typeof document !== 'undefined' ? document : null;
+  const el = typeof doc?.createElementNS === 'function'
+    ? doc.createElementNS(SVG_NS, tag)
+    : typeof globalDoc?.createElementNS === 'function'
+      ? globalDoc.createElementNS(SVG_NS, tag)
+      : (typeof doc?.createElement === 'function' ? doc : globalDoc).createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function createSendIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl(doc, 'path', {
+    d: 'M8 12.5V3.5M4.2 7.2L8 3.4L11.8 7.2',
+    stroke: 'currentColor',
+    'stroke-width': '1.8',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createStopIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-action-icon',
+    width: 12,
+    height: 12,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl(doc, 'rect', {
+    x: 2.25,
+    y: 2.25,
+    width: 7.5,
+    height: 7.5,
+    rx: 1.5,
+    fill: 'currentColor',
+  }));
+  return svg;
+}
+
+if (typeof window !== 'undefined') {
+  window.applyTheme = applyTheme;
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      resolve(btoa(binary));
+    };
+    reader.onerror = () => reject(new Error('无法读取参考图内容'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+export function mountPiPanel({
+  headerRoot = null,
+  threadRoot,
+  sendButton,
+  stopButton = null,
+  newSessionButton = null,
+  draftInput,
+  statusRoot = null,
+  composerControls = null,
+  slashRoot = null,
+  draftApi,
+  host = null,
+  doc = typeof document !== 'undefined' ? document : null,
+}) {
+  if (!threadRoot || !sendButton || !draftInput || !draftApi) return null;
+
+  let busy = false;
+  let sending = false;
+  let switching = false;
+  let pendingSwitch = null;
+  let pendingWorkspace = null;
+  let pendingSlash = null;
+  let stopping = false;
+  let resetting = false;
+  let nextRequestId = 0;
+  let pendingSend = null;
+  const pendingCopies = new Map();
+  const pendingImageCopies = new Map();
+
+  const copyReferenceImagePng = base64 => {
+    if (!base64) return Promise.resolve({ ok: false, text: '图片数据为空。' });
+    if (!host) return Promise.resolve({ ok: false, text: '当前环境不可复制图片。' });
+    const requestId = `ref-copy-${++nextRequestId}`;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingImageCopies.delete(requestId);
+        resolve({ ok: false, text: '复制图片超时。' });
+      }, 4000);
+      pendingImageCopies.set(requestId, result => {
+        clearTimeout(timer);
+        pendingImageCopies.delete(requestId);
+        resolve(result);
+      });
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'copy_image_png',
+        requestId,
+        data: base64,
+      }));
+    });
+  };
+
+  const copyText = async text => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall back to native host clipboard below when WebView clipboard API is blocked.
+    }
+    if (!host) return false;
+    const requestId = `copy-${++nextRequestId}`;
+    return await new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingCopies.delete(requestId);
+        resolve(false);
+      }, 2000);
+      pendingCopies.set(requestId, ok => {
+        clearTimeout(timer);
+        pendingCopies.delete(requestId);
+        resolve(Boolean(ok));
+      });
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'copy_text',
+        requestId,
+        text,
+      }));
+    });
+  };
+
+  const contextMenu = new ContextMenu({
+    doc,
+    container: doc?.body || threadRoot,
+  });
+
+  let imageCards = null;
+  const thread = new ThreadViewport(threadRoot, {
+    onCopy: copyText,
+    onCopyImage: meta => {
+      if (meta?.imageId !== undefined && meta?.imageId !== null && imageCards) {
+        return imageCards.copyImage(meta.imageId);
+      }
+      if (meta?.base64) {
+        return copyReferenceImagePng(meta.base64);
+      }
+      return Promise.resolve({ ok: false, text: '无法复制当前图片。' });
+    },
+    onImageDragStart: meta => {
+      if (!host || !meta?.base64) return;
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'start_image_drag',
+        data: meta.base64,
+      }));
+    },
+    onImageContextMenu: (event, info) => {
+      event?.preventDefault?.();
+      contextMenu.open(event?.clientX ?? 0, event?.clientY ?? 0, [
+        {
+          label: '复制图片',
+          requireTrusted: true,
+          onSelect: () => {
+            void copyReferenceImagePng(info.base64).then(res => {
+              draftApi.setStatus(
+                res?.text || (res?.ok ? '已复制图片，可在画布按 Ctrl+V 粘贴。' : '复制图片失败。'),
+                !res?.ok,
+              );
+            });
+          },
+        },
+        {
+          label: '查看大图',
+          requireTrusted: false,
+          onSelect: () => {
+            thread.openImagePreview(info.src, info.alt, { base64: info.base64 });
+          },
+        },
+      ]);
+    },
+  });
+
+  thread.viewport?.addEventListener('scroll', () => contextMenu.close());
+
+  imageCards = new ImageCardController({
+    host,
+    channel: CHANNEL,
+    doc,
+    onPreview: (src, alt, meta) => thread.openImagePreview(src, alt, meta),
+    onOriginal: data => thread.setOriginalPreview(data),
+    onContextMenu: (event, info) => {
+      event?.preventDefault?.();
+      contextMenu.open(event?.clientX ?? 0, event?.clientY ?? 0, [
+        {
+          label: '复制图片',
+          requireTrusted: true,
+          onSelect: () => { void imageCards.copyImage(info.imageId); },
+        },
+        {
+          label: '查看大图',
+          requireTrusted: false,
+          onSelect: () => imageCards.viewImage(info.imageId),
+        },
+        ...(info.original ? [{
+          label: info.original.available ? '保存原图' : '保存预览',
+          requireTrusted: true,
+          onSelect: () => imageCards.saveImage(info.imageId),
+        }] : []),
+      ]);
+    },
+  });
+  // Maps turnKey -> { container, messageId } so generated image cards in a turn
+  // render immediately and relocate beneath the turn's latest assistant reply text.
+  const turnResultContainers = new Map();
+
+  const clearConversationUi = () => {
+    contextMenu.close();
+    imageCards.clear();
+    turnResultContainers.clear();
+    thread.clear();
+  };
+
+  const turnKeyFor = (turnId, messageId) => {
+    if (turnId !== undefined && turnId !== null) return `turn:${turnId}`;
+    return `msg:${messageId ?? thread.lastAssistantId() ?? 'result'}`;
+  };
+
+  const getOrCreateTurnContainer = (turnKey, targetMessageId) => {
+    let slot = turnResultContainers.get(turnKey);
+    if (!slot) {
+      const container = doc.createElement('div');
+      container.className = 'pi-image-results';
+      container.dataset.turnKey = turnKey;
+      slot = { container, messageId: targetMessageId };
+      turnResultContainers.set(turnKey, slot);
+    }
+    slot.messageId = targetMessageId;
+    thread.attachResultElement(targetMessageId, slot.container);
+    return slot;
+  };
+
+  const nextId = prefix => `${prefix}-${++nextRequestId}`;
+
+  let sessionBar = null;
+  let workspaceBar = null;
+  let slashMenu = null;
+  let statusBar = null;
+  let lastActionMode = null;
+
+  const isLocked = () => busy || sending || stopping || resetting || switching || Boolean(pendingWorkspace || pendingSlash);
+  const updateControls = () => {
+    const active = busy || sending || stopping;
+    const locked = isLocked();
+    const hasContent = draftApi.getDraftText().trim().length > 0 || draftApi.getAttachments().length > 0;
+    const useSeparateStop = Boolean(stopButton && stopButton !== sendButton);
+
+    if (useSeparateStop) {
+      sendButton.disabled = locked || !hasContent;
+      sendButton.dataset.mode = 'send';
+      sendButton.setAttribute('aria-label', '发送');
+      sendButton.setAttribute('title', '发送（Ctrl+Enter）');
+      if (lastActionMode !== 'send') {
+        sendButton.replaceChildren(createSendIcon(doc));
+        lastActionMode = 'send';
+      }
+      stopButton.hidden = !active;
+      stopButton.disabled = !active || stopping;
+      stopButton.setAttribute('aria-label', '停止');
+      stopButton.setAttribute('title', stopping ? '正在停止…' : '停止当前任务');
+      stopButton.replaceChildren(createStopIcon(doc));
+    } else if (active) {
+      sendButton.dataset.mode = 'stop';
+      sendButton.setAttribute('aria-label', '停止');
+      sendButton.setAttribute('title', stopping ? '正在停止…' : '停止当前任务');
+      sendButton.disabled = stopping;
+      if (lastActionMode !== 'stop') {
+        sendButton.replaceChildren(createStopIcon(doc));
+        lastActionMode = 'stop';
+      }
+    } else {
+      sendButton.dataset.mode = 'send';
+      sendButton.setAttribute('aria-label', '发送');
+      sendButton.setAttribute('title', '发送（Ctrl+Enter）');
+      sendButton.disabled = locked || !hasContent;
+      if (lastActionMode !== 'send') {
+        sendButton.replaceChildren(createSendIcon(doc));
+        lastActionMode = 'send';
+      }
+    }
+
+    statusBar?.setInteractionState({ busy: locked, sending, switching });
+    sessionBar?.setDisabled(locked);
+    workspaceBar?.setDisabled(locked || !host);
+    slashMenu?.setDisabled(locked);
+
+    if (newSessionButton) {
+      newSessionButton.disabled = locked;
+      const isIconBtn = newSessionButton.className.split(/\s+/).includes('pi-icon-btn');
+      if (isIconBtn) {
+        newSessionButton.setAttribute('title', resetting ? '正在新建会话…' : '新建会话');
+      } else {
+        newSessionButton.textContent = resetting ? '新建中…' : '新建会话';
+      }
+    }
+  };
+
+  if (headerRoot) {
+    if (headerRoot.querySelector('[data-role="workspace-btn"]')) {
+      workspaceBar = new WorkspaceBar(headerRoot, {
+        doc,
+        onOpen: () => {
+          sessionBar?.closePopover();
+          statusBar?.closePicker();
+          statusBar?.closeDetails();
+          host?.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'list_workspaces' }));
+        },
+        onAction: (cmd, fields) => {
+          if (!host || isLocked()) return;
+          pendingWorkspace = nextId('workspace');
+          updateControls();
+          draftApi.setStatus('正在选择项目工作区…', false);
+          host.postMessage(JSON.stringify({ channel: CHANNEL, cmd, requestId: pendingWorkspace, ...fields }));
+        },
+      });
+    }
+    sessionBar = new SessionBar(headerRoot, {
+      doc,
+      onOpenHistory: () => {
+        workspaceBar?.close();
+        if (!host) return;
+        host.postMessage(JSON.stringify({
+          channel: CHANNEL,
+          cmd: 'list_sessions',
+          requestId: nextId('sessions'),
+        }));
+      },
+      onRenameSession: name => {
+        if (isLocked()) {
+          draftApi.setStatus('任务运行中，暂时不能重命名会话。', true);
+          return;
+        }
+        if (!host) {
+          sessionBar.updateCurrentSession({ sessionName: name });
+          draftApi.setStatus(`已重命名会话：${name}`, false);
+          return;
+        }
+        const requestId = nextId('rename');
+        draftApi.setStatus('正在重命名会话…', false);
+        host.postMessage(JSON.stringify({
+          channel: CHANNEL,
+          cmd: 'rename_session',
+          requestId,
+          name,
+        }));
+      },
+      onInvalidRename: msg => {
+        draftApi.setStatus(msg || '会话名称不能为空。', true);
+      },
+      onSelectSession: key => {
+        if (isLocked()) {
+          draftApi.setStatus('当前有任务正在运行，请先停止后再切换会话。', true);
+          return;
+        }
+        if (!host || !key) return;
+        const requestId = nextId('switch-sess');
+        switching = true;
+        updateControls();
+        draftApi.setStatus('正在切换历史会话…', false);
+        host.postMessage(JSON.stringify({
+          channel: CHANNEL,
+          cmd: 'switch_session',
+          requestId,
+          key,
+        }));
+      },
+    });
+  }
+
+  const completePendingSwitch = () => {
+    if (!pendingSwitch || !pendingSwitch.acked || !pendingSwitch.finalStateSeen) return false;
+    pendingSwitch = null;
+    switching = false;
+    return true;
+  };
+
+  if (statusRoot) {
+    statusBar = new StatusBar(statusRoot, {
+      controlsSlot: composerControls,
+      onOpenPicker: () => {
+        if (!host) return;
+        host.postMessage(JSON.stringify({
+          channel: CHANNEL,
+          cmd: 'refresh_status',
+          requestId: nextId('refresh'),
+          includeModels: true,
+        }));
+      },
+      onToggleDetails: open => {
+        if (open && host) {
+          host.postMessage(JSON.stringify({
+            channel: CHANNEL,
+            cmd: 'refresh_status',
+            includeModels: false,
+          }));
+        }
+      },
+      onSelectModel: (provider, modelId) => {
+        if (isLocked()) {
+          draftApi.setStatus('任务运行中，暂时不能切换模型。', true);
+          return;
+        }
+        if (!host) {
+          draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用。', true);
+          return;
+        }
+        const requestId = nextId('model');
+        pendingSwitch = {
+          requestId,
+          kind: 'model',
+          acked: false,
+          sawSwitchingTrue: false,
+          finalStateSeen: false,
+        };
+        switching = true;
+        updateControls();
+        draftApi.setStatus(`正在切换模型：${modelId}…`, false);
+        host.postMessage(JSON.stringify({
+          channel: CHANNEL,
+          cmd: 'set_model',
+          requestId,
+          provider,
+          modelId,
+        }));
+      },
+      onSelectThinkingLevel: level => {
+        if (isLocked()) {
+          draftApi.setStatus('任务运行中，暂时不能切换推理档位。', true);
+          return;
+        }
+        if (!host) {
+          draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用。', true);
+          return;
+        }
+        const requestId = nextId('thinking');
+        pendingSwitch = {
+          requestId,
+          kind: 'thinking',
+          acked: false,
+          sawSwitchingTrue: false,
+          finalStateSeen: false,
+        };
+        switching = true;
+        updateControls();
+        draftApi.setStatus(`正在切换推理档位：${level}…`, false);
+        host.postMessage(JSON.stringify({
+          channel: CHANNEL,
+          cmd: 'set_thinking_level',
+          requestId,
+          level,
+        }));
+      },
+    });
+  }
+
+  draftApi.onChange(updateControls);
+  updateControls();
+
+  const replaceDraftText = text => {
+    draftInput.value = text;
+    draftInput.dispatchEvent?.(new Event('input', { bubbles: true }));
+    updateControls();
+  };
+
+  const finishSlash = data => {
+    if (pendingSlash?.requestId !== data.requestId) return;
+    const { text } = pendingSlash;
+    pendingSlash = null;
+    if (data.ok && !data.cancelled && draftApi.getDraftText() === text) replaceDraftText('');
+    updateControls();
+  };
+
+  const submit = async () => {
+    if (isLocked()) return;
+    const text = draftApi.getDraftText();
+    const attachments = draftApi.getAttachments();
+    if (!text.trim() && attachments.length === 0) return;
+    if (!host) {
+      draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用。', true);
+      return;
+    }
+
+    const builtin = readBuiltin(text);
+    if (builtin) {
+      if (builtin.name === 'new' || builtin.name === 'clear') {
+        if (builtin.arg) {
+          draftApi.setStatus('新建会话指令不需要参数。', true);
+        } else {
+          requestNewSession(text);
+        }
+        return;
+      }
+      if (builtin.name === 'name' && !builtin.arg) {
+        draftApi.setStatus('请在 /name 后输入会话名称。', true);
+        return;
+      }
+      const requestId = nextId(builtin.name);
+      const compact = builtin.name === 'compact';
+      pendingSlash = { text, requestId };
+      updateControls();
+      draftApi.setStatus(compact ? '正在压缩会话上下文…' : '正在重命名会话…', false);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL, requestId,
+        ...(compact ? { cmd: 'compact', text: builtin.arg } : { cmd: 'rename_session', name: builtin.arg }),
+      }));
+      return;
+    }
+
+    sending = true;
+    updateControls();
+    draftApi.setStatus('正在发送给 Pi…', false);
+
+    let encodedImages;
+    try {
+      encodedImages = [];
+      for (const att of attachments) {
+        const data = await fileToBase64(att.file);
+        encodedImages.push({ data, mimeType: 'image/png' });
+      }
+    } catch (error) {
+      sending = false;
+      updateControls();
+      draftApi.setStatus(error?.message || '读取参考图失败，草稿已保留。', true);
+      return;
+    }
+
+    const requestId = nextId('req');
+    pendingSend = { requestId, text, images: encodedImages };
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'send',
+      requestId,
+      text,
+      images: encodedImages,
+    }));
+  };
+
+  const requestAbort = () => {
+    if (!(busy || sending) || stopping) return;
+    if (!host) return;
+    stopping = true;
+    updateControls();
+    draftApi.setStatus('正在停止当前任务…', false);
+    const requestId = `abort-${++nextRequestId}`;
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'abort',
+      requestId,
+    }));
+  };
+
+  const requestNewSession = (commandText = null) => {
+    if (isLocked()) return;
+    if (!host) {
+      clearConversationUi();
+      draftApi.setStatus('已开启新会话，可继续对话。', false);
+      return;
+    }
+    const requestId = nextId('new-session');
+    if (commandText !== null) pendingSlash = { requestId, text: commandText };
+    resetting = true;
+    updateControls();
+    draftApi.setStatus('正在开启新会话…', false);
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'new_session',
+      requestId,
+    }));
+  };
+
+  sendButton.addEventListener('click', () => {
+    if (sendButton.dataset.mode === 'stop') {
+      requestAbort();
+    } else {
+      void submit();
+    }
+  });
+  if (stopButton && stopButton !== sendButton) {
+    stopButton.addEventListener('click', requestAbort);
+  }
+  newSessionButton?.addEventListener('click', () => requestNewSession());
+  if (slashRoot && host) {
+    slashMenu = new SlashMenu(draftInput, slashRoot, {
+      doc,
+      onLoad: () => {
+        const requestId = nextId('commands');
+        host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'list_commands', requestId }));
+        return requestId;
+      },
+      onSelect: item => {
+        if (isLocked()) return;
+        if (item.immediate) requestNewSession(draftApi.getDraftText());
+        else replaceDraftText(`/${item.name} `);
+      },
+    });
+    updateControls();
+  }
+  draftInput.addEventListener('keydown', event => {
+    if (!event.isComposing && event.keyCode !== 229 && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void submit();
+    }
+  });
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        statusBar?.closePicker();
+        statusBar?.closeDetails();
+        sessionBar?.closePopover();
+        sessionBar?.cancelRename();
+      }
+    });
+  }
+
+  if (host) {
+    host.addEventListener('message', ({ data }) => {
+      if (!data || data.channel !== CHANNEL) return;
+      switch (data.event) {
+        case 'theme':
+          applyTheme(data.theme);
+          break;
+        case 'copy_result':
+          pendingCopies.get(data.requestId)?.(Boolean(data.ok));
+          break;
+        case 'copy_image_result':
+          pendingImageCopies.get(data.requestId)?.({
+            ok: Boolean(data.ok),
+            text: data.text || (data.ok ? '已复制图片，可在画布按 Ctrl+V 粘贴。' : '复制图片失败。'),
+          });
+          break;
+        case 'state':
+          busy = Boolean(data.busy);
+          sending = Boolean(data.sending);
+          stopping = Boolean(data.stopping);
+          resetting = Boolean(data.resetting);
+          if (pendingSwitch) {
+            if (data.switching === true) {
+              pendingSwitch.sawSwitchingTrue = true;
+            } else if (
+              data.switching === false &&
+              (pendingSwitch.sawSwitchingTrue || pendingSwitch.acked)
+            ) {
+              pendingSwitch.finalStateSeen = true;
+            }
+            // Stay locked until the matching ack and final state both arrive; stale state must not unlock.
+            switching = true;
+            completePendingSwitch();
+          } else if (typeof data.switching === 'boolean') {
+            switching = data.switching;
+          }
+          updateControls();
+          break;
+        case 'workspaces':
+          workspaceBar?.update(data.entries || []);
+          break;
+        case 'workspace_result':
+          if (data.requestId !== pendingWorkspace) break;
+          pendingWorkspace = null;
+          if (data.ok && !data.cancelled) slashMenu?.invalidate();
+          draftApi.setStatus(data.ok
+            ? (data.cancelled ? '已取消选择工作区' : '项目工作区已就绪')
+            : (data.error || '无法切换工作区，当前工作区已保留'), !data.ok);
+          updateControls();
+          break;
+        case 'commands_list':
+          slashMenu?.update(data);
+          break;
+        case 'compact_result':
+          finishSlash(data);
+          draftApi.setStatus(data.ok ? '已压缩会话上下文' : (data.error || '压缩上下文失败'), !data.ok);
+          break;
+        case 'terminal_dialog_cancelled':
+          draftApi.setStatus('此扩展指令需要在终端中使用', true);
+          break;
+        case 'session_status':
+          statusBar?.updateStatus(data.status);
+          sessionBar?.updateCurrentSession({
+            sessionId: data.status?.sessionId,
+            sessionName: data.status?.sessionName,
+          });
+          break;
+        case 'sessions_list':
+          if (data.ok) {
+            sessionBar?.updateSessions(data.sessions || []);
+          } else if (data.error) {
+            draftApi.setStatus(data.error, true);
+          }
+          break;
+        case 'rename_session_result':
+          finishSlash(data);
+          if (data.ok) {
+            sessionBar?.updateCurrentSession({ sessionName: data.name });
+            draftApi.setStatus(`已重命名会话：${data.name}`, false);
+          } else {
+            draftApi.setStatus(data.error || '重命名会话失败。', true);
+          }
+          break;
+        case 'switch_session_result':
+          switching = false;
+          if (data.ok && !data.cancelled) {
+            draftApi.setStatus('已切换历史会话。', false);
+          } else {
+            draftApi.setStatus(data.error || '切换会话已取消，当前对话已保留。', !data.cancelled);
+          }
+          updateControls();
+          break;
+        case 'session_hydrated': {
+          clearConversationUi();
+          const messages = Array.isArray(data.messages) ? data.messages : [];
+          let firstUserPreview = null;
+          for (const msg of messages) {
+            if (!msg || typeof msg !== 'object') continue;
+            if (msg.role === 'user') {
+              const userText = typeof msg.text === 'string' ? msg.text : '';
+              const userImages = Array.isArray(msg.images) ? msg.images : [];
+              if (!firstUserPreview) {
+                firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
+              }
+              thread.appendUserMessage({ text: userText, images: userImages });
+            } else if (msg.role === 'assistant') {
+              const msgId = msg.messageId;
+              thread.ensureAssistantMessage(msgId);
+              if (msg.turnId !== undefined && msg.turnId !== null) {
+                const key = turnKeyFor(msg.turnId, msgId);
+                const existingSlot = turnResultContainers.get(key);
+                if (existingSlot && existingSlot.messageId !== msgId) {
+                  existingSlot.messageId = msgId;
+                  thread.attachResultElement(msgId, existingSlot.container);
+                }
+              }
+              if (Array.isArray(msg.tools)) {
+                for (const tool of msg.tools) {
+                  thread.upsertToolEvent(msgId, {
+                    id: tool.id,
+                    name: tool.name,
+                    status: tool.status || (tool.isError ? '失败' : '完成'),
+                    args: tool.args,
+                    detail: tool.detail,
+                    isError: Boolean(tool.isError),
+                  });
+                }
+              }
+              thread.finishAssistantMessage(msgId, {
+                text: msg.text || '',
+                thinking: msg.thinking || '',
+                stopReason: msg.stopReason || 'stop',
+                errorMessage: msg.errorMessage || null,
+                images: [],
+              });
+              if (Array.isArray(msg.generatedImages) && msg.generatedImages.length > 0) {
+                const key = turnKeyFor(msg.turnId, msgId);
+                const slot = getOrCreateTurnContainer(key, msgId);
+                for (const img of msg.generatedImages) {
+                  imageCards.renderCard(slot.container, {
+                    imageId: img.imageId,
+                    width: img.width,
+                    height: img.height,
+                    mimeType: img.mimeType || 'image/png',
+                    data: img.data,
+                    original: img.original,
+                  });
+                }
+              }
+            }
+          }
+          sessionBar?.updateCurrentSession({
+            sessionId: data.sessionId ?? null,
+            sessionName: data.sessionName ?? null,
+            fallbackPreview: firstUserPreview,
+          });
+          thread.scrollToBottom(true);
+          break;
+        }
+        case 'switch_result':
+          if (!pendingSwitch || pendingSwitch.requestId !== data.requestId) {
+            break;
+          }
+          pendingSwitch.acked = true;
+          if (data.ok) {
+            const st = statusBar?.getStatus();
+            if (data.kind === 'model') {
+              draftApi.setStatus(`已切换模型：${st?.model?.id || '—'}`, false);
+            } else {
+              draftApi.setStatus(`推理档位：${st?.thinkingLevel || '—'}`, false);
+            }
+          } else {
+            // Preserve previous model/thinking selection, conversation, draft text, and attachments.
+            draftApi.setStatus(data.error || '切换失败，当前选择保持不变。', true);
+          }
+          completePendingSwitch();
+          updateControls();
+          break;
+        case 'refresh_result':
+          if (!data.ok && data.error) {
+            draftApi.setStatus(data.error, true);
+          }
+          break;
+        case 'send_result': {
+          sending = false;
+          const current = pendingSend && pendingSend.requestId === data.requestId ? pendingSend : null;
+          pendingSend = null;
+          if (data.ok) {
+            if (current) {
+              thread.appendUserMessage({ text: current.text, images: current.images });
+              sessionBar?.setFallbackPreviewIfEmpty(
+                current.text?.trim() || (current.images?.length ? '[参考图]' : ''),
+              );
+            }
+            draftApi.clearDraft();
+            busy = data.disposition !== 'handled';
+            draftApi.setStatus(busy ? 'Pi 正在回复…' : '已发送', false);
+          } else {
+            // Preserve draft text and attachments on rejection or failure!
+            draftApi.setStatus(data.error || '发送失败，草稿和附件已保留。', true);
+          }
+          updateControls();
+          break;
+        }
+        case 'abort_result':
+          stopping = false;
+          if (!data.ok && data.error) {
+            draftApi.setStatus(data.error, true);
+          } else if (data.alreadyIdle) {
+            busy = false;
+            sending = false;
+            draftApi.setStatus('当前无运行中的任务。', false);
+          }
+          updateControls();
+          break;
+        case 'new_session_result':
+          resetting = false;
+          finishSlash(data);
+          if (data.ok && !data.cancelled) {
+            clearConversationUi();
+            sessionBar?.resetForNewSession();
+            draftApi.setStatus('已开启新会话，可继续对话。', false);
+          } else {
+            draftApi.setStatus(data.error || '新建会话已取消，当前对话已保留。', !data.cancelled);
+          }
+          updateControls();
+          break;
+        case 'assistant_start': {
+          busy = true;
+          thread.ensureAssistantMessage(data.messageId);
+          if (data.turnId !== undefined && data.turnId !== null) {
+            const key = turnKeyFor(data.turnId, data.messageId);
+            const existingSlot = turnResultContainers.get(key);
+            if (existingSlot && existingSlot.messageId !== data.messageId) {
+              existingSlot.messageId = data.messageId;
+              thread.attachResultElement(data.messageId, existingSlot.container);
+            }
+          }
+          updateControls();
+          break;
+        }
+        case 'text_delta':
+          thread.appendAssistantTextDelta(data.messageId, data.delta || '');
+          break;
+        case 'thinking_delta':
+          thread.appendAssistantThinkingDelta(data.messageId, data.delta || '');
+          break;
+        case 'tool_call':
+          thread.upsertToolEvent(data.messageId, {
+            id: data.id,
+            name: data.name,
+            status: '准备执行',
+            args: data.arguments,
+          });
+          break;
+        case 'tool_start':
+          thread.upsertToolEvent(data.messageId, {
+            id: data.id,
+            name: data.name,
+            status: '运行中',
+            args: data.args,
+          });
+          break;
+        case 'tool_update':
+          thread.upsertToolEvent(data.messageId, {
+            id: data.id,
+            name: data.name,
+            status: '运行中',
+            args: data.args,
+            detail: data.text,
+          });
+          break;
+        case 'tool_end':
+          thread.upsertToolEvent(data.messageId, {
+            id: data.id,
+            name: data.name,
+            status: data.isError ? '失败' : '完成',
+            args: data.args,
+            detail: data.text,
+            durationMs: data.durationMs,
+            isError: Boolean(data.isError),
+          });
+          break;
+        case 'tool_result':
+          thread.upsertToolEvent(data.messageId, {
+            id: data.toolCallId,
+            name: data.toolName,
+            status: data.isError ? '失败' : '完成',
+            detail: data.text,
+            isError: Boolean(data.isError),
+          });
+          break;
+        case 'assistant_end':
+          thread.finishAssistantMessage(data.messageId, {
+            text: data.text,
+            thinking: data.thinking,
+            stopReason: data.stopReason,
+            errorMessage: data.errorMessage,
+            images: [],
+          });
+          if (data.stopReason === 'error' && data.errorMessage) {
+            draftApi.setStatus(`Pi 错误：${data.errorMessage}`, true);
+          }
+          break;
+        case 'generated_image': {
+          const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.imageId}`;
+          const key = turnKeyFor(data.turnId, targetMsgId);
+          const slot = getOrCreateTurnContainer(key, targetMsgId);
+          imageCards.renderCard(slot.container, {
+            imageId: data.imageId,
+            width: data.width,
+            height: data.height,
+            mimeType: data.mimeType || 'image/png',
+            data: data.data,
+            original: data.original,
+          });
+          thread.scrollToBottom();
+          break;
+        }
+        case 'remove_generated_image':
+          imageCards.removeCard(data.imageId);
+          break;
+        case 'generated_original_result':
+          imageCards.handleHostEvent(data);
+          break;
+        case 'generated_insert_confirm':
+        case 'generated_insert_status':
+        case 'generated_copy_result':
+          imageCards.handleHostEvent(data);
+          thread.scrollToBottom();
+          break;
+        case 'agent_settled':
+          busy = false;
+          sending = false;
+          stopping = false;
+          thread.settleAll({ aborted: Boolean(data.aborted) });
+          if (!data.terminalDialogCancelled) {
+            draftApi.setStatus(data.aborted ? '已停止当前任务，可继续对话。' : '就绪', false);
+          }
+          updateControls();
+          break;
+        case 'status':
+          draftApi.setStatus(data.text || '', Boolean(data.isError));
+          break;
+        case 'process_exited':
+          busy = false;
+          sending = false;
+          switching = false;
+          pendingSwitch = null;
+          pendingSlash = null;
+          slashMenu?.invalidate();
+          stopping = false;
+          resetting = false;
+          pendingSend = null;
+          imageCards.resetInteractionState();
+          thread.settleAll();
+          draftApi.setStatus(data.error || 'Pi 进程已退出。', true);
+          updateControls();
+          break;
+      }
+    });
+    const notifyReady = () => {
+      if (!doc || !doc.hidden) {
+        host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'ready' }));
+      }
+    };
+    notifyReady();
+    if (doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', notifyReady);
+    }
+  }
+
+  return { thread, statusBar, imageCards, sessionBar };
+}
+
+function init() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+  mountPiPanel({
+    headerRoot: document.querySelector('[data-role="session-bar"]') || document.querySelector('.pi-header'),
+    threadRoot: document.querySelector('.aui-thread-root'),
+    sendButton: document.querySelector('.pi-send') || document.querySelector('button[aria-label="发送"]'),
+    stopButton: document.querySelector('.pi-stop'),
+    newSessionButton: document.querySelector('button[aria-label="新建会话"]'),
+    draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),
+    statusRoot: document.querySelector('.pi-status-bar'),
+    composerControls: document.querySelector('[data-role="composer-controls"]'),
+    slashRoot: document.querySelector('[data-role="slash-menu"]'),
+    draftApi: typeof window !== 'undefined' ? window.MyFigmaPiDraft : null,
+    host: typeof window !== 'undefined' ? window.chrome?.webview : null,
+    doc: document,
+  });
+}
+
+if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+}

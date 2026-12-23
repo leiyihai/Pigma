@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Ligma</title>
+<title>Pigma</title>
 <!-- Tab bar. Its webview is 38px tall, and fills the window only while it
      shows a reloading tab's snapshot; Figma tabs are child webviews below
      it (see src-tauri/src/tabs.rs) -->
@@ -223,6 +223,7 @@
 <script src="font.js"></script>
 </head>
 <body>
+<script src="pigma-zh.js" defer></script>
 <div id="bar" data-tauri-drag-region></div>
 <div id="snapshot" hidden><img alt=""></div>
 <div id="divider" hidden></div>
@@ -641,7 +642,7 @@
       if (tab.asleep) classes.push("asleep");
 
       if (tab.kind === "home") {
-        const home = el("div", { id: "home", className: classes.join(" "), title: "Home" }, ICONS.home);
+        const home = el("div", { id: "home", className: classes.join(" "), title: "主页" }, ICONS.home);
         if (tab.loading) home.replaceChildren(spinner());
         home.addEventListener("mousedown", (e) => e.button === 0 && invoke("select_tab", { id: tab.id }));
         home.addEventListener("contextmenu", () => invoke("tab_menu", { id: tab.id }));
@@ -702,7 +703,7 @@
       for (const [action, icon] of Object.entries(CONTROLS)) {
         if (system_title_bar && action !== "settings") continue;
         const control = el("div", { className: `control ${action}-window` }, (kde && KDE_CONTROLS[action]) || icon);
-        if (action === "settings") control.title = "Settings";
+        if (action === "settings") control.title = "设置";
         control.addEventListener("click", () => invoke("window_control", { action }));
         bar.append(control);
       }

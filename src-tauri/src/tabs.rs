@@ -722,6 +722,13 @@ fn label(id: u32) -> String {
     format!("tab-{id}")
 }
 
+#[cfg(windows)]
+pub fn pi_panel_source(app: &AppHandle, id: u32) -> bool {
+    let state = app.state::<Tabs>().inner().0.lock().unwrap();
+    id != HOME_ID && state.active_in(MAIN) == id && !state.splits.contains_key(MAIN)
+        && state.tabs_in(MAIN).any(|tab| tab.id == id && tab.kind == "design")
+}
+
 pub fn is_figma(url: &Url) -> bool {
     url.scheme() == "https"
         && url
@@ -875,6 +882,7 @@ fn create_webview(app: &AppHandle, id: u32, url: Url) -> tauri::Result<()> {
         .initialization_script(crate::toolbar::page_js())
         .initialization_script(crate::adjustments::page_js())
         .initialization_script(crate::ai_actions::page_js())
+        .initialization_script(crate::pigma_image_tools::page_js())
         .initialization_script(crate::three_d::page_js())
         .initialization_script(crate::copy_code::page_js())
         .initialization_script(crate::lasso::page_js())
@@ -884,6 +892,13 @@ fn create_webview(app: &AppHandle, id: u32, url: Url) -> tauri::Result<()> {
         .initialization_script(crate::split::PAGE_JS)
         .initialization_script(crate::split::CARRY_JS)
         .initialization_script(crate::view_state::PAGE_JS);
+    #[cfg(windows)]
+    {
+        builder = builder.initialization_script(include_str!("../../dist/pigma-zh.js"));
+        builder = builder.initialization_script(crate::pi_panel::PAGE_JS);
+        crate::pi_panel::on_tab_closed(app, id);
+        builder = builder.initialization_script(crate::pi_panel::INSERT_EDITOR_INIT_JS);
+    }
     if home_page {
         builder = builder.initialization_script(crate::new_home::page_js());
     }
@@ -953,6 +968,10 @@ pub fn set_home_url(app: &AppHandle, url: Url) {
 }
 
 fn on_navigation(app: &AppHandle, id: u32, url: &Url) -> bool {
+    #[cfg(windows)]
+    if url.host_str() == Some(crate::pi_panel::SIGNAL_HOST) {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if url.host_str() == Some(NEW_TAB_HOST) {
         let target = url.query_pairs().find(|(key, _)| key == "url");
@@ -969,6 +988,10 @@ fn on_navigation(app: &AppHandle, id: u32, url: &Url) -> bool {
     }
     if url.host_str() == Some(crate::plugins::SIGNAL_HOST) {
         crate::plugins::on_signal(app, id, url);
+        return false;
+    }
+    if url.host_str() == Some(crate::pigma_image_tools::SIGNAL_HOST) {
+        crate::pigma_image_tools::on_signal(app, id, url);
         return false;
     }
     if url.host_str() == Some(crate::toolbar::SIGNAL_HOST) {
@@ -1004,9 +1027,15 @@ fn on_navigation(app: &AppHandle, id: u32, url: &Url) -> bool {
             return false;
         }
         // blob:, data:, about: and friends stay in the page
-        _ => return true,
+        _ => {
+            #[cfg(windows)]
+            crate::pi_panel::hide(app, id);
+            return true;
+        }
     }
     if is_figma_content(url) {
+        #[cfg(windows)]
+        crate::pi_panel::hide(app, id);
         return true;
     }
     if !is_figma(url) {
@@ -1020,6 +1049,8 @@ fn on_navigation(app: &AppHandle, id: u32, url: &Url) -> bool {
         std::thread::spawn(move || set_home_url(&app, crate::new_home::home_url()));
         return false;
     }
+    #[cfg(windows)]
+    crate::pi_panel::hide(app, id);
     // Like the desktop app, files opened from Home get their own tab
     if id == HOME_ID && file_key(url).is_some() {
         open_later(app, url.clone());
@@ -1046,8 +1077,19 @@ fn figma_link_later(app: &AppHandle, url: Url) {
 }
 
 fn on_new_window(app: &AppHandle, id: u32, url: Url) {
+    #[cfg(windows)]
+    if url.host_str() == Some(crate::pi_panel::SIGNAL_HOST) {
+        if app.get_webview(&label(id)).and_then(|webview| webview.url().ok()).is_some_and(|source| {
+            is_figma(&source) && kind(&source) == "design"
+        }) {
+            crate::pi_panel::signal(app, id, &url);
+        }
+        return;
+    }
     if url.host_str() == Some(crate::plugins::SIGNAL_HOST) {
         crate::plugins::on_signal(app, id, &url);
+    } else if url.host_str() == Some(crate::pigma_image_tools::SIGNAL_HOST) {
+        crate::pigma_image_tools::on_signal(app, id, &url);
     } else if url.host_str() == Some(crate::toolbar::SIGNAL_HOST) {
         crate::toolbar::on_signal(app, id, &url);
     } else if url.host_str() == Some(crate::adjustments::SIGNAL_HOST) {
@@ -1187,6 +1229,13 @@ pub fn select(app: &AppHandle, id: u32) -> tauri::Result<()> {
         state.focused = window.clone();
         (window, hiding, wake, resume, snapshot, split, unsplit)
     };
+    #[cfg(windows)]
+    {
+        crate::pi_panel::check_owner(app);
+        if !previous.is_empty() || split.is_some() || unsplit.is_some() || wake.is_some() {
+            crate::pi_panel::invalidate_insert(app);
+        }
+    }
     if let Some(pair) = unsplit {
         for tab in pair {
             if let Some(webview) = app.get_webview(&label(tab)) {
@@ -1283,6 +1332,8 @@ fn split_pair(app: &AppHandle, window: &str, first: u32, second: u32, focus: u32
     }
     end_split(app, window);
     app.state::<Tabs>().inner().0.lock().unwrap().splits.insert(window.to_owned(), [first, second]);
+    #[cfg(windows)]
+    crate::pi_panel::invalidate_insert(app);
     fit_tab_bar(app, window);
     // Each selected in turn, so both are awake and shown
     select(app, if focus == first { second } else { first })?;
@@ -1662,6 +1713,8 @@ fn close_tabs(app: &AppHandle, ids: &[u32]) -> tauri::Result<()> {
         select(app, next)?;
     }
     for id in ids {
+        #[cfg(windows)]
+        crate::pi_panel::on_tab_closed(app, id);
         if let Some(webview) = app.get_webview(&label(id)) {
             webview.close()?;
         }
@@ -1733,6 +1786,8 @@ fn move_to_window(app: &AppHandle, id: u32, target: &str, index: usize, back: bo
         state.insert(tab, index);
         (source, next)
     };
+    #[cfg(windows)]
+    crate::pi_panel::hide(app, id);
     if let Some(webview) = app.get_webview(&label(id)) {
         // Hidden while it moves, so `select` shows it afresh in its new
         // window, rather than a stale image of it
@@ -2071,10 +2126,14 @@ fn reload(app: &AppHandle, id: u32) {
     });
     match frozen {
         Some(true) => {
+            #[cfg(windows)]
+            crate::pi_panel::on_tab_closed(app, id);
             let _ = webview.close();
             push_state(app);
         }
         Some(false) => {
+            #[cfg(windows)]
+            crate::pi_panel::invalidate_insert(app);
             let _ = webview.reload();
             push_state(app);
         }
@@ -2136,9 +2195,13 @@ pub fn navigate(app: &AppHandle, id: u32, url: Url) {
             return;
         }
         (Some(true), Some(webview)) => {
+            #[cfg(windows)]
+            crate::pi_panel::invalidate_insert(app);
             let _ = webview.navigate(url);
         }
         (Some(false), Some(webview)) => {
+            #[cfg(windows)]
+            crate::pi_panel::on_tab_closed(app, id);
             let _ = webview.close();
         }
         _ => {}
@@ -2703,6 +2766,8 @@ fn sleep_now(app: &AppHandle, id: u32, since: Option<Instant>) {
         true
     });
     if slept == Some(true) {
+        #[cfg(windows)]
+        crate::pi_panel::on_tab_closed(app, id);
         let _ = webview.close();
         push_state(app);
     }
@@ -2805,6 +2870,8 @@ pub fn push_theme(app: &AppHandle) {
     let theme = theme(app).unwrap_or_else(|| serde_json::json!({ "font": null }));
     crate::settings::apply_theme(app, &theme);
     crate::prompt::apply_theme(app, &theme);
+    #[cfg(windows)]
+    crate::pi_panel::apply_theme(app, &theme);
     #[cfg(windows)]
     crate::frame::match_theme_all(app);
 }
@@ -2986,7 +3053,7 @@ fn window_background(app: &AppHandle) -> tauri::window::Color {
 pub fn build_window(app: &AppHandle, label: &str, size: LogicalSize<f64>, visible: bool) -> tauri::Result<Window> {
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title("Ligma")
+        .title(app.config().product_name.as_deref().unwrap_or("Ligma"))
         .inner_size(size.width, size.height)
         .min_inner_size(800.0, 600.0)
         .visible(visible)

@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ligma",
+  "productName": "Pigma",
+  "mainBinaryName": "pigma",
   "version": "0.48.0",
-  "identifier": "dev.ligma.client",
+  "identifier": "io.github.leiyihai.myfigma.ligma-pi",
   "build": {
-    "frontendDist": "../dist",
-    "beforeBundleCommand": "node scripts/installer-ui.mjs"
+    "frontendDist": "../dist"
   },
   "app": {
     "windows": [],
@@ -14,9 +14,8 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": ["app", "dmg", "nsis"],
-    "createUpdaterArtifacts": true,
+    "active": false,
+    "createUpdaterArtifacts": false,
     "category": "GraphicsAndDesign",
     "license": "MIT",
     "resources": {
@@ -54,13 +53,5 @@
     },
     "shortDescription": "Lightweight desktop app for Figma",
     "homepage": "https://www.useligma.com"
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFMDE2NzM5MUM3Q0YzRDMKUldUVDgzd2NPV2NCYm9pL2o4ZHpOb3lhTUVSYVFDQ2VzM2QwRktyRTd4Y1E0VG9jbkIrcnBIYjkK",
-      "endpoints": [
-        "https://github.com/trelakor/ligma/releases/latest/download/latest.json"
-      ]
-    }
   }
 }

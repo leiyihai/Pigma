@@ -1,0 +1,6492 @@
+//! Local Pi panel chat bridge over WebView2 WebMessageReceived / PostWebMessageAsJson.
+//! Bound exclusively to the main window's bundled `myfigma-pi-draft` WebView and exact
+//! `ASSET_URL`. No Tauri IPC commands are registered; remote editor tabs have zero access.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use image::ImageFormat;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager, Webview};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use webview2_com::{take_pwstr, CoTaskMemPWSTR, WebMessageReceivedEventHandler};
+use windows_core::PWSTR;
+
+use crate::pi_rpc::{
+    is_safe_session_file_name, list_sessions_in_dir, parse_usage_extension_record, read_git_branch,
+    resolve_workspace_root, save_last_session, ModelOption, NewSessionOutcome, PiEventHandler,
+    PiLaunch, PiRpcClient, PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot,
+    SubscriptionUsage, SwitchSessionOutcome,
+};
+
+use super::insert::{self, GeneratedImagePayload, InsertOutcome, InsertProposal};
+use super::workspace::{create_folder, folder, Workspaces};
+use super::{artifact, canvas, ASSET_URL, LABEL};
+
+const CHANNEL: &str = "pi-chat";
+const MAX_WEB_MESSAGE_BYTES: usize = 96 * 1024 * 1024;
+const MAX_COPY_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TOOL_ARGS_CHARS: usize = 1000;
+const MAX_TOOL_TEXT_CHARS: usize = 3000;
+const MAX_IMAGES: usize = 4;
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GENERATED_IMAGE_DIM: u32 = 8192;
+const MAX_GENERATED_IMAGES: usize = 32;
+const MAX_TURN_WRITTEN_HINTS: usize = 64;
+const PREEXISTING_FILE_MTIME_TOLERANCE: Duration = Duration::from_secs(2);
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+const MODEL_SWITCH_TIMEOUT: Duration = Duration::from_secs(30);
+const THINKING_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+const ABORT_TIMEOUT: Duration = Duration::from_secs(65);
+const ABORT_SETTLE_WAIT: Duration = Duration::from_millis(1500);
+const NEW_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseDecision {
+    AllowClose,
+    PromptUser,
+    PreventDuplicate,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExitGate {
+    prompt_open: bool,
+    exit_confirmed: bool,
+}
+
+impl ExitGate {
+    pub(super) fn on_close_requested(&mut self, is_busy: bool) -> CloseDecision {
+        if self.exit_confirmed || !is_busy {
+            return CloseDecision::AllowClose;
+        }
+        if self.prompt_open {
+            return CloseDecision::PreventDuplicate;
+        }
+        self.prompt_open = true;
+        CloseDecision::PromptUser
+    }
+
+    pub(super) fn on_prompt_choice(&mut self, choice: Option<usize>) -> bool {
+        self.prompt_open = false;
+        if choice == Some(1) {
+            self.exit_confirmed = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct Envelope {
+    channel: Option<String>,
+    cmd: Option<String>,
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
+    text: Option<String>,
+    images: Option<Vec<PromptImage>>,
+    provider: Option<String>,
+    #[serde(rename = "modelId")]
+    model_id: Option<String>,
+    level: Option<String>,
+    #[serde(rename = "includeModels")]
+    include_models: Option<bool>,
+    #[serde(rename = "imageId")]
+    image_id: Option<u64>,
+    ticket: Option<u32>,
+    data: Option<String>,
+    name: Option<String>,
+    key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+struct SessionStatusPayload {
+    workspace: Option<String>,
+    #[serde(rename = "gitBranch")]
+    git_branch: Option<String>,
+    model: Option<ModelOption>,
+    #[serde(rename = "thinkingLevel")]
+    thinking_level: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    #[serde(rename = "sessionFile")]
+    session_file: Option<String>,
+    #[serde(rename = "sessionName")]
+    session_name: Option<String>,
+    #[serde(rename = "availableModels")]
+    available_models: Vec<ModelOption>,
+    #[serde(rename = "availableThinkingLevels")]
+    available_thinking_levels: Vec<String>,
+    stats: Option<SessionStatsSnapshot>,
+    #[serde(rename = "modelChangedAtMs")]
+    model_changed_at_ms: Option<u64>,
+    usage: SubscriptionUsage,
+    #[serde(rename = "usageRevision")]
+    usage_revision: u64,
+}
+
+impl SessionStatusPayload {
+    fn set_usage(&mut self, usage: SubscriptionUsage) {
+        self.usage = usage;
+        self.usage_revision += 1;
+    }
+}
+
+trait PanelTransport: Send + Sync + 'static {
+    fn post(&self, payload: Value);
+    fn resolve_launch(&self) -> Result<PiLaunch, String>;
+    fn session_dir(&self) -> Result<PathBuf, String> {
+        self.resolve_launch().map(|l| l.session_dir)
+    }
+    fn workspace_root(&self) -> Option<PathBuf> {
+        None
+    }
+    fn resolve_workspace_launch(
+        &self,
+        dir: PathBuf,
+        workspace: PathBuf,
+    ) -> Result<PiLaunch, String> {
+        PiLaunch::resolve(dir, None, Some(workspace))
+    }
+    fn pick_workspace_folder(&self, _initial: &Path, _create: bool) -> Option<PathBuf> {
+        None
+    }
+    fn theme(&self) -> Value {
+        json!({ "font": null })
+    }
+    fn canvas_source(&self) -> Option<canvas::Source> {
+        None
+    }
+    fn copy_text(&self, _text: &str) -> bool {
+        false
+    }
+    fn copy_png(&self, _png_bytes: &[u8]) -> bool {
+        false
+    }
+    fn copy_original(&self, image: &artifact::Opened) -> bool {
+        image
+            .clipboard_png()
+            .is_some_and(|png| self.copy_png(png.as_ref()))
+    }
+    fn propose_generated_insert(&self, _image_id: u64) -> Result<InsertProposal, &'static str> {
+        Err(insert::UNAVAILABLE)
+    }
+    fn commit_generated_insert(
+        &self,
+        _image_id: u64,
+        _ticket: u32,
+        _image: GeneratedImagePayload<'_>,
+    ) -> InsertOutcome {
+        InsertOutcome::Unavailable
+    }
+    fn cancel_generated_insert(&self, _ticket: u32) {}
+    fn invalidate_insert(&self) {}
+    fn start_drag_png(&self, _prefix: &str, _id: u64, _png_bytes: &[u8]) -> bool {
+        false
+    }
+    fn start_drag_original(&self, _image: artifact::Opened) -> bool {
+        false
+    }
+    fn save_image(&self, _name: &str, _bytes: &[u8]) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn cleanup_drag(&self) {}
+}
+
+struct TauriPanelTransport {
+    app: AppHandle,
+}
+
+impl PanelTransport for TauriPanelTransport {
+    fn post(&self, payload: Value) {
+        post_to_panel(&self.app, payload);
+    }
+
+    fn resolve_launch(&self) -> Result<PiLaunch, String> {
+        let session_dir = resolve_session_dir(&self.app)?;
+        PiLaunch::resolve_panel(session_dir, None)
+    }
+
+    fn resolve_workspace_launch(
+        &self,
+        dir: PathBuf,
+        workspace: PathBuf,
+    ) -> Result<PiLaunch, String> {
+        PiLaunch::resolve_panel(dir, Some(workspace))
+    }
+
+    fn canvas_source(&self) -> Option<canvas::Source> {
+        canvas::Source::capture(&self.app)
+    }
+
+    fn session_dir(&self) -> Result<PathBuf, String> {
+        resolve_session_dir(&self.app)
+    }
+
+    fn workspace_root(&self) -> Option<PathBuf> {
+        self.session_dir().ok()
+    }
+
+    fn pick_workspace_folder(&self, initial: &Path, create: bool) -> Option<PathBuf> {
+        let window = self.app.get_webview(LABEL)?.window();
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_directory(initial)
+            .set_title(if create {
+                "选择新项目的上级文件夹"
+            } else {
+                "选择可信的项目工作区"
+            })
+            .pick_folder()
+    }
+
+    fn theme(&self) -> Value {
+        crate::tabs::theme(&self.app).unwrap_or_else(|| json!({ "font": null }))
+    }
+
+    fn copy_text(&self, text: &str) -> bool {
+        self.app.clipboard().write_text(text).is_ok()
+    }
+
+    fn copy_png(&self, png_bytes: &[u8]) -> bool {
+        insert::copy_png_bytes(&self.app, png_bytes)
+    }
+
+    fn copy_original(&self, image: &artifact::Opened) -> bool {
+        insert::copy_image_file(&image.path)
+            || image
+                .clipboard_png()
+                .is_some_and(|png| insert::copy_png_bytes(&self.app, png.as_ref()))
+    }
+
+    fn propose_generated_insert(&self, image_id: u64) -> Result<InsertProposal, &'static str> {
+        insert::propose_generated(&self.app, image_id)
+    }
+
+    fn commit_generated_insert(
+        &self,
+        image_id: u64,
+        ticket: u32,
+        image: GeneratedImagePayload<'_>,
+    ) -> InsertOutcome {
+        insert::commit_generated(&self.app, image_id, ticket, image)
+    }
+
+    fn cancel_generated_insert(&self, ticket: u32) {
+        insert::cancel_generated(&self.app, ticket);
+    }
+
+    fn invalidate_insert(&self) {
+        insert::invalidate(&self.app);
+    }
+
+    fn start_drag_png(&self, prefix: &str, id: u64, png_bytes: &[u8]) -> bool {
+        super::drag::start_file_drag(&self.app, prefix, id, png_bytes)
+    }
+
+    fn start_drag_original(&self, image: artifact::Opened) -> bool {
+        super::drag::start_original_drag(&self.app, image.path, image.file)
+    }
+
+    fn save_image(&self, name: &str, bytes: &[u8]) -> Result<bool, String> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("保存图片")
+            .set_file_name(name);
+        let window = self.app.get_webview(LABEL).map(|panel| panel.window());
+        if let Some(window) = &window {
+            dialog = dialog.set_parent(window);
+        }
+        let Some(path) = dialog.save_file() else {
+            return Ok(false);
+        };
+        std::fs::write(path, bytes).map_err(|err| format!("未能保存图片：{err}"))?;
+        Ok(true)
+    }
+
+    fn cleanup_drag(&self) {
+        super::drag::shut_down(&self.app);
+    }
+}
+
+fn build_theme_event(theme: &Value) -> Value {
+    json!({
+        "channel": CHANNEL,
+        "event": "theme",
+        "theme": theme,
+    })
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    let total = trimmed.chars().count();
+    if total <= max_chars {
+        return trimmed.to_string();
+    }
+    let head: String = trimmed.chars().take(max_chars).collect();
+    format!("{head}\n…（已截断，共 {total} 字符）")
+}
+
+fn format_tool_args(args: Option<&Value>) -> String {
+    match args {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => truncate_chars(s, MAX_TOOL_ARGS_CHARS),
+        Some(other) => {
+            let serialized = other.to_string();
+            if serialized == "{}" || serialized == "[]" {
+                String::new()
+            } else {
+                truncate_chars(&serialized, MAX_TOOL_ARGS_CHARS)
+            }
+        }
+    }
+}
+
+fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &Value) -> Value {
+    let id = record
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let name = record
+        .get("toolName")
+        .and_then(Value::as_str)
+        .unwrap_or("工具");
+    let is_error = record
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let args = format_tool_args(record.get("args"));
+    let duration_ms = record.get("durationMs").and_then(Value::as_u64);
+    let raw_text = match rec_type {
+        "tool_execution_update" => extract_result_text(record.get("partialResult")),
+        "tool_execution_end" => extract_result_text(record.get("result")),
+        _ => String::new(),
+    };
+    let text = truncate_chars(&raw_text, MAX_TOOL_TEXT_CHARS);
+    let event_name = match rec_type {
+        "tool_execution_start" => "tool_start",
+        "tool_execution_update" => "tool_update",
+        _ => "tool_end",
+    };
+    json!({
+        "channel": CHANNEL,
+        "event": event_name,
+        "messageId": message_id,
+        "id": id,
+        "name": name,
+        "isError": is_error,
+        "args": args,
+        "durationMs": duration_ms,
+        "text": text,
+    })
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageSource {
+    Assistant,
+    Tool,
+    CodeRender,
+}
+
+impl ImageSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            ImageSource::Assistant => "assistant",
+            ImageSource::Tool => "tool",
+            ImageSource::CodeRender => "code-render",
+        }
+    }
+
+    fn checks_excluded_hashes(self) -> bool {
+        match self {
+            ImageSource::Assistant => false,
+            ImageSource::Tool | ImageSource::CodeRender => true,
+        }
+    }
+}
+
+struct NormalizedImage {
+    png_bytes: Vec<u8>,
+    png_base64: String,
+    png_hash: [u8; 32],
+    width: u32,
+    height: u32,
+}
+
+struct StoredGeneratedImage {
+    id: u64,
+    original: Option<Arc<artifact::Published>>,
+    png_bytes: Vec<u8>,
+    png_base64: String,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Default)]
+struct GeneratedImageStore {
+    next_id: u64,
+    images: VecDeque<Arc<StoredGeneratedImage>>,
+}
+
+impl GeneratedImageStore {
+    fn insert(&mut self, png_bytes: Vec<u8>, png_base64: String, width: u32, height: u32) -> u64 {
+        self.insert_image(png_bytes, png_base64, width, height, None)
+    }
+
+    fn insert_image(
+        &mut self,
+        png_bytes: Vec<u8>,
+        png_base64: String,
+        width: u32,
+        height: u32,
+        original: Option<Arc<artifact::Published>>,
+    ) -> u64 {
+        self.next_id = self.next_id.saturating_add(1);
+        let id = self.next_id;
+        while self.images.len() >= MAX_GENERATED_IMAGES {
+            self.images.pop_front();
+        }
+        self.images.push_back(Arc::new(StoredGeneratedImage {
+            id,
+            original,
+            png_bytes,
+            png_base64,
+            width,
+            height,
+        }));
+        id
+    }
+
+    fn get(&self, id: u64) -> Option<Arc<StoredGeneratedImage>> {
+        self.images.iter().find(|img| img.id == id).cloned()
+    }
+
+    fn remove(&mut self, id: u64) {
+        self.images.retain(|img| img.id != id);
+    }
+
+    fn clear(&mut self) {
+        self.images.clear();
+    }
+}
+
+#[derive(Default)]
+struct ChatState {
+    client: Option<Arc<PiRpcClient>>,
+    workspace_candidate: Option<Arc<PiRpcClient>>,
+    canvas_turn: Option<Arc<canvas::Turn>>,
+    artifact_scope: Option<artifact::Scope>,
+    turn_artifacts: HashSet<String>,
+    shown_artifacts: HashSet<String>,
+    turn_code_render_ids: Vec<u64>,
+    sending: bool,
+    busy: bool,
+    stopping: bool,
+    resetting: bool,
+    switching: bool,
+    status_initializing: bool,
+    status_loaded: bool,
+    hydrated_once: bool,
+    session_lookup: HashMap<String, PathBuf>,
+    workspace: Option<PathBuf>,
+    workspaces: Option<(PathBuf, Workspaces)>,
+    workspace_switching: bool,
+    client_epoch: u64,
+    terminal_dialog_cancelled: bool,
+    shutting_down: bool,
+    status: SessionStatusPayload,
+    cancel_pending_send: bool,
+    turn_id: u64,
+    settled_turn_id: u64,
+    buffering_turn: bool,
+    buffered_events: Vec<Value>,
+    next_assistant_id: u64,
+    current_assistant_id: Option<u64>,
+    last_assistant_id: Option<u64>,
+    pending_model_target: Option<String>,
+    exit_gate: ExitGate,
+    turn_input_image_hashes: HashSet<[u8; 32]>,
+    turn_excluded_image_hashes: HashSet<[u8; 32]>,
+    turn_emitted_image_hashes: HashSet<[u8; 32]>,
+    turn_had_production_tool: bool,
+    turn_started_at: Option<SystemTime>,
+    tool_call_paths: HashMap<String, String>,
+    turn_written_hints: Vec<String>,
+    generated_images: GeneratedImageStore,
+    next_drag_seq: u64,
+}
+
+impl ChatState {
+    fn close_canvas_turn(&mut self) {
+        if let Some(turn) = self.canvas_turn.take() {
+            turn.close();
+        }
+    }
+
+    fn reset_turn_image_state(&mut self) {
+        self.turn_artifacts.clear();
+        self.shown_artifacts.clear();
+        self.turn_code_render_ids.clear();
+        self.turn_input_image_hashes.clear();
+        self.turn_excluded_image_hashes.clear();
+        self.turn_emitted_image_hashes.clear();
+        self.turn_had_production_tool = false;
+        self.turn_started_at = None;
+        self.tool_call_paths.clear();
+        self.turn_written_hints.clear();
+    }
+
+    fn is_image_hash_excluded(&self, hash: &[u8; 32], check_excluded: bool) -> bool {
+        self.turn_input_image_hashes.contains(hash)
+            || self.turn_emitted_image_hashes.contains(hash)
+            || (check_excluded && self.turn_excluded_image_hashes.contains(hash))
+    }
+
+    fn record_tool_call_metadata(
+        &mut self,
+        tool_call_id: &str,
+        tool_name: &str,
+        args: Option<&Value>,
+    ) {
+        self.turn_started_at.get_or_insert_with(SystemTime::now);
+        let Some(args) = args else {
+            return;
+        };
+        if is_read_tool(tool_name) {
+            if !tool_call_id.is_empty() {
+                if let Some(path) = extract_arg_path(args) {
+                    self.tool_call_paths.insert(tool_call_id.to_string(), path);
+                }
+            }
+        } else if is_production_tool(tool_name) {
+            for hint in extract_production_hints(args) {
+                if self.turn_written_hints.len() < MAX_TURN_WRITTEN_HINTS {
+                    self.turn_written_hints.push(hint);
+                }
+            }
+        }
+    }
+
+    fn has_written_hint_for(&self, path: &Path) -> bool {
+        if self.turn_written_hints.is_empty() {
+            return true;
+        }
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let needle = file_name.to_ascii_lowercase();
+        self.turn_written_hints
+            .iter()
+            .any(|hint| hint.to_ascii_lowercase().contains(&needle))
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy
+            || self.sending
+            || self.stopping
+            || self.resetting
+            || self.switching
+            || self.workspace_switching
+    }
+
+    fn state_event(&self) -> Value {
+        json!({
+            "channel": CHANNEL,
+            "event": "state",
+            "busy": self.busy,
+            "sending": self.sending,
+            "stopping": self.stopping,
+            "resetting": self.resetting,
+            "switching": self.switching || self.workspace_switching,
+        })
+    }
+}
+
+struct PiChatSession {
+    state: Mutex<ChatState>,
+    settled_cv: Condvar,
+    launch_lock: Mutex<()>,
+    rpc_events: Mutex<()>,
+    next_client_epoch: AtomicU64,
+    transport: Arc<dyn PanelTransport>,
+}
+
+struct SessionEventSink {
+    session: Arc<PiChatSession>,
+    epoch: u64,
+    startup_usage: Mutex<Option<SubscriptionUsage>>,
+}
+
+impl SessionEventSink {
+    fn artifact_job(&self, record: &Value) -> PrivateUiJob {
+        let path = record["placeholder"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 4096)
+            .map(str::to_owned);
+        let connection = {
+            let state = self.session.state.lock().unwrap();
+            if state.client_epoch == self.epoch
+                && (state.busy || state.sending)
+                && !state.stopping
+                && !state.shutting_down
+                && state.turn_artifacts.len() < 16
+            {
+                state
+                    .artifact_scope
+                    .clone()
+                    .zip(state.turn_started_at)
+                    .map(|(scope, started)| (scope, started, state.turn_id))
+            } else {
+                None
+            }
+        };
+        let session = Arc::clone(&self.session);
+        let epoch = self.epoch;
+        Box::new(move || {
+            let failure = |error: &str| json!({ "ok": false, "error": error }).to_string();
+            let Some((scope, started, turn)) = connection else {
+                return failure("本轮原图已达上限，或当前会话未绑定工作区。");
+            };
+            let Some(path) = path else {
+                return failure("原图路径无效。");
+            };
+            let published = match scope.publish(&path, started) {
+                Ok(value) => value,
+                Err(error) => return failure(error),
+            };
+            let mut state = session.state.lock().unwrap();
+            if state.turn_id != turn
+                || state.client_epoch != epoch
+                || state.stopping
+                || state.shutting_down
+                || !(state.busy || state.sending)
+                || state.turn_artifacts.len() >= 16
+            {
+                return failure("本轮对话已结束或原图超过数量限制。");
+            }
+            if let Some(token) = published["token"].as_str() {
+                state.turn_artifacts.insert(token.into());
+            }
+            published.to_string()
+        })
+    }
+}
+
+impl PiEventHandler for SessionEventSink {
+    fn private_ui_job(&self, record: &Value) -> Option<PrivateUiJob> {
+        if record["method"] != "input" {
+            return None;
+        }
+        if record["title"] == artifact::DIALOG {
+            return Some(self.artifact_job(record));
+        }
+        if record["title"] != canvas::DIALOG {
+            return None;
+        }
+        let turn = {
+            let state = self.session.state.lock().unwrap();
+            (state.client_epoch == self.epoch && !state.stopping && !state.shutting_down)
+                .then(|| state.canvas_turn.clone())
+                .flatten()
+        };
+        let input = record["placeholder"]
+            .as_str()
+            .filter(|raw| raw.len() <= 64 * 1024)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        Some(Box::new(move || match (turn, input) {
+            (Some(turn), Some(input)) => turn.call(&input).to_string(),
+            _ => canvas::failure("没有可用的画布操作或已离开本轮对话。").to_string(),
+        }))
+    }
+
+    fn on_event(&self, record: Value) {
+        let _events = self.session.rpc_events.lock().unwrap();
+        if self.session.state.lock().unwrap().client_epoch == self.epoch {
+            self.session.handle_rpc_record(record);
+        } else if let Some(usage) = parse_usage_extension_record(&record) {
+            *self.startup_usage.lock().unwrap() = Some(usage);
+        }
+    }
+
+    fn on_exit(&self, message: String) {
+        let _events = self.session.rpc_events.lock().unwrap();
+        if self.session.state.lock().unwrap().client_epoch == self.epoch {
+            self.session.handle_process_exit(message);
+        }
+    }
+}
+
+impl PiChatSession {
+    fn new(transport: Arc<dyn PanelTransport>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ChatState::default()),
+            settled_cv: Condvar::new(),
+            launch_lock: Mutex::new(()),
+            rpc_events: Mutex::new(()),
+            next_client_epoch: AtomicU64::new(0),
+            transport,
+        })
+    }
+
+    fn is_busy(&self) -> bool {
+        self.state.lock().unwrap().is_busy()
+    }
+
+    #[cfg(test)]
+    fn child_pid(&self) -> Option<u32> {
+        self.state
+            .lock()
+            .unwrap()
+            .client
+            .as_ref()
+            .map(|c| c.pid())
+    }
+
+    fn on_close_requested(&self) -> CloseDecision {
+        let mut state = self.state.lock().unwrap();
+        let busy = state.is_busy();
+        state.exit_gate.on_close_requested(busy)
+    }
+
+    fn on_exit_prompt_choice(&self, choice: Option<usize>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.exit_gate.on_prompt_choice(choice)
+    }
+
+    fn shut_down(&self) {
+        let _launch = self.launch_lock.lock().unwrap();
+        let (client, candidate) = {
+            let mut state = self.state.lock().unwrap();
+            state.shutting_down = true;
+            state.close_canvas_turn();
+            state.client_epoch = 0;
+            state.workspace_switching = false;
+            state.busy = false;
+            state.sending = false;
+            state.stopping = false;
+            state.resetting = false;
+            state.switching = false;
+            state.status_initializing = false;
+            state.status_loaded = false;
+            state.hydrated_once = false;
+            state.session_lookup.clear();
+            state.pending_model_target = None;
+            state.cancel_pending_send = false;
+            state.buffering_turn = false;
+            state.buffered_events.clear();
+            state.current_assistant_id = None;
+            state.status.set_usage(SubscriptionUsage::unavailable());
+            state.reset_turn_image_state();
+            state.generated_images.clear();
+            (state.client.take(), state.workspace_candidate.take())
+        };
+        self.transport.invalidate_insert();
+        self.transport.cleanup_drag();
+        self.settled_cv.notify_all();
+        for client in client.into_iter().chain(candidate) {
+            client.shutdown();
+        }
+    }
+
+    fn post_state(&self) {
+        let event = self.state.lock().unwrap().state_event();
+        self.transport.post(event);
+    }
+
+    fn dispatch_command(self: &Arc<Self>, env: Envelope) {
+        match env.cmd.as_deref() {
+            Some("ready") => {
+                self.init_workspaces();
+                let (initial_status, should_init) = {
+                    let mut s = self.state.lock().unwrap();
+                    if s.workspace_switching {
+                        return;
+                    }
+                    let ws = current_workspace(&mut s);
+                    apply_workspace_fields(&mut s.status, &ws);
+                    let init = !s.status_loaded && !s.status_initializing && !s.workspace_switching;
+                    if init {
+                        s.status_initializing = true;
+                    }
+                    (s.status.clone(), init)
+                };
+                self.post_state();
+                self.post_session_status(&initial_status);
+                self.post_workspaces();
+                let theme = self.transport.theme();
+                self.transport.post(build_theme_event(&theme));
+                if should_init {
+                    self.spawn_status_refresh(true, None, true, true, false);
+                }
+            }
+            Some("list_workspaces") => self.post_workspaces(),
+            Some("switch_workspace" | "choose_workspace" | "create_workspace") => {
+                self.handle_workspace_command(
+                    env.request_id.unwrap_or_default(),
+                    env.cmd.unwrap_or_default(),
+                    env.key.unwrap_or_default(),
+                    env.name.unwrap_or_default(),
+                );
+            }
+            Some("list_commands") => self.list_commands(env.request_id.unwrap_or_default()),
+            Some("compact") => self.handle_compact(
+                env.request_id.unwrap_or_default(),
+                env.text.unwrap_or_default(),
+            ),
+            Some("refresh_status") => {
+                let include_models = env.include_models.unwrap_or(false);
+                let request_id = env.request_id;
+                self.spawn_status_refresh(include_models, request_id, false, false, false);
+            }
+            Some("set_model") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let provider = env.provider.unwrap_or_default();
+                let model_id = env.model_id.unwrap_or_default();
+                self.handle_set_model_command(request_id, provider, model_id);
+            }
+            Some("set_thinking_level") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let level = env.level.unwrap_or_default();
+                self.handle_set_thinking_command(request_id, level);
+            }
+            Some("send") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let text = env.text.unwrap_or_default();
+                let images = env.images.unwrap_or_default();
+                self.handle_send_command(request_id, text, images);
+            }
+            Some("abort") => {
+                let request_id = env.request_id.unwrap_or_default();
+                self.handle_abort_command(request_id);
+            }
+            Some("new_session") => {
+                let request_id = env.request_id.unwrap_or_default();
+                self.handle_new_session_command(request_id);
+            }
+            Some("list_sessions") => {
+                let request_id = env.request_id;
+                self.handle_list_sessions_command(request_id);
+            }
+            Some("rename_session") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let name = env.name.unwrap_or_default();
+                self.handle_rename_session_command(request_id, name);
+            }
+            Some("switch_session") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let key = env.key.unwrap_or_default();
+                self.handle_switch_session_command(request_id, key);
+            }
+            Some("copy_text") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let text = env.text.unwrap_or_default();
+                let ok = !text.is_empty()
+                    && text.len() <= MAX_COPY_TEXT_BYTES
+                    && self.transport.copy_text(&text);
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "copy_result",
+                    "requestId": request_id,
+                    "ok": ok,
+                }));
+            }
+            Some("propose_generated_insert") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let image_id = env.image_id.unwrap_or(0);
+                self.handle_propose_generated_insert(request_id, image_id);
+            }
+            Some("confirm_generated_insert") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let image_id = env.image_id.unwrap_or(0);
+                let ticket = env.ticket.unwrap_or(0);
+                self.handle_confirm_generated_insert(request_id, image_id, ticket);
+            }
+            Some("cancel_generated_insert") => {
+                if let Some(ticket) = env.ticket {
+                    self.transport.cancel_generated_insert(ticket);
+                }
+            }
+            Some("open_generated_original" | "save_generated_image") => {
+                self.handle_original_action(
+                    env.request_id.unwrap_or_default(),
+                    env.image_id.unwrap_or(0),
+                    env.cmd.as_deref() == Some("save_generated_image"),
+                );
+            }
+            Some("copy_generated_image") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let image_id = env.image_id.unwrap_or(0);
+                self.handle_copy_generated_image(request_id, image_id);
+            }
+            Some("copy_image_png") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let data = env.data.unwrap_or_default();
+                self.handle_copy_image_png(request_id, data);
+            }
+            Some("start_generated_image_drag") => {
+                let image_id = env.image_id.unwrap_or(0);
+                self.handle_start_generated_image_drag(image_id);
+            }
+            Some("start_image_drag") => {
+                let data = env.data.unwrap_or_default();
+                self.handle_start_image_drag(data);
+            }
+            _ => {}
+        }
+    }
+
+    fn post_session_status(&self, status: &SessionStatusPayload) {
+        self.transport.post(
+            json!({
+                "channel": CHANNEL,
+                "event": "session_status",
+                "status": status,
+            }),
+        );
+    }
+
+    fn spawn_status_refresh(
+        self: &Arc<Self>,
+        include_models: bool,
+        request_id: Option<String>,
+        silent: bool,
+        hydrate_if_needed: bool,
+        persist_last_session: bool,
+    ) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let (workspace, client) = {
+                let _launch = session.launch_lock.lock().unwrap();
+                session.init_workspaces();
+                let workspace = {
+                    let mut s = session.state.lock().unwrap();
+                    if s.workspace_switching && !hydrate_if_needed {
+                        return;
+                    }
+                    current_workspace(&mut s)
+                };
+                (workspace, session.ensure_client_locked())
+            };
+            let client = match client {
+                Ok(client) => client,
+                Err(err) => {
+                    let _events = session.rpc_events.lock().unwrap();
+                    let status = {
+                        let mut s = session.state.lock().unwrap();
+                        if s.workspace.as_ref() != Some(&workspace) || s.shutting_down {
+                            return;
+                        }
+                        s.status_initializing = false;
+                        apply_workspace_fields(&mut s.status, &workspace);
+                        s.status.clone()
+                    };
+                    session.post_session_status(&status);
+                    if let Some(req_id) = request_id {
+                        session.transport.post(json!({
+                                "channel": CHANNEL,
+                                "event": "refresh_result",
+                                "requestId": req_id,
+                                "ok": false,
+                                "error": format!("Pi 不可用：{err}"),
+                            }),
+                        );
+                    } else if !silent {
+                        session.transport.post(json!({
+                                "channel": CHANNEL,
+                                "event": "status",
+                                "text": format!("Pi 不可用：{err}"),
+                                "isError": true,
+                            }),
+                        );
+                    }
+                    return;
+                }
+            };
+            let apply_status = read_status(&client, &workspace, include_models);
+            let messages = if hydrate_if_needed {
+                client.get_messages(STATUS_TIMEOUT).ok()
+            } else {
+                None
+            };
+            let _events = session.rpc_events.lock().unwrap();
+            let (status, hydration) = {
+                let mut state = session.state.lock().unwrap();
+                // A slow status reply from the previous process must not overwrite the selected workspace
+                if !state
+                    .client
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &client))
+                {
+                    return;
+                }
+                let status = apply_status(&mut state);
+                let hydration = if hydrate_if_needed && !state.hydrated_once {
+                    state.hydrated_once = true;
+                    messages
+                        .filter(|messages| {
+                            !messages.is_empty() && state.turn_id == 0 && !state.is_busy()
+                        })
+                        .map(|messages| build_hydrated_event(&mut state, &messages))
+                } else {
+                    None
+                };
+                state.status_initializing = false;
+                (status, hydration)
+            };
+            if persist_last_session {
+                session.persist_current_session_file(status.session_file.as_deref());
+            }
+            session.post_state();
+            session.post_session_status(&status);
+            if let Some(payload) = hydration {
+                session.transport.post(payload);
+            }
+            if let Some(req_id) = request_id {
+                session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "refresh_result",
+                        "requestId": req_id,
+                        "ok": true,
+                    }),
+                );
+            }
+        });
+    }
+
+    fn init_workspaces(&self) {
+        let Some(root) = self.transport.workspace_root() else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap();
+        if state.workspaces.is_none() {
+            let mut book = Workspaces::load(&root, resolve_workspace_root(None));
+            let active = book.startup();
+            if active.is_dir() {
+                let _ = book.activate(&root, &active);
+            }
+            state.artifact_scope = Some(artifact::Scope::new(
+                active.clone(),
+                book.session_dir(&root, &active),
+            ));
+            state.workspace = Some(active);
+            state.workspaces = Some((root, book));
+        }
+    }
+
+    fn active_session_dir(&self) -> Result<PathBuf, String> {
+        let state = self.state.lock().unwrap();
+        if let (Some((root, book)), Some(path)) = (&state.workspaces, &state.workspace) {
+            return Ok(book.session_dir(root, path));
+        }
+        self.transport.session_dir()
+    }
+
+    fn post_workspaces(&self) {
+        let state = self.state.lock().unwrap();
+        if let (Some((_, book)), Some(path)) = (&state.workspaces, &state.workspace) {
+            self.transport.post(json!({
+                "channel": CHANNEL, "event": "workspaces", "entries": book.entries(path),
+            }));
+        }
+    }
+
+    fn handle_workspace_command(
+        self: &Arc<Self>,
+        request_id: String,
+        cmd: String,
+        key: String,
+        name: String,
+    ) {
+        self.init_workspaces();
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() || state.shutting_down {
+                self.post_maintenance_result(
+                    "workspace_result",
+                    &request_id,
+                    Err("只能在空闲时切换项目工作区。".into()),
+                );
+                return;
+            }
+            state.workspace_switching = true;
+        }
+        self.post_state();
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let result = session.switch_workspace(&cmd, &key, &name);
+            let candidate = session.state.lock().unwrap().workspace_candidate.take();
+            if let Some(candidate) = candidate {
+                candidate.shutdown();
+            }
+            session.state.lock().unwrap().workspace_switching = false;
+            session.post_maintenance_result("workspace_result", &request_id, result);
+            session.post_state();
+        });
+    }
+
+    fn switch_workspace(
+        self: &Arc<Self>,
+        cmd: &str,
+        key: &str,
+        name: &str,
+    ) -> Result<Value, String> {
+        let (root, mut book, current) = {
+            let state = self.state.lock().unwrap();
+            let (root, book) = state.workspaces.clone().ok_or("工作区记录不可用。")?;
+            let current = state.workspace.clone().ok_or("当前工作区不可用。")?;
+            (root, book, current)
+        };
+        let target = if cmd == "switch_workspace" {
+            book.resolve(key)?
+        } else {
+            let create = cmd == "create_workspace";
+            let Some(picked) = self.transport.pick_workspace_folder(&current, create) else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            if self.state.lock().unwrap().shutting_down {
+                return Err("Pi 面板正在退出。".into());
+            }
+            if create {
+                create_folder(&picked, name)?
+            } else {
+                folder(&picked)?
+            }
+        };
+        if target == current {
+            return Ok(json!({}));
+        }
+
+        let (client, sink) = {
+            let _launch = self.launch_lock.lock().unwrap();
+            if self.state.lock().unwrap().shutting_down {
+                return Err("Pi 面板正在退出。".into());
+            }
+            let launch = self
+                .transport
+                .resolve_workspace_launch(book.session_dir(&root, &target), target.clone())?;
+            let sink = self.new_rpc_sink();
+            let client = Arc::new(PiRpcClient::start(&launch, sink.clone())?);
+            self.state.lock().unwrap().workspace_candidate = Some(client.clone());
+            (client, sink)
+        };
+        // Validate and read the candidate before publishing any part of the new workspace
+        client.get_state(STATUS_TIMEOUT)?;
+        let messages = client.get_messages(STATUS_TIMEOUT)?;
+        let candidate = Mutex::new(ChatState::default());
+        let status = refresh_status_with_client(&candidate, &client, &target, true);
+
+        let previous = {
+            let _launch = self.launch_lock.lock().unwrap();
+            let _events = self.rpc_events.lock().unwrap();
+            if self.state.lock().unwrap().shutting_down || !client.is_running() {
+                return Err("目标工作区的 Pi 已退出，未切换。".into());
+            }
+            book.activate(&root, &target)?;
+            let (previous, hydration, status) = {
+                let mut state = self.state.lock().unwrap();
+                let previous = state.client.replace(client);
+                state.workspace_candidate = None;
+                state.client_epoch = sink.epoch;
+                state.artifact_scope = Some(artifact::Scope::new(
+                    target.clone(),
+                    book.session_dir(&root, &target),
+                ));
+                state.workspaces = Some((root, book));
+                state.workspace = Some(target);
+                state.status_loaded = true;
+                state.hydrated_once = true;
+                state.status_initializing = false;
+                state.session_lookup.clear();
+                state.current_assistant_id = None;
+                state.last_assistant_id = None;
+                state.terminal_dialog_cancelled = false;
+                state.reset_turn_image_state();
+                state.generated_images.clear();
+                let old_revision = state.status.usage_revision;
+                state.status = status;
+                state.status.usage_revision = old_revision + 1;
+                let hydration = build_hydrated_event(&mut state, &messages);
+                (previous, hydration, state.status.clone())
+            };
+            self.transport.invalidate_insert();
+            let status = sink
+                .startup_usage
+                .lock()
+                .unwrap()
+                .take()
+                .and_then(|usage| apply_usage_event(&self.state, usage))
+                .unwrap_or(status);
+            self.post_session_status(&status);
+            self.post_workspaces();
+            self.transport.post(hydration);
+            previous
+        };
+        if let Some(client) = previous {
+            client.shutdown();
+        }
+        Ok(json!({}))
+    }
+
+    fn list_commands(self: &Arc<Self>, request_id: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let result = session.ensure_client().and_then(|client| {
+                let result = client.request("get_commands", Default::default(), STATUS_TIMEOUT)?;
+                if !result.success {
+                    return Err(result.error.unwrap_or_else(|| "无法获取 Pi 指令。".into()));
+                }
+                let commands = result.data.as_ref().and_then(|d| d.get("commands")).and_then(Value::as_array)
+                    .ok_or("Pi 没有返回指令列表。")?;
+                let entries: Vec<_> = commands.iter().filter_map(|cmd| {
+                    let name = cmd.get("name")?.as_str()?;
+                    let source = cmd.get("source")?.as_str()?;
+                    if name.is_empty() || name.contains(char::is_whitespace)
+                        || !matches!(source, "skill" | "prompt" | "extension") {
+                        return None;
+                    }
+                    let project = cmd.pointer("/sourceInfo/scope").and_then(Value::as_str) == Some("project");
+                    Some(json!({
+                        "name": name,
+                        "source": source,
+                        "scope": if project { "project" } else { "global" },
+                        "description": cmd.get("description").and_then(Value::as_str).map(|s| truncate_chars(s, 240)),
+                    }))
+                }).collect();
+                Ok(json!({ "commands": entries }))
+            });
+            session.post_maintenance_result("commands_list", &request_id, result);
+        });
+    }
+
+    fn begin_maintenance(&self) -> bool {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() || state.shutting_down {
+                return false;
+            }
+            state.resetting = true;
+        }
+        self.post_state();
+        true
+    }
+
+    fn post_maintenance_result(
+        &self,
+        event: &str,
+        request_id: &str,
+        result: Result<Value, String>,
+    ) {
+        let mut payload = match result {
+            Ok(data) => data,
+            Err(error) => json!({ "error": error }),
+        };
+        payload["ok"] = json!(payload.get("error").is_none());
+        payload["channel"] = json!(CHANNEL);
+        payload["event"] = json!(event);
+        payload["requestId"] = json!(request_id);
+        self.transport.post(payload);
+    }
+
+    fn finish_maintenance(&self, event: &str, request_id: &str, result: Result<Value, String>) {
+        self.state.lock().unwrap().resetting = false;
+        self.post_maintenance_result(event, request_id, result);
+        self.post_state();
+    }
+
+    fn handle_compact(self: &Arc<Self>, request_id: String, instructions: String) {
+        if !self.begin_maintenance() {
+            self.post_maintenance_result(
+                "compact_result",
+                &request_id,
+                Err("只能在空闲时压缩会话上下文。".into()),
+            );
+            return;
+        }
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let client = session.ensure_client();
+            let result = client.and_then(|client| {
+                let mut payload = serde_json::Map::new();
+                if !instructions.trim().is_empty() {
+                    payload.insert("customInstructions".into(), json!(instructions));
+                }
+                let result = client.request("compact", payload, Duration::from_secs(180))?;
+                if !result.success {
+                    return Err(result
+                        .error
+                        .unwrap_or_else(|| "Pi 拒绝了上下文压缩。".into()));
+                }
+                Ok(json!({}))
+            });
+            let refresh = result.is_ok();
+            session.finish_maintenance("compact_result", &request_id, result);
+            if refresh {
+                session.spawn_status_refresh(false, None, true, false, true);
+            }
+        });
+    }
+
+    fn persist_current_session_file(&self, session_file: Option<&str>) {
+        let Some(sf) = session_file.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if let Ok(session_dir) = self.active_session_dir() {
+            let _ = save_last_session(&session_dir, Path::new(sf));
+        }
+    }
+
+    fn post_sessions_list(&self, request_id: Option<&str>) {
+        let workspace = self.state.lock().unwrap().workspace.clone();
+        let Ok(session_dir) = self.active_session_dir() else {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "sessions_list",
+                "requestId": request_id,
+                "ok": false,
+                "error": "无法访问 Pi 会话目录。",
+                "sessions": [],
+            }));
+            return;
+        };
+        let items = list_sessions_in_dir(&session_dir);
+        let _events = self.rpc_events.lock().unwrap();
+        let (current_file_name, current_session_id) = {
+            let mut state = self.state.lock().unwrap();
+            if state.workspace != workspace {
+                return;
+            }
+            state.session_lookup.clear();
+            for item in &items {
+                state
+                    .session_lookup
+                    .insert(item.file_name.clone(), item.path.clone());
+            }
+            let file_name = state
+                .status
+                .session_file
+                .as_deref()
+                .and_then(|p| Path::new(p).file_name())
+                .and_then(|n| n.to_str())
+                .map(str::to_string);
+            (file_name, state.status.session_id.clone())
+        };
+        let sessions: Vec<Value> = items
+            .into_iter()
+            .map(|item| {
+                let is_current = match (&current_file_name, &current_session_id) {
+                    (Some(cur_file), _) => cur_file.eq_ignore_ascii_case(&item.file_name),
+                    (None, Some(cur_id)) => cur_id == &item.id,
+                    (None, None) => false,
+                };
+                json!({
+                    "key": item.file_name,
+                    "id": item.id,
+                    "name": item.name,
+                    "preview": item.preview,
+                    "messageCount": item.message_count,
+                    "updatedAtMs": item.updated_at_ms,
+                    "isCurrent": is_current,
+                })
+            })
+            .collect();
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "sessions_list",
+            "requestId": request_id,
+            "ok": true,
+            "currentSessionFile": current_file_name,
+            "currentSessionId": current_session_id,
+            "sessions": sessions,
+        }));
+    }
+
+    fn handle_list_sessions_command(self: &Arc<Self>, request_id: Option<String>) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            session.post_sessions_list(request_id.as_deref());
+        });
+    }
+
+    fn handle_rename_session_command(self: &Arc<Self>, request_id: String, raw_name: String) {
+        let cleaned = raw_name
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "rename_session_result",
+                "requestId": request_id,
+                "ok": false,
+                "error": "会话名称不能为空。",
+            }));
+            return;
+        }
+        if cleaned.chars().count() > 120 {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "rename_session_result",
+                "requestId": request_id,
+                "ok": false,
+                "error": "会话名称不能超过 120 个字符。",
+            }));
+            return;
+        }
+        if !self.begin_maintenance() {
+            self.post_maintenance_result(
+                "rename_session_result",
+                &request_id,
+                Err("任务运行中，暂时不能重命名会话。".into()),
+            );
+            return;
+        }
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let result = session
+                .ensure_client()
+                .and_then(|client| client.set_session_name(&cleaned, STATUS_TIMEOUT));
+            let result = match result {
+                Ok(()) => {
+                    let status = {
+                        let mut state = session.state.lock().unwrap();
+                        state.status.session_name = Some(cleaned.clone());
+                        state.status.clone()
+                    };
+                    session.persist_current_session_file(status.session_file.as_deref());
+                    session.post_session_status(&status);
+                    Ok(json!({ "name": cleaned }))
+                }
+                Err(err) => Err(format!("重命名会话失败：{err}")),
+            };
+            session.finish_maintenance("rename_session_result", &request_id, result);
+        });
+    }
+
+    fn resolve_session_key(&self, key: &str) -> Result<PathBuf, String> {
+        if !is_safe_session_file_name(key) {
+            return Err("无效的历史会话标识。".to_string());
+        }
+        if let Some(path) = self.state.lock().unwrap().session_lookup.get(key).cloned() {
+            return Ok(path);
+        }
+        let session_dir = self.active_session_dir()?;
+        let items = list_sessions_in_dir(&session_dir);
+        let mut state = self.state.lock().unwrap();
+        state.session_lookup.clear();
+        for item in &items {
+            state
+                .session_lookup
+                .insert(item.file_name.clone(), item.path.clone());
+        }
+        state
+            .session_lookup
+            .get(key)
+            .cloned()
+            .ok_or_else(|| "未找到目标历史会话。".to_string())
+    }
+
+    fn handle_switch_session_command(self: &Arc<Self>, request_id: String, key: String) {
+        let key = key.trim().to_string();
+        if self.state.lock().unwrap().is_busy() {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "switch_session_result",
+                "requestId": request_id,
+                "ok": false,
+                "cancelled": false,
+                "error": "当前有任务正在运行，请先停止后再切换会话。",
+            }));
+            return;
+        }
+        let target_path = match self.resolve_session_key(&key) {
+            Ok(path) => path,
+            Err(err) => {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "switch_session_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "cancelled": false,
+                    "error": err,
+                }));
+                return;
+            }
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "switch_session_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "cancelled": false,
+                    "error": "当前有任务正在运行，请先停止后再切换会话。",
+                }));
+                return;
+            }
+            state.switching = true;
+        }
+        self.post_state();
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let workspace = {
+                let mut s = session.state.lock().unwrap();
+                current_workspace(&mut s)
+            };
+            let client = match session.ensure_client() {
+                Ok(client) => client,
+                Err(err) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.switching = false;
+                        state.state_event()
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "switch_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "cancelled": false,
+                        "error": format!("Pi 不可用：{err}"),
+                    }));
+                    session.transport.post(state_ev);
+                    return;
+                }
+            };
+
+            match client.switch_session(&target_path, NEW_SESSION_TIMEOUT) {
+                Ok(SwitchSessionOutcome::Switched) => {
+                    {
+                        let mut state = session.state.lock().unwrap();
+                        state.current_assistant_id = None;
+                        state.last_assistant_id = None;
+                        state.buffering_turn = false;
+                        state.buffered_events.clear();
+                        state.pending_model_target = None;
+                        state.status.set_usage(SubscriptionUsage::unavailable());
+                        state.reset_turn_image_state();
+                        state.generated_images.clear();
+                        state.hydrated_once = true;
+                    }
+                    session.transport.invalidate_insert();
+                    if let Ok(session_dir) = session.active_session_dir() {
+                        let _ = save_last_session(&session_dir, &target_path);
+                    }
+                    let status =
+                        refresh_status_with_client(&session.state, &client, &workspace, false);
+                    session.hydrate_switched_session(&client);
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.switching = false;
+                        state.state_event()
+                    };
+                    session.post_session_status(&status);
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "switch_session_result",
+                        "requestId": request_id,
+                        "ok": true,
+                        "cancelled": false,
+                    }));
+                    session.transport.post(state_ev);
+                    session.post_sessions_list(None);
+                }
+                Ok(SwitchSessionOutcome::Cancelled) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.switching = false;
+                        state.state_event()
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "switch_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "cancelled": true,
+                        "error": "切换会话已取消，当前对话已保留。",
+                    }));
+                    session.transport.post(state_ev);
+                }
+                Err(err) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.switching = false;
+                        state.state_event()
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "switch_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "cancelled": false,
+                        "error": format!("切换会话失败：{err}"),
+                    }));
+                    session.transport.post(state_ev);
+                }
+            }
+        });
+    }
+
+    fn hydrate_switched_session(&self, client: &PiRpcClient) {
+        let Ok(messages) = client.get_messages(STATUS_TIMEOUT) else {
+            return;
+        };
+        let payload = build_hydrated_event(&mut self.state.lock().unwrap(), &messages);
+        self.transport.post(payload);
+    }
+
+    fn handle_set_model_command(
+        self: &Arc<Self>,
+        request_id: String,
+        provider: String,
+        model_id: String,
+    ) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            {
+                let guard = session.state.lock().unwrap();
+                if guard.is_busy() {
+                    session.post_switch_result(&request_id,
+                        "model",
+                        false,
+                        Some("任务运行中，暂时不能切换模型。"),
+                    );
+                    session.post_state();
+                    return;
+                }
+            }
+            let workspace = {
+                let mut s = session.state.lock().unwrap();
+                current_workspace(&mut s)
+            };
+            let client = match session.ensure_client() {
+                Ok(client) => client,
+                Err(err) => {
+                    session.post_switch_result(&request_id,
+                        "model",
+                        false,
+                        Some(&format!("Pi 不可用：{err}")),
+                    );
+                    session.post_state();
+                    return;
+                }
+            };
+            let result = switch_model_with_client_observing(
+                &session.state,
+                &client,
+                &workspace,
+                &provider,
+                &model_id,
+                || {
+                    session.post_state();
+                    let status = session.state.lock().unwrap().status.clone();
+                    session.post_session_status(&status);
+                },
+            );
+            match result {
+                Ok(status) => {
+                    session.post_session_status(&status);
+                    session.post_switch_result(&request_id, "model", true, None);
+                }
+                Err(err) => {
+                    let status = session.state.lock().unwrap().status.clone();
+                    session.post_session_status(&status);
+                    session.post_switch_result(&request_id, "model", false, Some(&err));
+                }
+            }
+            session.post_state();
+        });
+    }
+
+    fn handle_set_thinking_command(self: &Arc<Self>, request_id: String, level: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            {
+                let guard = session.state.lock().unwrap();
+                if guard.is_busy() {
+                    session.post_switch_result(&request_id,
+                        "thinking",
+                        false,
+                        Some("任务运行中，暂时不能切换推理档位。"),
+                    );
+                    session.post_state();
+                    return;
+                }
+            }
+            let workspace = {
+                let mut s = session.state.lock().unwrap();
+                current_workspace(&mut s)
+            };
+            let client = match session.ensure_client() {
+                Ok(client) => client,
+                Err(err) => {
+                    session.post_switch_result(&request_id,
+                        "thinking",
+                        false,
+                        Some(&format!("Pi 不可用：{err}")),
+                    );
+                    session.post_state();
+                    return;
+                }
+            };
+            let result = switch_thinking_level_with_client_observing(
+                &session.state,
+                &client,
+                &workspace,
+                &level,
+                || session.post_state(),
+            );
+            match result {
+                Ok(status) => {
+                    session.post_session_status(&status);
+                    session.post_switch_result(&request_id, "thinking", true, None);
+                }
+                Err(err) => {
+                    session.post_switch_result(&request_id, "thinking", false, Some(&err));
+                }
+            }
+            session.post_state();
+        });
+    }
+
+    fn post_switch_result(
+        &self,
+        request_id: &str,
+        kind: &str,
+        ok: bool,
+        error: Option<&str>,
+    ) {
+        self.transport.post(
+            json!({
+                "channel": CHANNEL,
+                "event": "switch_result",
+                "requestId": request_id,
+                "kind": kind,
+                "ok": ok,
+                "error": error,
+            }),
+        );
+    }
+
+    fn handle_send_command(
+        self: &Arc<Self>,
+        request_id: String,
+        text: String,
+        images: Vec<PromptImage>,
+    ) {
+        if text.trim().is_empty() && images.is_empty() {
+            self.post_send_error(&request_id, "请输入内容或粘贴参考 PNG 后再发送。");
+            return;
+        }
+        let input_hashes = match validate_images(&images) {
+            Ok(hashes) => hashes,
+            Err(err) => {
+                self.post_send_error(&request_id, &err);
+                return;
+            }
+        };
+
+        let current_turn_id = {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() {
+                let msg = if state.resetting {
+                    "正在新建会话，请稍候再发送。"
+                } else {
+                    "Pi 正在回复，请等待当前回复完成或点击停止。"
+                };
+                self.post_send_error(&request_id, msg);
+                return;
+            }
+            state.sending = true;
+            state.cancel_pending_send = false;
+            state.terminal_dialog_cancelled = false;
+            state.turn_id += 1;
+            state.buffering_turn = true;
+            state.buffered_events.clear();
+            state.reset_turn_image_state();
+            state.turn_started_at = Some(SystemTime::now());
+            state.turn_input_image_hashes.extend(input_hashes);
+            state.turn_id
+        };
+
+        let canvas_source = self.transport.canvas_source();
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let canvas_turn = canvas::Turn::begin(current_turn_id, canvas_source, &text);
+            let client = match session.ensure_client() {
+                Ok(client) => client,
+                Err(err) => {
+                    session.finish_send_error(&request_id, &format!("Pi 不可用：{err}"));
+                    return;
+                }
+            };
+
+            let cancelled_before_send = {
+                let mut state = session.state.lock().unwrap();
+                if state.cancel_pending_send || state.shutting_down {
+                    state.cancel_pending_send = false;
+                    state.sending = false;
+                    state.stopping = false;
+                    state.buffering_turn = false;
+                    state.buffered_events.clear();
+                    true
+                } else {
+                    state.canvas_turn = Some(canvas_turn);
+                    false
+                }
+            };
+            if cancelled_before_send {
+                session.settled_cv.notify_all();
+                session.post_send_error(&request_id, "已停止发送。");
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "agent_settled",
+                    "aborted": true,
+                }));
+                session.post_state();
+                return;
+            }
+
+            match client.send_prompt(&text, &images, PROMPT_TIMEOUT) {
+                Ok(disposition) => {
+                    let disp_str = match disposition {
+                        PromptDisposition::Started => "started",
+                        PromptDisposition::Queued => "queued",
+                        PromptDisposition::Handled => "handled",
+                    };
+                    let buffered = {
+                        let mut state = session.state.lock().unwrap();
+                        let already_settled = state.settled_turn_id >= current_turn_id;
+                        state.sending = false;
+                        if disposition == PromptDisposition::Handled {
+                            state.close_canvas_turn();
+                        }
+                        state.busy = disposition != PromptDisposition::Handled && !already_settled;
+                        state.buffering_turn = false;
+                        std::mem::take(&mut state.buffered_events)
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "send_result",
+                        "requestId": request_id,
+                        "ok": true,
+                        "disposition": disp_str,
+                    }));
+                    for event in buffered {
+                        session.transport.post(event);
+                    }
+                    session.post_state();
+                }
+                Err(err) => {
+                    let terminal_only = session.state.lock().unwrap().terminal_dialog_cancelled;
+                    if terminal_only {
+                        session.finish_send_error(&request_id, "此扩展指令需要在终端中使用。");
+                    } else {
+                        session.finish_send_error(&request_id, &format!("发送失败：{err}"));
+                    }
+                }
+            }
+        });
+    }
+
+    fn handle_abort_command(self: &Arc<Self>, request_id: String) {
+        let (client, turn_id, pending_startup) = {
+            let mut state = self.state.lock().unwrap();
+            if !state.busy && !state.sending {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "abort_result",
+                    "requestId": request_id,
+                    "ok": true,
+                    "alreadyIdle": true,
+                }));
+                self.transport.post(state.state_event());
+                return;
+            }
+            if state.stopping {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "abort_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "error": "正在停止当前任务…",
+                }));
+                return;
+            }
+            state.stopping = true;
+            let pending_startup = state.sending && state.canvas_turn.is_none();
+            state.close_canvas_turn();
+            if pending_startup {
+                state.cancel_pending_send = true;
+            }
+            (state.client.clone(), state.turn_id, pending_startup)
+        };
+        self.post_state();
+
+        if pending_startup {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "abort_result",
+                "requestId": request_id,
+                "ok": true,
+            }));
+            return;
+        }
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(client) = client.filter(|c| c.is_running()) else {
+                {
+                    let mut state = session.state.lock().unwrap();
+                    state.busy = false;
+                    state.sending = false;
+                    state.stopping = false;
+                    state.buffering_turn = false;
+                    state.buffered_events.clear();
+                    state.current_assistant_id = None;
+                }
+                session.settled_cv.notify_all();
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "abort_result",
+                    "requestId": request_id,
+                    "ok": true,
+                }));
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "agent_settled",
+                    "aborted": true,
+                }));
+                session.post_state();
+                return;
+            };
+
+            match client.abort(ABORT_TIMEOUT) {
+                Ok(()) => {
+                    let deadline = Instant::now() + ABORT_SETTLE_WAIT;
+                    let mut state = session.state.lock().unwrap();
+                    while state.busy && state.settled_turn_id < turn_id {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        let (next, result) =
+                            session.settled_cv.wait_timeout(state, remaining).unwrap();
+                        state = next;
+                        if result.timed_out() {
+                            break;
+                        }
+                    }
+                    state.stopping = false;
+                    let mut drained = Vec::new();
+                    let need_synthetic_settle = state.busy;
+                    if need_synthetic_settle {
+                        state.busy = false;
+                        state.sending = false;
+                        state.buffering_turn = false;
+                        state.current_assistant_id = None;
+                        state.settled_turn_id = state.settled_turn_id.max(turn_id);
+                        drained = std::mem::take(&mut state.buffered_events);
+                    }
+                    let state_ev = state.state_event();
+                    drop(state);
+
+                    for ev in drained {
+                        session.transport.post(ev);
+                    }
+                    if need_synthetic_settle {
+                        session.transport.post(json!({
+                            "channel": CHANNEL,
+                            "event": "agent_settled",
+                            "aborted": true,
+                        }));
+                    }
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "abort_result",
+                        "requestId": request_id,
+                        "ok": true,
+                    }));
+                    session.transport.post(state_ev);
+                }
+                Err(err) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.stopping = false;
+                        if !client.is_running() {
+                            state.busy = false;
+                            state.sending = false;
+                            state.current_assistant_id = None;
+                        }
+                        state.state_event()
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "abort_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "error": format!("停止失败：{err}"),
+                    }));
+                    session.transport.post(state_ev);
+                }
+            }
+        });
+    }
+
+    fn handle_new_session_command(self: &Arc<Self>, request_id: String) {
+        let client = {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "new_session_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "cancelled": false,
+                    "error": "当前有任务正在运行，请先停止后再新建会话。",
+                }));
+                return;
+            }
+            state.resetting = true;
+            state.client.clone()
+        };
+        self.post_state();
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(client) = client.filter(|c| c.is_running()) else {
+                let state_ev = {
+                    let mut state = session.state.lock().unwrap();
+                    state.resetting = false;
+                    state.current_assistant_id = None;
+                    state.last_assistant_id = None;
+                    state.buffering_turn = false;
+                    state.buffered_events.clear();
+                    state.reset_turn_image_state();
+                    state.generated_images.clear();
+                    state.state_event()
+                };
+                session.transport.invalidate_insert();
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "new_session_result",
+                    "requestId": request_id,
+                    "ok": true,
+                    "cancelled": false,
+                }));
+                session.transport.post(state_ev);
+                return;
+            };
+
+            match client.new_session(NEW_SESSION_TIMEOUT) {
+                Ok(NewSessionOutcome::Reset) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.resetting = false;
+                        state.current_assistant_id = None;
+                        state.last_assistant_id = None;
+                        state.buffering_turn = false;
+                        state.buffered_events.clear();
+                        state.pending_model_target = None;
+                        state.status.session_name = None;
+                        state.status.set_usage(SubscriptionUsage::unavailable());
+                        state.reset_turn_image_state();
+                        state.generated_images.clear();
+                        state.state_event()
+                    };
+                    session.transport.invalidate_insert();
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "new_session_result",
+                        "requestId": request_id,
+                        "ok": true,
+                        "cancelled": false,
+                    }));
+                    session.transport.post(state_ev);
+                    session.spawn_status_refresh(false, None, true, false, false);
+                }
+                Ok(NewSessionOutcome::Cancelled) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.resetting = false;
+                        state.state_event()
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "new_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "cancelled": true,
+                        "error": "新建会话已取消，当前对话已保留。",
+                    }));
+                    session.transport.post(state_ev);
+                }
+                Err(err) => {
+                    let state_ev = {
+                        let mut state = session.state.lock().unwrap();
+                        state.resetting = false;
+                        state.state_event()
+                    };
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "new_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "cancelled": false,
+                        "error": format!("新建会话失败：{err}"),
+                    }));
+                    session.transport.post(state_ev);
+                }
+            }
+        });
+    }
+
+    fn new_rpc_sink(self: &Arc<Self>) -> Arc<SessionEventSink> {
+        Arc::new(SessionEventSink {
+            session: Arc::clone(self),
+            epoch: self.next_client_epoch.fetch_add(1, Ordering::Relaxed) + 1,
+            startup_usage: Mutex::new(None),
+        })
+    }
+
+    fn ensure_client(self: &Arc<Self>) -> Result<Arc<PiRpcClient>, String> {
+        let _launch = self.launch_lock.lock().unwrap();
+        self.ensure_client_locked()
+    }
+
+    fn ensure_client_locked(self: &Arc<Self>) -> Result<Arc<PiRpcClient>, String> {
+        self.init_workspaces();
+        {
+            let state = self.state.lock().unwrap();
+            if state.shutting_down {
+                return Err("Pi 面板正在退出。".to_string());
+            }
+            if let Some(client) = &state.client {
+                if client.is_running() {
+                    return Ok(Arc::clone(client));
+                }
+            }
+        }
+
+        let workspace_launch = {
+            let state = self.state.lock().unwrap();
+            state
+                .workspaces
+                .as_ref()
+                .zip(state.workspace.as_ref())
+                .map(|((root, book), path)| (book.session_dir(root, path), path.clone()))
+        };
+        let launch = match workspace_launch {
+            Some((dir, path)) => self.transport.resolve_workspace_launch(dir, path)?,
+            None => self.transport.resolve_launch()?,
+        };
+        let sink = self.new_rpc_sink();
+        let _events = self.rpc_events.lock().unwrap();
+        let started = Arc::new(PiRpcClient::start(&launch, sink.clone())?);
+
+        let mut state = self.state.lock().unwrap();
+        state.client_epoch = sink.epoch;
+        state.client = Some(Arc::clone(&started));
+        Ok(started)
+    }
+
+    fn finish_send_error(&self, request_id: &str, error: &str) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.close_canvas_turn();
+            state.sending = false;
+            state.stopping = false;
+            state.cancel_pending_send = false;
+            state.buffering_turn = false;
+            state.buffered_events.clear();
+        }
+        self.settled_cv.notify_all();
+        self.post_send_error(request_id, error);
+        self.post_state();
+    }
+
+    fn post_send_error(&self, request_id: &str, error: &str) {
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "send_result",
+            "requestId": request_id,
+            "ok": false,
+            "error": error,
+        }));
+    }
+
+    fn emit_or_buffer(&self, event: Value) {
+        let should_post = {
+            let mut state = self.state.lock().unwrap();
+            if state.buffering_turn {
+                state.buffered_events.push(event.clone());
+                false
+            } else {
+                true
+            }
+        };
+        if should_post {
+            self.transport.post(event);
+        }
+    }
+
+    fn handle_process_exit(&self, message: String) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.client = None;
+            state.close_canvas_turn();
+            state.status_loaded = false;
+            state.status_initializing = false;
+            state.switching = false;
+            state.busy = false;
+            state.sending = false;
+            state.stopping = false;
+            state.resetting = false;
+            state.cancel_pending_send = false;
+            state.pending_model_target = None;
+            state.buffering_turn = false;
+            state.buffered_events.clear();
+            state.current_assistant_id = None;
+            state.status.set_usage(SubscriptionUsage::unavailable());
+            state.reset_turn_image_state();
+        }
+        self.transport.invalidate_insert();
+        self.transport.cleanup_drag();
+        self.settled_cv.notify_all();
+        let status = self.state.lock().unwrap().status.clone();
+        self.post_session_status(&status);
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "process_exited",
+            "error": message,
+        }));
+    }
+
+    fn handle_rpc_record(self: &Arc<Self>, record: Value) {
+        let Some(rec_type) = record.get("type").and_then(Value::as_str) else {
+            return;
+        };
+        match rec_type {
+            "message_start" => {
+                let role = record
+                    .get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(Value::as_str);
+                if role == Some("assistant") {
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .turn_started_at
+                        .get_or_insert_with(SystemTime::now);
+                    let (message_id, turn_id) = self.start_assistant_message();
+                    self.emit_or_buffer(json!({
+                        "channel": CHANNEL,
+                        "event": "assistant_start",
+                        "turnId": turn_id,
+                        "messageId": message_id,
+                    }));
+                }
+            }
+            "message_update" => {
+                let Some(update) = record.get("assistantMessageEvent") else {
+                    return;
+                };
+                let Some(update_type) = update.get("type").and_then(Value::as_str) else {
+                    return;
+                };
+                let (message_id, turn_id, synthesized) = self.ensure_assistant_message();
+                if synthesized {
+                    self.emit_or_buffer(json!({
+                        "channel": CHANNEL,
+                        "event": "assistant_start",
+                        "turnId": turn_id,
+                        "messageId": message_id,
+                    }));
+                }
+                match update_type {
+                    "text_delta" => {
+                        if let Some(delta) = update.get("delta").and_then(Value::as_str) {
+                            self.emit_or_buffer(json!({
+                                "channel": CHANNEL,
+                                "event": "text_delta",
+                                "messageId": message_id,
+                                "delta": delta,
+                            }));
+                        }
+                    }
+                    "thinking_delta" => {
+                        if let Some(delta) = update.get("delta").and_then(Value::as_str) {
+                            self.emit_or_buffer(json!({
+                                "channel": CHANNEL,
+                                "event": "thinking_delta",
+                                "messageId": message_id,
+                                "delta": delta,
+                            }));
+                        }
+                    }
+                    "toolcall_end" => {
+                        if let Some(call) = update.get("toolCall") {
+                            let id = call.get("id").and_then(Value::as_str).unwrap_or("");
+                            let name = call.get("name").and_then(Value::as_str).unwrap_or("工具");
+                            self.state.lock().unwrap().record_tool_call_metadata(
+                                id,
+                                name,
+                                call.get("arguments"),
+                            );
+                            let arguments = format_tool_args(call.get("arguments"));
+                            self.emit_or_buffer(json!({
+                                "channel": CHANNEL,
+                                "event": "tool_call",
+                                "messageId": message_id,
+                                "id": id,
+                                "name": name,
+                                "arguments": arguments,
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
+                if rec_type == "tool_execution_start" {
+                    let id = record
+                        .get("toolCallId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let tool_name = record
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    self.state.lock().unwrap().record_tool_call_metadata(
+                        id,
+                        tool_name,
+                        record.get("args"),
+                    );
+                } else if rec_type == "tool_execution_end" {
+                    let is_error = record
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let tool_name = record
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !is_error && is_production_tool(tool_name) {
+                        self.state.lock().unwrap().turn_had_production_tool = true;
+                    }
+                }
+                let message_id = self.current_or_last_assistant_id();
+                self.emit_or_buffer(build_tool_execution_event(rec_type, message_id, &record));
+            }
+            "message_end" => {
+                let Some(message) = record.get("message") else {
+                    return;
+                };
+                match message.get("role").and_then(Value::as_str) {
+                    Some("assistant") => {
+                        let (message_id, turn_id, synthesized) = self.ensure_assistant_message();
+                        if synthesized {
+                            self.emit_or_buffer(json!({
+                                "channel": CHANNEL,
+                                "event": "assistant_start",
+                                "turnId": turn_id,
+                                "messageId": message_id,
+                            }));
+                        }
+                        let (text, thinking, raw_images) =
+                            extract_content_blocks(message.get("content"));
+                        let stop_reason = message
+                            .get("stopReason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("stop");
+                        let error_message = message
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        self.clear_current_assistant();
+                        self.emit_or_buffer(json!({
+                            "channel": CHANNEL,
+                            "event": "assistant_end",
+                            "messageId": message_id,
+                            "text": text,
+                            "thinking": thinking,
+                            "stopReason": stop_reason,
+                            "errorMessage": error_message,
+                            "images": [],
+                        }));
+                        self.promote_generated_images(
+                            turn_id,
+                            Some(message_id),
+                            &raw_images,
+                            ImageSource::Assistant,
+                            None,
+                        );
+                    }
+                    Some("toolResult") => {
+                        let (raw_text, _thinking, raw_images) =
+                            extract_content_blocks(message.get("content"));
+                        let text = truncate_chars(&raw_text, MAX_TOOL_TEXT_CHARS);
+                        let tool_call_id = message
+                            .get("toolCallId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let tool_name = message
+                            .get("toolName")
+                            .and_then(Value::as_str)
+                            .unwrap_or("工具");
+                        let is_error = message
+                            .get("isError")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let (message_id, turn_id, had_production_tool, read_path, turn_started_at, workspace) = {
+                            let mut state = self.state.lock().unwrap();
+                            if !is_error && is_production_tool(tool_name) {
+                                state.turn_had_production_tool = true;
+                            }
+                            let read_path = if is_read_tool(tool_name) {
+                                state.tool_call_paths.get(tool_call_id).cloned()
+                            } else {
+                                None
+                            };
+                            let workspace = if read_path.is_some() {
+                                Some(current_workspace(&mut state))
+                            } else {
+                                None
+                            };
+                            (
+                                state.current_assistant_id.or(state.last_assistant_id),
+                                state.turn_id,
+                                state.turn_had_production_tool,
+                                read_path,
+                                state.turn_started_at,
+                                workspace,
+                            )
+                        };
+                        self.emit_or_buffer(json!({
+                            "channel": CHANNEL,
+                            "event": "tool_result",
+                            "messageId": message_id,
+                            "toolCallId": tool_call_id,
+                            "toolName": tool_name,
+                            "isError": is_error,
+                            "text": text,
+                        }));
+                        if !is_error {
+                            if let Some(token) = artifact::token(tool_name, message) {
+                                self.emit_published_image(token, turn_id, message_id);
+                            }
+                        }
+                        if !is_error && !raw_images.is_empty() {
+                            if is_read_tool(tool_name) {
+                                if !had_production_tool
+                                    || self.is_preexisting_read_file(
+                                        read_path.as_deref(),
+                                        workspace.as_deref(),
+                                        turn_started_at,
+                                    )
+                                {
+                                    self.record_excluded_read_images(&raw_images);
+                                } else {
+                                    self.promote_generated_images(
+                                        turn_id,
+                                        message_id,
+                                        &raw_images,
+                                        ImageSource::CodeRender,
+                                        Some(tool_name),
+                                    );
+                                }
+                            } else {
+                                self.promote_generated_images(
+                                    turn_id,
+                                    message_id,
+                                    &raw_images,
+                                    ImageSource::Tool,
+                                    Some(tool_name),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "agent_settled" => {
+                let aborted = record
+                    .get("aborted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let terminal_dialog_cancelled = {
+                    let mut state = self.state.lock().unwrap();
+                    state.busy = false;
+                    state.stopping = false;
+                    state.current_assistant_id = None;
+                    state.settled_turn_id = state.turn_id;
+                    state.close_canvas_turn();
+                    state.terminal_dialog_cancelled
+                };
+                self.settled_cv.notify_all();
+                self.emit_or_buffer(json!({
+                    "channel": CHANNEL,
+                    "event": "agent_settled",
+                    "aborted": aborted,
+                    "terminalDialogCancelled": terminal_dialog_cancelled,
+                }));
+                self.spawn_status_refresh(false, None, true, false, true);
+            }
+            "thinking_level_changed" => {
+                if let Some(level) = record.get("level").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    let status = {
+                        let mut state = self.state.lock().unwrap();
+                        state.status.thinking_level = Some(level.to_string());
+                        state.status.clone()
+                    };
+                    self.post_session_status(&status);
+                }
+                self.spawn_status_refresh(false, None, true, false, false);
+            }
+            "auto_retry_start" => {
+                let attempt = record.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+                let max = record
+                    .get("maxAttempts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3);
+                self.emit_or_buffer(json!({
+                    "channel": CHANNEL,
+                    "event": "status",
+                    "text": format!("模型请求失败，正在重试（{attempt}/{max}）…"),
+                    "isError": false,
+                }));
+            }
+            "extension_error" => {
+                let error = record
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知错误");
+                self.emit_or_buffer(json!({
+                    "channel": CHANNEL,
+                    "event": "status",
+                    "text": format!("扩展错误：{error}"),
+                    "isError": true,
+                }));
+            }
+            "terminal_dialog_cancelled" => {
+                self.state.lock().unwrap().terminal_dialog_cancelled = true;
+                self.emit_or_buffer(json!({
+                    "channel": CHANNEL,
+                    "event": "terminal_dialog_cancelled",
+                }));
+            }
+            "extension_ui_request" => {
+                if let Some(usage) = parse_usage_extension_record(&record) {
+                    if let Some(status) = apply_usage_event(&self.state, usage) {
+                        self.emit_or_buffer(json!({
+                            "channel": CHANNEL,
+                            "event": "session_status",
+                            "status": status,
+                        }));
+                    }
+                    return;
+                }
+                if record.get("method").and_then(Value::as_str) == Some("notify")
+                    && !self.state.lock().unwrap().terminal_dialog_cancelled
+                {
+                    if let Some(text) = record
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let is_error = matches!(
+                            record.get("notifyType").and_then(Value::as_str),
+                            Some("error" | "warning")
+                        );
+                        self.emit_or_buffer(json!({
+                            "channel": CHANNEL,
+                            "event": "status",
+                            "text": text,
+                            "isError": is_error,
+                        }));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_preexisting_read_file(
+        &self,
+        read_path: Option<&str>,
+        workspace: Option<&Path>,
+        turn_started_at: Option<SystemTime>,
+    ) -> bool {
+        let Some(raw_path) = read_path.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let path = PathBuf::from(raw_path);
+        let resolved = if path.is_absolute() {
+            path
+        } else if let Some(ws) = workspace {
+            ws.join(path)
+        } else {
+            return false;
+        };
+        // Only inspect filesystem metadata (mtime), never read file bytes from disk.
+        if let Ok(modified) = std::fs::metadata(&resolved).and_then(|m| m.modified()) {
+            if let Some(started_at) = turn_started_at {
+                return modified
+                    .checked_add(PREEXISTING_FILE_MTIME_TOLERANCE)
+                    .is_some_and(|m| m < started_at);
+            }
+            return false;
+        }
+        // When the path does not exist on disk (e.g., synthetic RPC fixtures),
+        // require a matching written hint if production hints were recorded this turn.
+        !self.state.lock().unwrap().has_written_hint_for(&resolved)
+    }
+
+    fn record_excluded_read_images(&self, raw_images: &[Value]) {
+        let mut hashes = Vec::new();
+        for img in raw_images {
+            let Some(data) = img.get("data").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(decoded) = decode_image_base64(data) {
+                hashes.push(sha256_bytes(&decoded));
+            }
+        }
+        if !hashes.is_empty() {
+            let mut state = self.state.lock().unwrap();
+            state.turn_excluded_image_hashes.extend(hashes);
+        }
+    }
+
+    fn promote_generated_images(
+        &self,
+        turn_id: u64,
+        message_id: Option<u64>,
+        raw_images: &[Value],
+        source: ImageSource,
+        tool_name: Option<&str>,
+    ) {
+        let check_excluded = source.checks_excluded_hashes();
+        for img in raw_images {
+            let Some(data) = img.get("data").and_then(Value::as_str) else {
+                continue;
+            };
+            let mime = img
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png");
+            let Some(decoded) = decode_image_base64(data) else {
+                continue;
+            };
+            let raw_hash = sha256_bytes(&decoded);
+            if self
+                .state
+                .lock()
+                .unwrap()
+                .is_image_hash_excluded(&raw_hash, check_excluded)
+            {
+                continue;
+            }
+            let Some(normalized) = validate_and_normalize_generated_image(decoded, mime) else {
+                continue;
+            };
+            let image_id = {
+                let mut state = self.state.lock().unwrap();
+                if source == ImageSource::CodeRender && !state.shown_artifacts.is_empty() {
+                    continue;
+                }
+                if state.is_image_hash_excluded(&raw_hash, check_excluded)
+                    || state.is_image_hash_excluded(&normalized.png_hash, check_excluded)
+                {
+                    continue;
+                }
+                state.turn_emitted_image_hashes.insert(raw_hash);
+                state.turn_emitted_image_hashes.insert(normalized.png_hash);
+                let id = state.generated_images.insert(
+                    normalized.png_bytes,
+                    normalized.png_base64.clone(),
+                    normalized.width,
+                    normalized.height,
+                );
+                if source == ImageSource::CodeRender {
+                    state.turn_code_render_ids.push(id);
+                }
+                id
+            };
+            self.emit_or_buffer(json!({
+                "channel": CHANNEL,
+                "event": "generated_image",
+                "turnId": turn_id,
+                "messageId": message_id,
+                "imageId": image_id,
+                "mimeType": "image/png",
+                "width": normalized.width,
+                "height": normalized.height,
+                "data": normalized.png_base64,
+                "source": source.as_str(),
+                "toolName": tool_name,
+            }));
+        }
+    }
+
+    fn emit_published_image(&self, token: &str, turn_id: u64, message_id: Option<u64>) {
+        let scope = {
+            let s = self.state.lock().unwrap();
+            if s.turn_id != turn_id
+                || !s.turn_artifacts.contains(token)
+                || s.shown_artifacts.contains(token)
+            {
+                return;
+            }
+            s.artifact_scope.clone()
+        };
+        let Some(image) = scope.as_ref().and_then(|scope| scope.load(token)) else {
+            return;
+        };
+        let original = image.info(image.open().is_ok());
+        let (data, width, height) = image.preview();
+        let Some(bytes) = decode_image_base64(data) else {
+            return;
+        };
+        let data = data.to_string();
+        let (image_id, superseded_ids) = {
+            let mut state = self.state.lock().unwrap();
+            if state.turn_id != turn_id || !state.shown_artifacts.insert(token.into()) {
+                return;
+            }
+            let superseded: Vec<u64> = state.turn_code_render_ids.drain(..).collect();
+            for old_id in &superseded {
+                state.generated_images.remove(*old_id);
+            }
+            let id = state.generated_images.insert_image(
+                bytes,
+                data.clone(),
+                width,
+                height,
+                Some(Arc::new(image)),
+            );
+            (id, superseded)
+        };
+        for old_id in superseded_ids {
+            self.emit_or_buffer(json!({
+                "channel": CHANNEL,
+                "event": "remove_generated_image",
+                "turnId": turn_id,
+                "imageId": old_id,
+            }));
+        }
+        self.emit_or_buffer(json!({
+            "channel": CHANNEL, "event": "generated_image", "turnId": turn_id, "messageId": message_id,
+            "imageId": image_id, "mimeType": "image/png", "width": width, "height": height,
+            "data": data, "original": original,
+        }));
+    }
+
+    fn handle_propose_generated_insert(self: &Arc<Self>, request_id: String, image_id: u64) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let exists = session
+                .state
+                .lock()
+                .unwrap()
+                .generated_images
+                .get(image_id)
+                .is_some();
+            if !exists {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "generated_insert_status",
+                    "requestId": request_id,
+                    "imageId": image_id,
+                    "ok": false,
+                    "outcome": "unavailable",
+                    "text": "该生成图已失效，请重新生成后再插入。",
+                }));
+                return;
+            }
+            match session.transport.propose_generated_insert(image_id) {
+                Ok(proposal) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "generated_insert_confirm",
+                        "requestId": request_id,
+                        "imageId": image_id,
+                        "ticket": proposal.ticket,
+                        "tab": proposal.tab,
+                        "target": proposal.target,
+                    }));
+                }
+                Err(text) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "generated_insert_status",
+                        "requestId": request_id,
+                        "imageId": image_id,
+                        "ok": false,
+                        "outcome": "unavailable",
+                        "text": text,
+                    }));
+                }
+            }
+        });
+    }
+
+    fn handle_confirm_generated_insert(
+        self: &Arc<Self>,
+        request_id: String,
+        image_id: u64,
+        ticket: u32,
+    ) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(stored) = session.state.lock().unwrap().generated_images.get(image_id) else {
+                session.transport.invalidate_insert();
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "generated_insert_status",
+                    "requestId": request_id,
+                    "imageId": image_id,
+                    "ok": false,
+                    "outcome": "stale",
+                    "text": "该生成图已失效，未执行写入。",
+                }));
+                return;
+            };
+            let outcome = session.transport.commit_generated_insert(
+                image_id,
+                ticket,
+                GeneratedImagePayload {
+                    png_base64: &stored.png_base64,
+                    width: stored.width,
+                    height: stored.height,
+                },
+            );
+            let (ok, outcome_str, text) = outcome.status("已插入当前页面。");
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "generated_insert_status",
+                "requestId": request_id,
+                "imageId": image_id,
+                "ok": ok,
+                "outcome": outcome_str,
+                "text": text,
+            }));
+        });
+    }
+
+    fn handle_copy_generated_image(self: &Arc<Self>, request_id: String, image_id: u64) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(stored) = session.state.lock().unwrap().generated_images.get(image_id) else {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "generated_copy_result",
+                    "requestId": request_id,
+                    "imageId": image_id,
+                    "ok": false,
+                    "text": "该生成图已失效，无法复制。",
+                }));
+                return;
+            };
+            let original = stored.original.as_ref().and_then(|image| image.open().ok());
+            let ok = match &original {
+                Some(image) => session.transport.copy_original(image),
+                None => session.transport.copy_png(&stored.png_bytes),
+            };
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "generated_copy_result",
+                "requestId": request_id,
+                "imageId": image_id,
+                "ok": ok,
+                "original": stored.original.as_ref().map(|image| image.info(original.is_some())),
+                "text": if ok && original.is_some() {
+                    "已复制原图，可手动粘贴。"
+                } else if ok {
+                    if stored.original.is_some() { "仅有预览，已复制预览。" } else { "已复制图片，可手动粘贴。" }
+                } else {
+                    "复制图片失败。"
+                },
+            }));
+        });
+    }
+
+    fn handle_original_action(self: &Arc<Self>, request_id: String, image_id: u64, save: bool) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let stored = session.state.lock().unwrap().generated_images.get(image_id);
+            let source = stored.as_ref().and_then(|image| image.original.as_ref());
+            let opened = source.and_then(|image| image.open().ok());
+            let original = source.map(|image| image.info(opened.is_some()));
+            if save {
+                let result = match (opened.as_ref(), stored.as_ref()) {
+                    (Some(raw), _) => {
+                        let name = raw
+                            .path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Pigma-原图");
+                        session.transport.save_image(name, &raw.bytes)
+                    }
+                    (None, Some(image)) => session
+                        .transport
+                        .save_image("Pigma-仅有预览.png", &image.png_bytes),
+                    _ => Err("该生成图已失效。".into()),
+                };
+                let (ok, text) = match result {
+                    Ok(false) => (true, "已取消保存。".into()),
+                    Ok(true) if opened.is_some() => (true, "已保存原图。".into()),
+                    Ok(true) => (true, "仅有预览，已保存预览。".into()),
+                    Err(err) => (false, err),
+                };
+                session.transport.post(json!({ "channel": CHANNEL, "event": "generated_original_result",
+                    "requestId": request_id, "imageId": image_id, "ok": ok, "original": original, "text": text }));
+            } else {
+                let payload = opened.map(|raw| {
+                    json!({ "mimeType": raw.mime(), "data": base64::engine::general_purpose::STANDARD.encode(&raw.bytes) })
+                });
+                session.transport.post(json!({ "channel": CHANNEL, "event": "generated_original_result",
+                    "requestId": request_id, "imageId": image_id, "original": original, "image": payload }));
+            }
+        });
+    }
+
+    fn handle_copy_image_png(self: &Arc<Self>, request_id: String, data: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let decoded = match decode_validated_png_base64(&data) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "copy_image_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "text": err,
+                    }));
+                    return;
+                }
+            };
+            let ok = session.transport.copy_png(&decoded);
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "copy_image_result",
+                "requestId": request_id,
+                "ok": ok,
+                "text": if ok {
+                    "已复制图片，可在画布按 Ctrl+V 粘贴。"
+                } else {
+                    "复制图片失败。"
+                },
+            }));
+        });
+    }
+
+    fn handle_start_generated_image_drag(self: &Arc<Self>, image_id: u64) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(stored) = session.state.lock().unwrap().generated_images.get(image_id) else {
+                return;
+            };
+            if let Some(original) = &stored.original {
+                if let Ok(image) = original.open() {
+                    let _ = session.transport.start_drag_original(image);
+                    return;
+                }
+                session.transport.post(json!({ "channel": CHANNEL, "event": "generated_original_result",
+                    "imageId": image_id, "original": original.info(false), "text": "仅有预览，本次拖拽使用预览。" }));
+            }
+            let _ = session
+                .transport
+                .start_drag_png("Pi-生成图", image_id, &stored.png_bytes);
+        });
+    }
+
+    fn handle_start_image_drag(self: &Arc<Self>, data: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Ok(decoded) = decode_validated_png_base64(&data) else {
+                return;
+            };
+            let seq = {
+                let mut state = session.state.lock().unwrap();
+                state.next_drag_seq = state.next_drag_seq.wrapping_add(1).max(1);
+                state.next_drag_seq
+            };
+            let _ = session
+                .transport
+                .start_drag_png("Pi-参考图", seq, &decoded);
+        });
+    }
+
+    fn start_assistant_message(&self) -> (u64, u64) {
+        let mut state = self.state.lock().unwrap();
+        state.next_assistant_id += 1;
+        let id = state.next_assistant_id;
+        state.current_assistant_id = Some(id);
+        state.last_assistant_id = Some(id);
+        (id, state.turn_id)
+    }
+
+    fn ensure_assistant_message(&self) -> (u64, u64, bool) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(id) = state.current_assistant_id {
+            (id, state.turn_id, false)
+        } else {
+            state.next_assistant_id += 1;
+            let id = state.next_assistant_id;
+            state.current_assistant_id = Some(id);
+            state.last_assistant_id = Some(id);
+            (id, state.turn_id, true)
+        }
+    }
+
+    fn clear_current_assistant(&self) {
+        self.state.lock().unwrap().current_assistant_id = None;
+    }
+
+    fn current_or_last_assistant_id(&self) -> Option<u64> {
+        let s = self.state.lock().unwrap();
+        s.current_assistant_id.or(s.last_assistant_id)
+    }
+}
+
+pub(super) struct PiChatRuntime {
+    session: Arc<PiChatSession>,
+}
+
+pub(super) fn attach(panel: &Webview) {
+    let app = panel.app_handle().clone();
+    if panel.label() != LABEL || panel.window().label() != crate::tabs::MAIN {
+        return;
+    }
+    if app.try_state::<PiChatRuntime>().is_none() {
+        let transport = Arc::new(TauriPanelTransport { app: app.clone() });
+        app.manage(PiChatRuntime {
+            session: PiChatSession::new(transport),
+        });
+    }
+    let _ = panel.with_webview(move |platform| unsafe {
+        let Some(platform) = platform.downcast_ref::<tauri_runtime_wry::Webview>() else {
+            return;
+        };
+        let Ok(core) = platform.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut source = PWSTR::null();
+            args.Source(&mut source)?;
+            if take_pwstr(source) != ASSET_URL {
+                return Ok(());
+            }
+            let mut message = PWSTR::null();
+            if args.TryGetWebMessageAsString(&mut message).is_ok() {
+                let text = take_pwstr(message);
+                if text.len() <= MAX_WEB_MESSAGE_BYTES {
+                    if let Ok(env) = serde_json::from_str::<Envelope>(&text) {
+                        if env.channel.as_deref() == Some(CHANNEL) {
+                            if let Some(rt) = app.try_state::<PiChatRuntime>() {
+                                rt.session.dispatch_command(env);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        let _ = core.add_WebMessageReceived(&handler, &mut token);
+    });
+}
+
+pub(super) fn is_busy(app: &AppHandle) -> bool {
+    app.try_state::<PiChatRuntime>()
+        .is_some_and(|rt| rt.session.is_busy())
+}
+
+pub(super) fn on_close_requested(app: &AppHandle) -> CloseDecision {
+    app.try_state::<PiChatRuntime>()
+        .map(|rt| rt.session.on_close_requested())
+        .unwrap_or(CloseDecision::AllowClose)
+}
+
+pub(super) fn on_exit_prompt_choice(app: &AppHandle, choice: Option<usize>) -> bool {
+    app.try_state::<PiChatRuntime>()
+        .is_some_and(|rt| rt.session.on_exit_prompt_choice(choice))
+}
+
+pub(super) fn shut_down(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<PiChatRuntime>() {
+        rt.session.shut_down();
+    }
+}
+
+pub(super) fn apply_theme(app: &AppHandle, theme: &Value) {
+    post_to_panel(app, build_theme_event(theme));
+}
+
+fn post_to_panel(app: &AppHandle, payload: Value) {
+    let Some(panel) = app.get_webview(LABEL) else {
+        return;
+    };
+    let Ok(json_text) = serde_json::to_string(&payload) else {
+        return;
+    };
+    let _ = panel.with_webview(move |platform| unsafe {
+        let Some(platform) = platform.downcast_ref::<tauri_runtime_wry::Webview>() else {
+            return;
+        };
+        if let Ok(core) = platform.controller().CoreWebView2() {
+            let message = CoTaskMemPWSTR::from(json_text.as_str());
+            let _ = core.PostWebMessageAsJson(*message.as_ref().as_pcwstr());
+        }
+    });
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn current_workspace(state: &mut ChatState) -> PathBuf {
+    if let Some(ws) = &state.workspace {
+        return ws.clone();
+    }
+    let resolved = resolve_workspace_root(None);
+    state.workspace = Some(resolved.clone());
+    resolved
+}
+
+fn apply_workspace_fields(status: &mut SessionStatusPayload, workspace: &Path) {
+    let ws_str = workspace.to_string_lossy().trim().to_string();
+    status.workspace = (!ws_str.is_empty()).then_some(ws_str);
+    status.git_branch = read_git_branch(workspace);
+}
+
+fn refresh_status_with_client(
+    state: &Mutex<ChatState>,
+    client: &PiRpcClient,
+    workspace: &Path,
+    include_models: bool,
+) -> SessionStatusPayload {
+    let apply = read_status(client, workspace, include_models);
+    apply(&mut state.lock().unwrap())
+}
+
+fn read_status(
+    client: &PiRpcClient,
+    workspace: &Path,
+    include_models: bool,
+) -> impl FnOnce(&mut ChatState) -> SessionStatusPayload + use<> {
+    let workspace = workspace.to_path_buf();
+    let state_res = client.get_state(STATUS_TIMEOUT).ok();
+    let models_res = if include_models {
+        client.get_available_models(STATUS_TIMEOUT).ok()
+    } else {
+        None
+    };
+    let levels_res = client.get_available_thinking_levels(STATUS_TIMEOUT).ok();
+    let stats_res = client.get_session_stats(STATUS_TIMEOUT).ok();
+
+    move |state| {
+        apply_workspace_fields(&mut state.status, &workspace);
+        if let Some(s) = state_res {
+            state.status.model = s.model;
+            state.status.thinking_level = s.thinking_level;
+            state.status.session_id = s.session_id;
+            state.status.session_file = s.session_file;
+            state.status.session_name = s.session_name;
+        }
+        if let Some(models) = models_res {
+            state.status.available_models = models;
+        }
+        if let Some(levels) = levels_res {
+            state.status.available_thinking_levels = levels;
+        }
+        if let Some(stats) = stats_res {
+            state.status.stats = Some(stats);
+        }
+        state.status_loaded = true;
+        state.status.clone()
+    }
+}
+
+fn model_identity_for(model: &ModelOption) -> String {
+    format!("{}/{}", model.provider, model.id)
+}
+
+fn apply_usage_event(
+    state: &Mutex<ChatState>,
+    usage: SubscriptionUsage,
+) -> Option<SessionStatusPayload> {
+    let mut guard = state.lock().unwrap();
+    let expected_model = guard
+        .pending_model_target
+        .clone()
+        .or_else(|| guard.status.model.as_ref().map(model_identity_for));
+    if let (Some(tagged), Some(expected)) = (usage.model.as_deref(), expected_model.as_deref()) {
+        if tagged != expected {
+            return None;
+        }
+    }
+    if usage.available {
+        if let Some(changed_at_ms) = guard.status.model_changed_at_ms {
+            let published_at_ms = usage.published_at_ms.unwrap_or(usage.captured_at_ms);
+            if published_at_ms < changed_at_ms {
+                return None;
+            }
+        }
+    }
+    guard.status.set_usage(usage);
+    Some(guard.status.clone())
+}
+
+fn switch_model_with_client(
+    state: &Mutex<ChatState>,
+    client: &PiRpcClient,
+    workspace: &Path,
+    provider: &str,
+    model_id: &str,
+) -> Result<SessionStatusPayload, String> {
+    switch_model_with_client_observing(state, client, workspace, provider, model_id, || {})
+}
+
+fn switch_model_with_client_observing<F: FnOnce()>(
+    state: &Mutex<ChatState>,
+    client: &PiRpcClient,
+    workspace: &Path,
+    provider: &str,
+    model_id: &str,
+    on_switching: F,
+) -> Result<SessionStatusPayload, String> {
+    let provider = provider.trim();
+    let model_id = model_id.trim();
+    if provider.is_empty() || model_id.is_empty() {
+        return Err("请选择有效的模型。".to_string());
+    }
+    let switch_started_at_ms = now_unix_ms();
+    let target_identity = format!("{provider}/{model_id}");
+    let (previous_usage, previous_model_changed_at_ms) = {
+        let mut guard = state.lock().unwrap();
+        if guard.is_busy() {
+            return Err("任务运行中，暂时不能切换模型。".to_string());
+        }
+        if guard
+            .status
+            .model
+            .as_ref()
+            .is_some_and(|model| model.provider == provider && model.id == model_id)
+        {
+            return Ok(guard.status.clone());
+        }
+        guard.switching = true;
+        guard.pending_model_target = Some(target_identity);
+        let previous_usage = guard.status.usage.clone();
+        let previous_changed = guard.status.model_changed_at_ms;
+        guard.status.set_usage(SubscriptionUsage::unavailable());
+        guard.status.model_changed_at_ms = Some(switch_started_at_ms);
+        (previous_usage, previous_changed)
+    };
+    on_switching();
+
+    let set_res = client.set_model(provider, model_id, MODEL_SWITCH_TIMEOUT);
+    let switched_model = match set_res {
+        Ok(model) => model,
+        Err(err) => {
+            let mut guard = state.lock().unwrap();
+            guard.switching = false;
+            guard.pending_model_target = None;
+            guard.status.set_usage(previous_usage);
+            guard.status.model_changed_at_ms = previous_model_changed_at_ms;
+            return Err(format!("切换模型失败：{err}。当前模型保持不变。"));
+        }
+    };
+
+    let state_res = client.get_state(STATUS_TIMEOUT).ok();
+    let levels_res = client.get_available_thinking_levels(STATUS_TIMEOUT).ok();
+    let stats_res = client.get_session_stats(STATUS_TIMEOUT).ok();
+
+    let mut guard = state.lock().unwrap();
+    guard.pending_model_target = None;
+    apply_workspace_fields(&mut guard.status, workspace);
+    // The cross-model switch succeeded: clear model-derived fields before applying fresh RPC results.
+    // Failed set_model returns above, so the previous model's selection and stats stay intact.
+    guard.status.model = Some(switched_model);
+    guard.status.thinking_level = None;
+    guard.status.available_thinking_levels.clear();
+    guard.status.stats = None;
+    if let Some(s) = state_res {
+        if s.model.is_some() {
+            guard.status.model = s.model;
+        }
+        guard.status.thinking_level = s.thinking_level;
+        guard.status.session_id = s.session_id.or_else(|| guard.status.session_id.clone());
+        guard.status.session_file = s.session_file.or_else(|| guard.status.session_file.clone());
+        guard.status.session_name = s.session_name;
+    }
+    if let Some(levels) = levels_res {
+        guard.status.available_thinking_levels = levels;
+    }
+    if let Some(stats) = stats_res {
+        guard.status.stats = Some(stats);
+    }
+    guard.status.model_changed_at_ms = Some(switch_started_at_ms);
+    guard.switching = false;
+    Ok(guard.status.clone())
+}
+
+fn switch_thinking_level_with_client(
+    state: &Mutex<ChatState>,
+    client: &PiRpcClient,
+    workspace: &Path,
+    level: &str,
+) -> Result<SessionStatusPayload, String> {
+    switch_thinking_level_with_client_observing(state, client, workspace, level, || {})
+}
+
+fn switch_thinking_level_with_client_observing<F: FnOnce()>(
+    state: &Mutex<ChatState>,
+    client: &PiRpcClient,
+    workspace: &Path,
+    level: &str,
+    on_switching: F,
+) -> Result<SessionStatusPayload, String> {
+    let trimmed = level.trim();
+    if trimmed.is_empty() {
+        return Err("请选择有效的推理档位。".to_string());
+    }
+    {
+        let mut guard = state.lock().unwrap();
+        if guard.is_busy() {
+            return Err("任务运行中，暂时不能切换推理档位。".to_string());
+        }
+        if !guard.status.available_thinking_levels.is_empty()
+            && !guard
+                .status
+                .available_thinking_levels
+                .iter()
+                .any(|l| l == trimmed)
+        {
+            return Err(format!("当前模型不支持推理档位：{trimmed}。"));
+        }
+        guard.switching = true;
+    }
+    on_switching();
+
+    if let Err(err) = client.set_thinking_level(trimmed, THINKING_SWITCH_TIMEOUT) {
+        state.lock().unwrap().switching = false;
+        return Err(format!("切换推理档位失败：{err}。当前档位保持不变。"));
+    }
+
+    let state_res = client.get_state(STATUS_TIMEOUT).ok();
+    let levels_res = client.get_available_thinking_levels(STATUS_TIMEOUT).ok();
+    let stats_res = client.get_session_stats(STATUS_TIMEOUT).ok();
+
+    let mut guard = state.lock().unwrap();
+    apply_workspace_fields(&mut guard.status, workspace);
+    if let Some(s) = state_res {
+        if s.model.is_some() {
+            guard.status.model = s.model;
+        }
+        guard.status.thinking_level = s.thinking_level.or_else(|| Some(trimmed.to_string()));
+        guard.status.session_id = s.session_id.or_else(|| guard.status.session_id.clone());
+        guard.status.session_file = s.session_file.or_else(|| guard.status.session_file.clone());
+        guard.status.session_name = s.session_name;
+    } else {
+        guard.status.thinking_level = Some(trimmed.to_string());
+    }
+    if let Some(levels) = levels_res {
+        guard.status.available_thinking_levels = levels;
+    }
+    if let Some(stats) = stats_res {
+        guard.status.stats = Some(stats);
+    }
+    guard.switching = false;
+    Ok(guard.status.clone())
+}
+
+fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let digest = Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn tool_base_name(name: &str) -> String {
+    name.trim()
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn is_read_tool(name: &str) -> bool {
+    tool_base_name(name) == "read"
+}
+
+fn is_production_tool(name: &str) -> bool {
+    matches!(tool_base_name(name).as_str(), "bash" | "write" | "edit")
+}
+
+fn extract_arg_path(args: &Value) -> Option<String> {
+    let obj = args.as_object()?;
+    for key in ["path", "file_path", "filePath"] {
+        if let Some(value) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn extract_production_hints(args: &Value) -> Vec<String> {
+    let mut hints = Vec::new();
+    if let Some(obj) = args.as_object() {
+        for key in ["path", "file_path", "filePath", "command", "cmd"] {
+            if let Some(value) = obj
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                hints.push(value.to_string());
+            }
+        }
+    } else if let Some(s) = args.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        hints.push(s.to_string());
+    }
+    hints
+}
+
+fn decode_validated_png_base64(data: &str) -> Result<Vec<u8>, &'static str> {
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return Err("图片数据为空，无法处理。");
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed.as_bytes())
+        .map_err(|_| "图片编码无效。")?;
+    super::drag::validate_png_bytes(&decoded)?;
+    Ok(decoded)
+}
+
+fn decode_image_base64(data: &str) -> Option<Vec<u8>> {
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed.as_bytes())
+        .ok()?;
+    if decoded.is_empty() || decoded.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn validate_and_normalize_generated_image(
+    decoded: Vec<u8>,
+    mime_type: &str,
+) -> Option<NormalizedImage> {
+    if mime_type.to_ascii_lowercase().contains("svg") {
+        return None;
+    }
+    let format = image::guess_format(&decoded).ok()?;
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
+    ) {
+        return None;
+    }
+    let img = image::load_from_memory_with_format(&decoded, format).ok()?;
+    let width = img.width();
+    let height = img.height();
+    if width == 0
+        || height == 0
+        || width > MAX_GENERATED_IMAGE_DIM
+        || height > MAX_GENERATED_IMAGE_DIM
+    {
+        return None;
+    }
+    let png_bytes = if format == ImageFormat::Png {
+        decoded
+    } else {
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .ok()?;
+        if out.is_empty() || out.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
+        out
+    };
+    let png_hash = sha256_bytes(&png_bytes);
+    let png_base64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+    Some(NormalizedImage {
+        png_bytes,
+        png_base64,
+        png_hash,
+        width,
+        height,
+    })
+}
+
+fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
+    if images.len() > MAX_IMAGES {
+        return Err("最多保留 4 张参考图，每张不超过 16 MiB。".to_string());
+    }
+    let mut hashes = Vec::with_capacity(images.len());
+    for img in images {
+        if img.mime_type != "image/png" {
+            return Err("仅支持 PNG 参考图。".to_string());
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(img.data.as_bytes())
+            .map_err(|_| "参考图编码无效，未发送。".to_string())?;
+        if decoded.is_empty() || decoded.len() > MAX_IMAGE_BYTES {
+            return Err("参考图大小超出限制（单张不超过 16 MiB）。".to_string());
+        }
+        if !decoded.starts_with(&PNG_SIGNATURE) {
+            return Err("参考图不是有效的 PNG 文件。".to_string());
+        }
+        hashes.push(sha256_bytes(&decoded));
+    }
+    Ok(hashes)
+}
+
+fn resolve_session_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(override_dir) = std::env::var("MYFIGMA_PI_SESSION_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取本地数据目录：{e}"))?;
+    Ok(data_dir.join("pi-sessions"))
+}
+
+fn extract_result_text(result: Option<&Value>) -> String {
+    let Some(content) = result.and_then(|r| r.get("content")).and_then(Value::as_array) else {
+        return String::new();
+    };
+    content
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_content_blocks(content: Option<&Value>) -> (String, String, Vec<Value>) {
+    let mut texts = Vec::new();
+    let mut thinkings = Vec::new();
+    let mut images = Vec::new();
+    if let Some(arr) = content.and_then(Value::as_array) {
+        for block in arr {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        if !t.is_empty() {
+                            texts.push(t);
+                        }
+                    }
+                }
+                Some("thinking") => {
+                    if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                        if !t.is_empty() {
+                            thinkings.push(t);
+                        }
+                    }
+                }
+                Some("image") => {
+                    if let Some(data) = block.get("data").and_then(Value::as_str) {
+                        if !data.trim().is_empty() {
+                            let mime = block
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("image/png");
+                            images.push(json!({ "data": data, "mimeType": mime }));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (texts.join("\n"), thinkings.join("\n"), images)
+}
+
+struct HydratedTool {
+    id: String,
+    name: String,
+    status: String,
+    args: String,
+    detail: String,
+    is_error: bool,
+}
+
+struct HydratedImageCandidate {
+    normalized: NormalizedImage,
+    original: Option<Arc<artifact::Published>>,
+    source: ImageSource,
+    tool_name: Option<String>,
+}
+
+enum HydratedEntry {
+    User {
+        turn_id: u64,
+        text: String,
+        images: Vec<Value>,
+    },
+    Assistant {
+        turn_id: u64,
+        message_id: u64,
+        text: String,
+        thinking: String,
+        stop_reason: String,
+        error_message: Option<String>,
+        tools: Vec<HydratedTool>,
+        images: Vec<HydratedImageCandidate>,
+    },
+}
+
+fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value {
+    let mut entries: Vec<HydratedEntry> = Vec::new();
+    let mut turn_id = 0u64;
+    let mut next_msg_id = state.next_assistant_id;
+    let mut last_assistant_idx: Option<usize> = None;
+
+    let mut turn_input_hashes: HashSet<[u8; 32]> = HashSet::new();
+    let mut turn_excluded_hashes: HashSet<[u8; 32]> = HashSet::new();
+    let mut turn_emitted_hashes: HashSet<[u8; 32]> = HashSet::new();
+    let mut turn_had_production_tool = false;
+    let mut total_candidates = 0usize;
+    let mut published_tokens = HashSet::new();
+    let mut turns_with_published: HashSet<u64> = HashSet::new();
+
+    let collect_candidates = |raw_images: &[Value],
+                              source: ImageSource,
+                              tool_name: Option<&str>,
+                              input_hashes: &HashSet<[u8; 32]>,
+                              excluded_hashes: &HashSet<[u8; 32]>,
+                              emitted_hashes: &mut HashSet<[u8; 32]>|
+     -> Vec<HydratedImageCandidate> {
+        let check_excluded = source.checks_excluded_hashes();
+        let mut out = Vec::new();
+        for img in raw_images {
+            let Some(data) = img.get("data").and_then(Value::as_str) else {
+                continue;
+            };
+            let mime = img
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png");
+            let Some(decoded) = decode_image_base64(data) else {
+                continue;
+            };
+            let raw_hash = sha256_bytes(&decoded);
+            if input_hashes.contains(&raw_hash)
+                || emitted_hashes.contains(&raw_hash)
+                || (check_excluded && excluded_hashes.contains(&raw_hash))
+            {
+                continue;
+            }
+            let Some(normalized) = validate_and_normalize_generated_image(decoded, mime) else {
+                continue;
+            };
+            if input_hashes.contains(&normalized.png_hash)
+                || emitted_hashes.contains(&normalized.png_hash)
+                || (check_excluded && excluded_hashes.contains(&normalized.png_hash))
+            {
+                continue;
+            }
+            emitted_hashes.insert(raw_hash);
+            emitted_hashes.insert(normalized.png_hash);
+            out.push(HydratedImageCandidate {
+                normalized,
+                original: None,
+                source,
+                tool_name: tool_name.map(str::to_string),
+            });
+        }
+        out
+    };
+
+    for msg in raw_messages {
+        let Some(role) = msg.get("role").and_then(Value::as_str) else {
+            continue;
+        };
+        match role {
+            "user" => {
+                turn_id += 1;
+                turn_input_hashes.clear();
+                turn_excluded_hashes.clear();
+                turn_emitted_hashes.clear();
+                published_tokens.clear();
+                turn_had_production_tool = false;
+                last_assistant_idx = None;
+
+                let (text, raw_images) = match msg.get("content") {
+                    Some(Value::String(s)) => (s.clone(), Vec::new()),
+                    other => {
+                        let (t, _th, imgs) = extract_content_blocks(other);
+                        (t, imgs)
+                    }
+                };
+                let mut ui_images = Vec::new();
+                for img in &raw_images {
+                    if let Some(data) = img.get("data").and_then(Value::as_str) {
+                        if let Some(decoded) = decode_image_base64(data) {
+                            turn_input_hashes.insert(sha256_bytes(&decoded));
+                            let mime = img
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("image/png");
+                            if let Some(norm) = validate_and_normalize_generated_image(decoded, mime)
+                            {
+                                turn_input_hashes.insert(norm.png_hash);
+                                ui_images.push(json!({
+                                    "data": norm.png_base64,
+                                    "mimeType": "image/png",
+                                }));
+                            }
+                        }
+                    }
+                }
+                entries.push(HydratedEntry::User {
+                    turn_id,
+                    text,
+                    images: ui_images,
+                });
+            }
+            "assistant" => {
+                if turn_id == 0 {
+                    turn_id = 1;
+                }
+                next_msg_id += 1;
+                let message_id = next_msg_id;
+                let (text, thinking, raw_images) = extract_content_blocks(msg.get("content"));
+                let stop_reason = msg
+                    .get("stopReason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stop")
+                    .to_string();
+                let error_message = msg
+                    .get("errorMessage")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+
+                let mut tools = Vec::new();
+                if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+                    for block in arr {
+                        if block.get("type").and_then(Value::as_str) == Some("toolCall") {
+                            let id = block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let name = block
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("工具")
+                                .to_string();
+                            let args = format_tool_args(block.get("arguments"));
+                            tools.push(HydratedTool {
+                                id,
+                                name,
+                                status: "完成".to_string(),
+                                args,
+                                detail: String::new(),
+                                is_error: false,
+                            });
+                        }
+                    }
+                }
+
+                let mut promoted = collect_candidates(
+                    &raw_images,
+                    ImageSource::Assistant,
+                    None,
+                    &turn_input_hashes,
+                    &turn_excluded_hashes,
+                    &mut turn_emitted_hashes,
+                );
+                total_candidates += promoted.len();
+
+                entries.push(HydratedEntry::Assistant {
+                    turn_id,
+                    message_id,
+                    text,
+                    thinking,
+                    stop_reason,
+                    error_message,
+                    tools,
+                    images: std::mem::take(&mut promoted),
+                });
+                last_assistant_idx = Some(entries.len() - 1);
+            }
+            "toolResult" => {
+                if turn_id == 0 {
+                    turn_id = 1;
+                }
+                let (raw_text, _thinking, raw_images) = extract_content_blocks(msg.get("content"));
+                let detail = truncate_chars(&raw_text, MAX_TOOL_TEXT_CHARS);
+                let tool_call_id = msg
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let tool_name = msg
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("工具")
+                    .to_string();
+                let is_error = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
+
+                if !is_error && is_production_tool(&tool_name) {
+                    turn_had_production_tool = true;
+                }
+
+                let target_idx = match last_assistant_idx {
+                    Some(idx) => idx,
+                    None => {
+                        next_msg_id += 1;
+                        entries.push(HydratedEntry::Assistant {
+                            turn_id,
+                            message_id: next_msg_id,
+                            text: String::new(),
+                            thinking: String::new(),
+                            stop_reason: "toolUse".to_string(),
+                            error_message: None,
+                            tools: Vec::new(),
+                            images: Vec::new(),
+                        });
+                        let idx = entries.len() - 1;
+                        last_assistant_idx = Some(idx);
+                        idx
+                    }
+                };
+
+                let mut promoted = Vec::new();
+                if !is_error && !raw_images.is_empty() {
+                    if is_read_tool(&tool_name) {
+                        if !turn_had_production_tool {
+                            for img in &raw_images {
+                                if let Some(data) = img.get("data").and_then(Value::as_str) {
+                                    if let Some(decoded) = decode_image_base64(data) {
+                                        turn_excluded_hashes.insert(sha256_bytes(&decoded));
+                                    }
+                                }
+                            }
+                        } else {
+                            promoted = collect_candidates(
+                                &raw_images,
+                                ImageSource::CodeRender,
+                                Some(&tool_name),
+                                &turn_input_hashes,
+                                &turn_excluded_hashes,
+                                &mut turn_emitted_hashes,
+                            );
+                        }
+                    } else {
+                        promoted = collect_candidates(
+                            &raw_images,
+                            ImageSource::Tool,
+                            Some(&tool_name),
+                            &turn_input_hashes,
+                            &turn_excluded_hashes,
+                            &mut turn_emitted_hashes,
+                        );
+                    }
+                }
+                if !is_error {
+                    if let Some(token) = artifact::token(&tool_name, msg)
+                        .filter(|token| published_tokens.insert(token.to_string()))
+                    {
+                        if let Some(image) = state
+                            .artifact_scope
+                            .as_ref()
+                            .and_then(|scope| scope.load(token))
+                        {
+                            let (data, width, height) = image.preview();
+                            if let Some(png_bytes) = decode_image_base64(data) {
+                                promoted.push(HydratedImageCandidate {
+                                    normalized: NormalizedImage {
+                                        png_hash: sha256_bytes(&png_bytes),
+                                        png_bytes,
+                                        png_base64: data.into(),
+                                        width,
+                                        height,
+                                    },
+                                    original: Some(Arc::new(image)),
+                                    source: ImageSource::Tool,
+                                    tool_name: Some(tool_name.clone()),
+                                });
+                                turns_with_published.insert(turn_id);
+                            }
+                        }
+                    }
+                }
+                total_candidates += promoted.len();
+
+                if let Some(HydratedEntry::Assistant { tools, images, .. }) =
+                    entries.get_mut(target_idx)
+                {
+                    if let Some(existing) = tools
+                        .iter_mut()
+                        .find(|t| !tool_call_id.is_empty() && t.id == tool_call_id)
+                    {
+                        existing.status = if is_error { "失败" } else { "完成" }.to_string();
+                        existing.is_error = is_error;
+                        if !detail.is_empty() {
+                            existing.detail = detail;
+                        }
+                    } else {
+                        tools.push(HydratedTool {
+                            id: tool_call_id,
+                            name: tool_name,
+                            status: if is_error { "失败" } else { "完成" }.to_string(),
+                            args: String::new(),
+                            detail,
+                            is_error,
+                        });
+                    }
+                    images.extend(promoted);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // When a turn explicitly delivers originals via `publish_generated_image`, drop fallback `read` previews from that same turn.
+    if !turns_with_published.is_empty() {
+        total_candidates = 0;
+        for entry in &mut entries {
+            if let HydratedEntry::Assistant {
+                turn_id, images, ..
+            } = entry
+            {
+                if turns_with_published.contains(turn_id) {
+                    images.retain(|cand| cand.source != ImageSource::CodeRender);
+                }
+                total_candidates += images.len();
+            }
+        }
+    }
+
+    // Keep at most MAX_GENERATED_IMAGES newest generated images in GeneratedImageStore.
+    let skip_count = total_candidates.saturating_sub(MAX_GENERATED_IMAGES);
+    let mut seen_candidates = 0usize;
+    state.generated_images.clear();
+    state.reset_turn_image_state();
+    state.next_assistant_id = next_msg_id;
+    state.turn_id = state.turn_id.max(turn_id);
+    state.current_assistant_id = None;
+    state.last_assistant_id = entries.iter().rev().find_map(|e| match e {
+        HydratedEntry::Assistant { message_id, .. } => Some(*message_id),
+        _ => None,
+    });
+
+    let mut out_messages = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            HydratedEntry::User {
+                turn_id,
+                text,
+                images,
+            } => {
+                out_messages.push(json!({
+                    "role": "user",
+                    "turnId": turn_id,
+                    "text": text,
+                    "images": images,
+                }));
+            }
+            HydratedEntry::Assistant {
+                turn_id,
+                message_id,
+                text,
+                thinking,
+                stop_reason,
+                error_message,
+                tools,
+                images,
+            } => {
+                let mut gen_cards = Vec::new();
+                for cand in images {
+                    let idx = seen_candidates;
+                    seen_candidates += 1;
+                    if idx < skip_count {
+                        continue;
+                    }
+                    let original = cand
+                        .original
+                        .as_ref()
+                        .map(|image| image.info(image.open().is_ok()));
+                    let image_id = state.generated_images.insert_image(
+                        cand.normalized.png_bytes,
+                        cand.normalized.png_base64.clone(),
+                        cand.normalized.width,
+                        cand.normalized.height,
+                        cand.original,
+                    );
+                    gen_cards.push(json!({
+                        "imageId": image_id,
+                        "turnId": turn_id,
+                        "messageId": message_id,
+                        "mimeType": "image/png",
+                        "width": cand.normalized.width,
+                        "height": cand.normalized.height,
+                        "data": cand.normalized.png_base64,
+                        "original": original,
+                        "source": cand.source.as_str(),
+                        "toolName": cand.tool_name,
+                    }));
+                }
+                let tools_json: Vec<Value> = tools
+                    .into_iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "name": t.name,
+                            "status": t.status,
+                            "args": t.args,
+                            "detail": t.detail,
+                            "isError": t.is_error,
+                        })
+                    })
+                    .collect();
+                out_messages.push(json!({
+                    "role": "assistant",
+                    "turnId": turn_id,
+                    "messageId": message_id,
+                    "text": text,
+                    "thinking": thinking,
+                    "stopReason": stop_reason,
+                    "errorMessage": error_message,
+                    "tools": tools_json,
+                    "generatedImages": gen_cards,
+                }));
+            }
+        }
+    }
+
+    let session_file_name = state
+        .status
+        .session_file
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+
+    json!({
+        "channel": CHANNEL,
+        "event": "session_hydrated",
+        "sessionId": state.status.session_id,
+        "sessionFile": session_file_name,
+        "sessionName": state.status.session_name,
+        "messages": out_messages,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pi_rpc::parse_usage_status_text;
+
+    const VALID_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHklEQVR4nGPQCn/2Hx/+UGuBFzOMGjBqwKgBw8UAAMslhR/S6iDKAAAAAElFTkSuQmCC";
+
+    #[test]
+    fn validate_images_accepts_valid_png_and_rejects_invalid_inputs() {
+        let valid = PromptImage {
+            data: VALID_PNG_B64.to_string(),
+            mime_type: "image/png".to_string(),
+        };
+        assert!(validate_images(&[valid.clone()]).is_ok());
+        assert!(validate_images(&[valid.clone(), valid.clone(), valid.clone(), valid.clone()]).is_ok());
+
+        // > 4 images
+        assert!(validate_images(&vec![valid.clone(); 5]).is_err());
+
+        // Non-PNG mimeType
+        let wrong_mime = PromptImage {
+            data: VALID_PNG_B64.to_string(),
+            mime_type: "image/jpeg".to_string(),
+        };
+        assert!(validate_images(&[wrong_mime]).is_err());
+
+        // Invalid PNG signature (plain text base64)
+        let bad_sig = PromptImage {
+            data: base64::engine::general_purpose::STANDARD.encode(b"not a png file"),
+            mime_type: "image/png".to_string(),
+        };
+        assert!(validate_images(&[bad_sig]).is_err());
+
+        // Invalid base64
+        let bad_b64 = PromptImage {
+            data: "!!!not-base64!!!".to_string(),
+            mime_type: "image/png".to_string(),
+        };
+        assert!(validate_images(&[bad_b64]).is_err());
+    }
+
+    #[test]
+    fn exit_gate_blocks_busy_close_cancels_cleanly_and_confirms_shutdown() {
+        let mut gate = ExitGate::default();
+        // Idle allows immediate close
+        assert_eq!(gate.on_close_requested(false), CloseDecision::AllowClose);
+
+        // Busy opens prompt once and deduplicates while open
+        assert_eq!(gate.on_close_requested(true), CloseDecision::PromptUser);
+        assert_eq!(
+            gate.on_close_requested(true),
+            CloseDecision::PreventDuplicate
+        );
+
+        // Cancel via button 0 keeps running and allows re-prompting later
+        assert!(!gate.on_prompt_choice(Some(0)));
+        assert_eq!(gate.on_close_requested(true), CloseDecision::PromptUser);
+
+        // Dismiss via Esc / None also cancels cleanly
+        assert!(!gate.on_prompt_choice(None));
+        assert_eq!(gate.on_close_requested(true), CloseDecision::PromptUser);
+
+        // Confirm via button 1 allows exit
+        assert!(gate.on_prompt_choice(Some(1)));
+        assert_eq!(gate.on_close_requested(true), CloseDecision::AllowClose);
+    }
+
+    #[test]
+    fn chat_session_keeps_busy_across_ready_aborts_cleanly_handles_new_session_and_kills_pid_on_shutdown()
+    {
+        use std::path::Path;
+        use std::time::Instant;
+
+        fn is_pid_running(pid: u32) -> bool {
+            use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+            use windows::Win32::System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            };
+            unsafe {
+                let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                    return false;
+                };
+                let mut code = 0u32;
+                let ok = GetExitCodeProcess(handle, &mut code).is_ok();
+                let _ = CloseHandle(handle);
+                ok && code == STILL_ACTIVE.0 as u32
+            }
+        }
+
+        const FAKE_PI_LIFECYCLE: &str = r#"
+let buf = '';
+let activeRun = null;
+let cancelNextNewSession = false;
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    void handle(rec);
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+async function handle(rec) {
+  const id = String(rec.id ?? '');
+  if (rec.type === 'clear_queue') {
+    send({ id, type: 'response', command: 'clear_queue', success: true, data: { steering: [], followUp: [] } });
+    return;
+  }
+  if (rec.type === 'abort') {
+    if (activeRun) { const r = activeRun; activeRun = null; r(); }
+    send({ id, type: 'response', command: 'abort', success: true });
+    return;
+  }
+  if (rec.type === 'new_session') {
+    const cancelled = cancelNextNewSession;
+    cancelNextNewSession = false;
+    send({ id, type: 'response', command: 'new_session', success: true, data: { cancelled } });
+    return;
+  }
+  if (rec.type === 'prompt') {
+    const msg = String(rec.message ?? '');
+    if (msg.includes('[cancel-new-session]')) cancelNextNewSession = true;
+    send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+    send({ type: 'message_start', message: { role: 'assistant' } });
+    if (msg.includes('[slow]')) {
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '慢速首段' } });
+      await new Promise(resolve => {
+        let done = false;
+        const finish = aborted => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          activeRun = null;
+          send({ type: 'message_end', message: { role: 'assistant', stopReason: aborted ? 'aborted' : 'stop', content: [{ type: 'text', text: '慢速首段' }] } });
+          send({ type: 'agent_end', messages: [], willRetry: false });
+          send({ type: 'agent_settled', aborted });
+          resolve();
+        };
+        const t = setTimeout(() => finish(false), 15000);
+        activeRun = () => finish(true);
+      });
+      return;
+    }
+    send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '完成:' + msg } });
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '完成:' + msg }] } });
+    send({ type: 'agent_end', messages: [], willRetry: false });
+    send({ type: 'agent_settled', aborted: false });
+  }
+}
+"#;
+
+        struct TestTransport {
+            events: Mutex<Vec<Value>>,
+            launch: PiLaunch,
+        }
+        impl PanelTransport for TestTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "myfigma-pi-chat-lifecycle-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = Path::new(&dir).join("fake-pi-chat.mjs");
+        std::fs::write(&script, FAKE_PI_LIFECYCLE).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let transport = Arc::new(TestTransport {
+            events: Mutex::new(Vec::new()),
+            launch,
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!(
+                "timed out waiting for event; seen={:?}",
+                transport.events.lock().unwrap()
+            );
+        };
+
+        // 1. Start slow run; stays busy across simulated hide/show ("ready")
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("r1".to_string()),
+            text: Some("slow task [slow]".to_string()),
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "text_delta");
+        assert!(session.is_busy(), "slow run must be busy");
+        assert_eq!(session.on_close_requested(), CloseDecision::PromptUser);
+        assert!(!session.on_exit_prompt_choice(Some(0)), "cancel keeps running");
+        assert!(session.is_busy(), "cancel exit must keep Pi task busy");
+
+        // Re-opening panel sends "ready" -> reports busy=true without aborting
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("ready".to_string()),
+            request_id: None,
+            text: None,
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        let state_ev = wait_event(&|e| e["event"] == "state");
+        assert_eq!(state_ev["busy"], true);
+
+        // new_session while busy is rejected cleanly
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("new_session".to_string()),
+            request_id: Some("ns-busy".to_string()),
+            text: None,
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        let ns_busy = wait_event(&|e| e["event"] == "new_session_result" && e["requestId"] == "ns-busy");
+        assert_eq!(ns_busy["ok"], false);
+
+        // 2. Abort transitions cleanly back to idle and allows next prompt
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("abort".to_string()),
+            request_id: Some("ab1".to_string()),
+            text: None,
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        let settled = wait_event(&|e| e["event"] == "agent_settled" && e["aborted"] == true);
+        assert_eq!(settled["aborted"], true);
+        let ab_res = wait_event(&|e| e["event"] == "abort_result" && e["requestId"] == "ab1");
+        assert_eq!(ab_res["ok"], true);
+        assert!(!session.is_busy(), "after abort, session must be idle");
+
+        // Next prompt in same session succeeds
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("r2".to_string()),
+            text: Some("follow up [cancel-new-session]".to_string()),
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        let settled2 = wait_event(&|e| e["event"] == "agent_settled" && e["aborted"] == false);
+        assert_eq!(settled2["aborted"], false);
+        assert!(!session.is_busy());
+
+        // 3. new_session cancelled=true reports cancelled without wiping state
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("new_session".to_string()),
+            request_id: Some("ns-cancel".to_string()),
+            text: None,
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        let ns_cancel = wait_event(&|e| e["event"] == "new_session_result" && e["requestId"] == "ns-cancel");
+        assert_eq!(ns_cancel["ok"], false);
+        assert_eq!(ns_cancel["cancelled"], true);
+
+        // 4. Subsequent new_session succeeds cleanly
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("new_session".to_string()),
+            request_id: Some("ns-ok".to_string()),
+            text: None,
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        let ns_ok = wait_event(&|e| e["event"] == "new_session_result" && e["requestId"] == "ns-ok");
+        assert_eq!(ns_ok["ok"], true);
+        assert_eq!(ns_ok["cancelled"], false);
+
+        // 5. Busy close confirm + shut_down terminates Pi child PID cleanly
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("r3".to_string()),
+            text: Some("busy before quit [slow]".to_string()),
+            images: None,
+            provider: None,
+            model_id: None,
+            level: None,
+            include_models: None,
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "text_delta");
+        let pid = session.child_pid().expect("running Pi child PID");
+        assert!(is_pid_running(pid));
+        assert_eq!(session.on_close_requested(), CloseDecision::PromptUser);
+        assert!(session.on_exit_prompt_choice(Some(1)));
+        session.shut_down();
+        assert!(!session.is_busy());
+        assert!(!is_pid_running(pid), "confirmed exit shut_down must kill Pi child PID {pid}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct NoopHandler;
+    impl PiEventHandler for NoopHandler {
+        fn on_event(&self, _record: Value) {}
+        fn on_exit(&self, _message: String) {}
+    }
+
+    const FAKE_PI_SWITCH: &str = r#"
+let buf = '';
+let currentModel = { provider: 'opencode-go', id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', contextWindow: 1000000 };
+let currentThinking = 'medium';
+const models = [
+  { provider: 'opencode-go', id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', contextWindow: 1000000, levels: ['off', 'low', 'medium', 'high'] },
+  { provider: 'opencode-go', id: 'deepseek-v4.1-lite', name: 'DeepSeek V4.1 Lite', contextWindow: 500000, levels: ['off', 'low', 'medium', 'high'] },
+  { provider: 'openai-codex', id: 'gpt-5.4', name: 'GPT-5.4', contextWindow: 200000, levels: ['off', 'medium', 'high', 'xhigh'] },
+];
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    const id = String(rec.id ?? '');
+    if (rec.type === 'get_state') {
+      if (currentModel.id === 'missing-status') {
+        send({ id, type: 'response', command: 'get_state', success: false, error: '状态不可用' });
+      } else {
+        send({ id, type: 'response', command: 'get_state', success: true, data: { model: currentModel, thinkingLevel: currentThinking, isStreaming: false, sessionId: 'sess-chat-1', sessionName: 'Chat 1' } });
+      }
+    } else if (rec.type === 'get_available_models') {
+      send({ id, type: 'response', command: 'get_available_models', success: true, data: { models: models.map(({ provider, id: mid, name, contextWindow }) => ({ provider, id: mid, name, contextWindow })) } });
+    } else if (rec.type === 'get_available_thinking_levels') {
+      if (currentModel.id === 'missing-status') {
+        send({ id, type: 'response', command: 'get_available_thinking_levels', success: false, error: '档位不可用' });
+      } else {
+        const m = models.find(x => x.provider === currentModel.provider && x.id === currentModel.id);
+        send({ id, type: 'response', command: 'get_available_thinking_levels', success: true, data: { levels: m ? m.levels : ['off'] } });
+      }
+    } else if (rec.type === 'get_session_stats') {
+      if (currentModel.id === 'missing-status') {
+        send({ id, type: 'response', command: 'get_session_stats', success: false, error: '统计不可用' });
+      } else {
+        send({ id, type: 'response', command: 'get_session_stats', success: true, data: { tokens: { input: 500, output: 200, cacheRead: 300, cacheWrite: 50, total: 1050 }, cost: 0.005, contextUsage: { tokens: 50000, contextWindow: currentModel.contextWindow, percent: 5 } } });
+      }
+    } else if (rec.type === 'set_model') {
+      if (rec.modelId === 'missing-status') {
+        currentModel = { provider: rec.provider, id: rec.modelId, name: 'Missing Status', contextWindow: 1000 };
+        currentThinking = 'off';
+        send({ id, type: 'response', command: 'set_model', success: true, data: currentModel });
+      } else {
+        const m = models.find(x => x.provider === rec.provider && x.id === rec.modelId);
+        if (!m) {
+          send({ id, type: 'response', command: 'set_model', success: false, error: '目标模型不可用' });
+        } else {
+          currentModel = { provider: m.provider, id: m.id, name: m.name, contextWindow: m.contextWindow };
+          if (!m.levels.includes(currentThinking)) currentThinking = m.levels[0];
+          send({ id, type: 'response', command: 'set_model', success: true, data: currentModel });
+        }
+      }
+    } else if (rec.type === 'set_thinking_level') {
+      const m = models.find(x => x.provider === currentModel.provider && x.id === currentModel.id);
+      if (!m || !m.levels.includes(rec.level)) {
+        send({ id, type: 'response', command: 'set_thinking_level', success: false, error: '不支持该档位' });
+      } else {
+        currentThinking = rec.level;
+        send({ id, type: 'response', command: 'set_thinking_level', success: true });
+      }
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+
+    fn usage_ready_json(
+        provider: &str,
+        model: &str,
+        captured_at: u64,
+        published_at: u64,
+        remaining: f64,
+    ) -> String {
+        json!({
+            "v": 1,
+            "status": "ready",
+            "providerId": provider,
+            "capturedAt": captured_at,
+            "publishedAtMs": published_at,
+            "model": model,
+            "windows": [
+                {
+                    "kind": "hourly",
+                    "label": "5h",
+                    "remainingPercent": remaining,
+                    "usedPercent": 100.0 - remaining,
+                    "windowMinutes": 300,
+                    "resetsAt": 1700001800,
+                    "resetCountdown": "30m"
+                },
+                {
+                    "kind": "weekly",
+                    "label": "1w",
+                    "remainingPercent": 37,
+                    "usedPercent": 63,
+                    "windowMinutes": 10080
+                }
+            ]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn usage_status_guards_model_switch_and_same_provider_late_events() {
+        let dir = std::env::temp_dir().join(format!("myfigma-pi-chat-usage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-usage.mjs");
+        std::fs::write(&script, FAKE_PI_SWITCH).unwrap();
+
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+        let client = PiRpcClient::start(&launch, Arc::new(NoopHandler)).unwrap();
+        let state = Mutex::new(ChatState::default());
+
+        let initial = refresh_status_with_client(&state, &client, &dir, true);
+        assert_eq!(initial.usage, SubscriptionUsage::unavailable());
+
+        let old_usage = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-flash",
+            1000,
+            1000,
+            84.0,
+        ))
+        .unwrap();
+        let shown = apply_usage_event(&state, old_usage.clone()).unwrap();
+        assert!(shown.usage.available);
+        assert_eq!(shown.usage.windows.len(), 2);
+        assert_eq!(shown.usage.windows[0].remaining_percent, 84.0);
+
+        let unchanged = switch_model_with_client_observing(
+            &state,
+            &client,
+            &dir,
+            "opencode-go",
+            "deepseek-v4.1-flash",
+            || panic!("selecting the current model must not start a switch"),
+        )
+        .unwrap();
+        assert_eq!(unchanged.usage, shown.usage);
+        assert_eq!(unchanged.usage_revision, shown.usage_revision);
+        assert_eq!(unchanged.model_changed_at_ms, shown.model_changed_at_ms);
+
+        // Switch to another model served by the same provider: old value clears immediately
+        // while set_model is pending, and cached republished usage for the targeted model is
+        // accepted with its real old capturedAt preserved.
+        let mut saw_cleared_and_pending = false;
+        let switched = switch_model_with_client_observing(
+            &state,
+            &client,
+            &dir,
+            "opencode-go",
+            "deepseek-v4.1-lite",
+            || {
+                {
+                    let guard = state.lock().unwrap();
+                    assert!(!guard.status.usage.available, "switching model must clear old usage");
+                    assert_eq!(
+                        guard.pending_model_target.as_deref(),
+                        Some("opencode-go/deepseek-v4.1-lite")
+                    );
+                }
+                let cached = parse_usage_status_text(&usage_ready_json(
+                    "opencode-go",
+                    "opencode-go/deepseek-v4.1-lite",
+                    1000,
+                    now_unix_ms(),
+                    55.0,
+                ))
+                .unwrap();
+                let accepted = apply_usage_event(&state, cached).unwrap();
+                assert!(accepted.usage.available, "pending target must accept cached republish during set_model");
+                saw_cleared_and_pending = true;
+            },
+        )
+        .unwrap();
+        assert!(saw_cleared_and_pending);
+        assert_eq!(switched.model.as_ref().unwrap().id, "deepseek-v4.1-lite");
+        let switch_started = switched.model_changed_at_ms.unwrap();
+        assert!(
+            switched.usage.available,
+            "genuinely republished cached observation for targeted current model must be accepted"
+        );
+        assert_eq!(switched.usage.captured_at_ms, 1000, "must retain real capturedAt for display");
+        assert!(
+            switched.usage.published_at_ms.is_some_and(|published| published >= switch_started),
+            "cached republish must carry publication time at/after the switch barrier"
+        );
+        assert_eq!(switched.usage.model.as_deref(), Some("opencode-go/deepseek-v4.1-lite"));
+        assert_eq!(switched.usage.windows[0].remaining_percent, 55.0);
+        assert!(state.lock().unwrap().pending_model_target.is_none());
+
+        let revision_before_late = state.lock().unwrap().status.usage_revision;
+        let late_old_model = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-flash",
+            1000,
+            switch_started + 100,
+            99.0,
+        ))
+        .unwrap();
+        assert!(
+            apply_usage_event(&state, late_old_model).is_none(),
+            "late event from previous same-provider model must be ignored even with newer publication"
+        );
+        let late_stale_publication = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-lite",
+            999,
+            switch_started - 1,
+            98.0,
+        ))
+        .unwrap();
+        assert!(
+            apply_usage_event(&state, late_stale_publication).is_none(),
+            "target model event published before the switch barrier must be ignored"
+        );
+        let late_cross_provider = parse_usage_status_text(&usage_ready_json(
+            "openai-codex",
+            "openai-codex/gpt-5.4",
+            1000,
+            switch_started + 100,
+            97.0,
+        ))
+        .unwrap();
+        assert!(apply_usage_event(&state, late_cross_provider).is_none());
+        {
+            let guard = state.lock().unwrap();
+            assert_eq!(
+                guard.status.usage_revision, revision_before_late,
+                "rejected late events must not bump usageRevision"
+            );
+            assert_eq!(guard.status.usage.windows[0].remaining_percent, 55.0);
+        }
+
+        let fresh_usage = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-lite",
+            switch_started + 500,
+            switch_started + 500,
+            55.0,
+        ))
+        .unwrap();
+        let updated = apply_usage_event(&state, fresh_usage.clone()).unwrap();
+        assert!(updated.usage.available);
+        assert_eq!(updated.usage.windows[0].remaining_percent, 55.0);
+        assert_eq!(
+            updated.usage_revision,
+            revision_before_late + 1,
+            "accepted usage event increments usageRevision once"
+        );
+
+        // Failed switch accepted a target-tagged event during set_model, then rolled back
+        // previous usage selection, timestamp, and pending target.
+        let fail_err = switch_model_with_client_observing(
+            &state,
+            &client,
+            &dir,
+            "bad",
+            "unknown",
+            || {
+                let cached = parse_usage_status_text(&usage_ready_json(
+                    "bad",
+                    "bad/unknown",
+                    1000,
+                    now_unix_ms(),
+                    77.0,
+                ))
+                .unwrap();
+                let accepted = apply_usage_event(&state, cached).unwrap();
+                assert!(accepted.usage.available);
+                assert_eq!(accepted.usage.windows[0].remaining_percent, 77.0);
+            },
+        )
+        .unwrap_err();
+        assert!(fail_err.contains("目标模型不可用"), "fail_err={fail_err}");
+        {
+            let guard = state.lock().unwrap();
+            assert!(!guard.switching);
+            assert!(guard.pending_model_target.is_none());
+            assert_eq!(guard.status.usage, fresh_usage);
+            assert_eq!(guard.status.model_changed_at_ms, Some(switch_started));
+        }
+
+        // Unavailable status clears displayed usage without blocking anything.
+        let unavailable = parse_usage_status_text(r#"{"v":1,"status":"unavailable"}"#).unwrap();
+        let cleared = apply_usage_event(&state, unavailable).unwrap();
+        assert!(!cleared.usage.available);
+
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_accepts_startup_ready_and_new_session_republish_after_barrier() {
+        let state = Mutex::new(ChatState::default());
+
+        // Startup readiness: usage can arrive before the status RPC knows the active model.
+        let startup = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-flash",
+            100,
+            1000,
+            80.0,
+        ))
+        .unwrap();
+        let shown = apply_usage_event(&state, startup).unwrap();
+        assert!(shown.usage.available);
+        assert!(shown.model.is_none());
+        assert_eq!(shown.usage.captured_at_ms, 100);
+
+        {
+            let mut guard = state.lock().unwrap();
+            guard.status.model = Some(ModelOption {
+                provider: "opencode-go".to_string(),
+                id: "deepseek-v4.1-flash".to_string(),
+                name: "DeepSeek V4.1 Flash".to_string(),
+                context_window: Some(1_000_000.0),
+            });
+            guard.status.model_changed_at_ms = Some(900);
+        }
+        let late_old = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-lite",
+            100,
+            1000,
+            70.0,
+        ))
+        .unwrap();
+        assert!(apply_usage_event(&state, late_old).is_none());
+
+        // New session resets displayed usage and bumps revision; a fresh publication for the
+        // current model after the existing barrier is accepted with its real capturedAt.
+        let before_reset = state.lock().unwrap().status.usage_revision;
+        {
+            let mut guard = state.lock().unwrap();
+            guard.pending_model_target = None;
+            guard.status.set_usage(SubscriptionUsage::unavailable());
+        }
+        assert_eq!(state.lock().unwrap().status.usage_revision, before_reset + 1);
+        let republished = parse_usage_status_text(&usage_ready_json(
+            "opencode-go",
+            "opencode-go/deepseek-v4.1-flash",
+            50,
+            1200,
+            75.0,
+        ))
+        .unwrap();
+        let after = apply_usage_event(&state, republished).unwrap();
+        assert!(after.usage.available);
+        assert_eq!(after.usage.captured_at_ms, 50);
+        assert_eq!(after.usage_revision, before_reset + 2);
+        assert_eq!(after.usage.windows[0].remaining_percent, 75.0);
+    }
+
+    #[test]
+    fn idle_only_switch_guards_and_failure_preservation() {
+        let dir = std::env::temp_dir().join(format!("myfigma-pi-chat-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-switch.mjs");
+        std::fs::write(&script, FAKE_PI_SWITCH).unwrap();
+
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+        let client = PiRpcClient::start(&launch, Arc::new(NoopHandler)).unwrap();
+        let state = Mutex::new(ChatState::default());
+
+        // Initial refresh populates models, levels, state, stats
+        let initial = refresh_status_with_client(&state, &client, &dir, true);
+        assert_eq!(initial.model.as_ref().unwrap().id, "deepseek-v4.1-flash");
+        assert_eq!(initial.thinking_level.as_deref(), Some("medium"));
+        assert_eq!(initial.available_models.len(), 3);
+        assert_eq!(initial.available_thinking_levels, vec!["off", "low", "medium", "high"]);
+        assert_eq!(initial.model_changed_at_ms, None);
+
+        // Busy rejects model & thinking switch cleanly
+        state.lock().unwrap().busy = true;
+        let busy_err = switch_model_with_client(&state, &client, &dir, "openai-codex", "gpt-5.4").unwrap_err();
+        assert!(busy_err.contains("运行中"), "busy_err={busy_err}");
+        let busy_think_err = switch_thinking_level_with_client(&state, &client, &dir, "high").unwrap_err();
+        assert!(busy_think_err.contains("运行中"), "busy_think_err={busy_think_err}");
+        state.lock().unwrap().busy = false;
+
+        // Sending rejects switch cleanly
+        state.lock().unwrap().sending = true;
+        assert!(switch_model_with_client(&state, &client, &dir, "openai-codex", "gpt-5.4").is_err());
+        state.lock().unwrap().sending = false;
+
+        // Unsupported thinking level rejected cleanly before RPC, previous preserved
+        let unsupported = switch_thinking_level_with_client(&state, &client, &dir, "xhigh").unwrap_err();
+        assert!(unsupported.contains("不支持"), "unsupported={unsupported}");
+        assert_eq!(state.lock().unwrap().status.thinking_level.as_deref(), Some("medium"));
+
+        // Failed set_model preserves previous selection and model_changed_at_ms
+        let fail_err = switch_model_with_client(&state, &client, &dir, "bad", "unknown").unwrap_err();
+        assert!(fail_err.contains("目标模型不可用"), "fail_err={fail_err}");
+        {
+            let guard = state.lock().unwrap();
+            assert!(!guard.switching);
+            assert_eq!(guard.status.model.as_ref().unwrap().id, "deepseek-v4.1-flash");
+            assert_eq!(guard.status.thinking_level.as_deref(), Some("medium"));
+            assert_eq!(guard.status.available_thinking_levels, vec!["off", "low", "medium", "high"]);
+            assert_eq!(
+                guard.status.stats.as_ref().unwrap().context_usage.as_ref().unwrap().context_window,
+                Some(1000000.0)
+            );
+            assert_eq!(guard.status.model_changed_at_ms, None);
+        }
+
+        // Successful set_model updates state, levels, stats, and stamps model_changed_at_ms
+        let switched = switch_model_with_client(&state, &client, &dir, "openai-codex", "gpt-5.4").unwrap();
+        assert_eq!(switched.model.as_ref().unwrap().id, "gpt-5.4");
+        assert!(switched.available_thinking_levels.contains(&"xhigh".to_string()));
+        assert!(switched.model_changed_at_ms.is_some(), "must emit model_changed_at_ms hook for #100");
+        assert_eq!(
+            switched.stats.as_ref().unwrap().context_usage.as_ref().unwrap().context_window,
+            Some(200000.0)
+        );
+
+        // Successful thinking level switch
+        let updated = switch_thinking_level_with_client(&state, &client, &dir, "xhigh").unwrap();
+        assert_eq!(updated.thinking_level.as_deref(), Some("xhigh"));
+
+        // Successful cross-model switch with absent status RPCs clears old model-derived values
+        let missing = switch_model_with_client(&state, &client, &dir, "openai-codex", "missing-status").unwrap();
+        assert_eq!(missing.model.as_ref().unwrap().id, "missing-status");
+        assert_eq!(missing.thinking_level, None, "状态 RPC 缺失不得保留旧推理档位");
+        assert!(
+            missing.available_thinking_levels.is_empty(),
+            "档位 RPC 缺失不得保留旧模型档位"
+        );
+        assert!(missing.stats.is_none(), "统计 RPC 缺失不得保留旧模型统计");
+        assert!(missing.model_changed_at_ms.is_some(), "成功切换仍须更新 model_changed_at_ms");
+
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switch_command_reports_switching_state_before_and_after_ack() {
+        use std::time::Instant;
+
+        const FAKE_PI_SWITCH_ORDER: &str = r#"
+let buf = '';
+let currentModel = { provider: 'p', id: 'm1', name: 'M1', contextWindow: 1000 };
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    const id = String(rec.id ?? '');
+    if (rec.type === 'set_model') {
+      if (rec.modelId === 'bad') {
+        send({ id, type: 'response', command: 'set_model', success: false, error: '目标模型不可用' });
+      } else {
+        currentModel = { provider: rec.provider, id: rec.modelId, name: rec.modelId, contextWindow: 1000 };
+        send({ id, type: 'response', command: 'set_model', success: true, data: currentModel });
+      }
+    } else if (rec.type === 'get_state') {
+      send({ id, type: 'response', command: 'get_state', success: true, data: { model: currentModel, thinkingLevel: 'low', isStreaming: false, sessionId: 's1', sessionName: 'S' } });
+    } else if (rec.type === 'get_available_thinking_levels') {
+      send({ id, type: 'response', command: 'get_available_thinking_levels', success: true, data: { levels: ['low', 'high'] } });
+    } else if (rec.type === 'get_session_stats') {
+      send({ id, type: 'response', command: 'get_session_stats', success: true, data: { tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 }, cost: 0, contextUsage: { tokens: 1, contextWindow: 1000, percent: 1 } } });
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+
+        struct TestTransport {
+            events: Mutex<Vec<Value>>,
+            launch: PiLaunch,
+        }
+        impl PanelTransport for TestTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("myfigma-pi-chat-switch-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-switch-order.mjs");
+        std::fs::write(&script, FAKE_PI_SWITCH_ORDER).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+        let transport = Arc::new(TestTransport {
+            events: Mutex::new(Vec::new()),
+            launch,
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_until = |pred: &dyn Fn(&[Value]) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if pred(&transport.events.lock().unwrap()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for switch events; seen={:?}", transport.events.lock().unwrap());
+        };
+
+        let dispatch_switch = |request_id: &str, model_id: &str| {
+            session.dispatch_command(Envelope {
+                channel: Some(CHANNEL.to_string()),
+                cmd: Some("set_model".to_string()),
+                request_id: Some(request_id.to_string()),
+                text: None,
+                images: None,
+                provider: Some("p".to_string()),
+                model_id: Some(model_id.to_string()),
+                level: None,
+                include_models: None,
+                ..Envelope::default()
+            });
+        };
+
+        for (request_id, model_id, expected_ok) in [("sw-order-ok", "m2", true), ("sw-order-bad", "bad", false)] {
+            transport.events.lock().unwrap().clear();
+            dispatch_switch(request_id, model_id);
+            wait_until(&|events| {
+                let Some(result_idx) = events
+                    .iter()
+                    .position(|e| e["event"] == "switch_result" && e["requestId"] == request_id)
+                else {
+                    return false;
+                };
+                events.iter().enumerate().skip(result_idx + 1).any(|(_, e)| {
+                    e["event"] == "state" && e["switching"] == false
+                })
+            });
+            let events = transport.events.lock().unwrap().clone();
+            let result_idx = events
+                .iter()
+                .position(|e| e["event"] == "switch_result" && e["requestId"] == request_id)
+                .expect("switch_result");
+            let start_idx = events
+                .iter()
+                .position(|e| e["event"] == "state" && e["switching"] == true)
+                .expect("switching=true state before switch_result");
+            let final_idx = events
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, e)| e["event"] == "state" && e["switching"] == false)
+                .map(|(i, _)| i)
+                .expect("final switching=false state");
+            assert_eq!(events[result_idx]["ok"], expected_ok, "request={request_id}");
+            assert!(
+                start_idx < result_idx && result_idx < final_idx,
+                "expected state(true) -> switch_result -> state(false); request={request_id} events={events:?}"
+            );
+        }
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncate_chars_preserves_chinese_utf8_boundaries_and_bounds_length() {
+        let short = "中文短文本";
+        assert_eq!(truncate_chars(short, 20), short);
+
+        let long = "中文日志".repeat(200);
+        let bounded = truncate_chars(&long, 30);
+        assert!(bounded.chars().count() < long.chars().count());
+        assert!(bounded.starts_with("中文日志"));
+        assert!(bounded.contains("已截断"));
+    }
+
+    #[test]
+    fn build_tool_execution_event_forwards_duration_and_bounded_args() {
+        let start_record = json!({
+            "type": "tool_execution_start",
+            "toolCallId": "call-1",
+            "toolName": "inspect_node",
+            "args": { "nodeId": "1:23", "payload": "A".repeat(2000) }
+        });
+        let start_ev = build_tool_execution_event("tool_execution_start", Some(7), &start_record);
+        assert_eq!(start_ev["event"], "tool_start");
+        assert_eq!(start_ev["name"], "inspect_node");
+        assert!(start_ev["args"].as_str().unwrap().contains("1:23"));
+        assert!(start_ev["args"].as_str().unwrap().contains("已截断"));
+
+        let end_record = json!({
+            "type": "tool_execution_end",
+            "toolCallId": "call-1",
+            "toolName": "inspect_node",
+            "isError": false,
+            "durationMs": 245,
+            "result": { "content": [{ "type": "text", "text": "ok" }] }
+        });
+        let end_ev = build_tool_execution_event("tool_execution_end", Some(7), &end_record);
+        assert_eq!(end_ev["event"], "tool_end");
+        assert_eq!(end_ev["durationMs"], 245);
+        assert_eq!(end_ev["text"], "ok");
+    }
+
+    #[test]
+    fn build_theme_event_wraps_theme_on_pi_chat_channel() {
+        let theme = json!({ "bg": "#2c2c2c", "text": "#ffffff", "font": null });
+        let ev = build_theme_event(&theme);
+        assert_eq!(ev["channel"], CHANNEL);
+        assert_eq!(ev["event"], "theme");
+        assert_eq!(ev["theme"]["bg"], "#2c2c2c");
+    }
+
+    fn make_solid_png_b64(width: u32, height: u32, rgba: [u8; 4]) -> String {
+        use std::io::Cursor;
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba(rgba));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn generated_image_classification_and_turn_scoping() {
+        struct CaptureTransport {
+            events: Mutex<Vec<Value>>,
+        }
+        impl PanelTransport for CaptureTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+        }
+
+        let transport = Arc::new(CaptureTransport {
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let ref_png = make_solid_png_b64(16, 16, [10, 20, 30, 255]);
+        let existing_png = make_solid_png_b64(20, 12, [40, 50, 60, 255]);
+        let rendered_png = make_solid_png_b64(24, 18, [200, 80, 40, 255]);
+        let tool_png = make_solid_png_b64(32, 24, [30, 180, 90, 255]);
+        let inline_png = make_solid_png_b64(12, 10, [90, 60, 220, 255]);
+
+        let generated_events = || -> Vec<Value> {
+            transport
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "generated_image")
+                .cloned()
+                .collect()
+        };
+
+        // Case 1: Ordinary `read` without any prior production tool -> ZERO generated_image events
+        session.handle_rpc_record(json!({
+            "type": "message_start",
+            "message": { "role": "assistant" }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-1",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": existing_png }]
+            }
+        }));
+        assert_eq!(generated_events().len(), 0, "ordinary read must not promote image");
+
+        // Case 2: Production tool (`bash`) then re-reading the SAME pre-production image -> ZERO generated_image
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-bash-1",
+            "toolName": "bash",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "ok" }] }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-2",
+                "toolName": "tools/READ",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": existing_png }]
+            }
+        }));
+        assert_eq!(generated_events().len(), 0, "re-reading pre-production image must not promote");
+
+        // Case 3: New rendered PNG via `read` after production tool -> promotes 1 `code-render` card
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-3",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": rendered_png }]
+            }
+        }));
+        let gen = generated_events();
+        assert_eq!(gen.len(), 1, "code-rendered PNG read after bash must promote");
+        assert_eq!(gen[0]["width"], 24);
+        assert_eq!(gen[0]["height"], 18);
+        assert_eq!(gen[0]["source"], "code-render");
+        assert_eq!(gen[0]["toolName"], "read");
+        assert_eq!(gen[0]["mimeType"], "image/png");
+        assert!(gen[0]["imageId"].as_u64().unwrap_or(0) >= 1);
+
+        // Case 4: Duplicate read of same rendered PNG in same turn -> deduplicated
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-4",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": rendered_png }]
+            }
+        }));
+        assert_eq!(generated_events().len(), 1, "duplicate generated image in same turn must deduplicate");
+
+        // Case 5: Dedicated tool returning image (even in fresh turn without production tool) -> promotes `tool`
+        let _ = ref_png;
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-gen-1",
+                "toolName": "generate_image",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": tool_png }]
+            }
+        }));
+        let gen = generated_events();
+        assert_eq!(gen.len(), 2);
+        assert_eq!(gen[1]["source"], "tool");
+        assert_eq!(gen[1]["toolName"], "generate_image");
+        assert_eq!(gen[1]["width"], 32);
+        assert_eq!(gen[1]["height"], 24);
+
+        // Case 6: Assistant inline image block -> promotes `assistant`
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "stopReason": "stop",
+                "content": [
+                    { "type": "text", "text": "done" },
+                    { "type": "image", "mimeType": "image/png", "data": inline_png }
+                ]
+            }
+        }));
+        let gen = generated_events();
+        assert_eq!(gen.len(), 3);
+        assert_eq!(gen[2]["source"], "assistant");
+        assert_eq!(gen[2]["width"], 12);
+        assert_eq!(gen[2]["height"], 10);
+
+        // Case 7: isError toolResult and corrupt/SVG images are rejected
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-err",
+                "toolName": "generate_image",
+                "isError": true,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": make_solid_png_b64(8, 8, [1, 2, 3, 255]) }]
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-svg",
+                "toolName": "generate_image",
+                "isError": false,
+                "content": [
+                    { "type": "image", "mimeType": "image/svg+xml", "data": base64::engine::general_purpose::STANDARD.encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>") },
+                    { "type": "image", "mimeType": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(b"corrupt-bytes") }
+                ]
+            }
+        }));
+        assert_eq!(generated_events().len(), 3, "isError, SVG, and corrupt images must not promote");
+
+        // Verify tool_result and assistant_end do not leak raw image bytes
+        for ev in transport.events.lock().unwrap().iter() {
+            if ev["event"] == "tool_result" {
+                assert!(ev.get("images").is_none(), "tool_result must not leak raw image payloads");
+            }
+            if ev["event"] == "assistant_end" {
+                assert_eq!(ev["images"], json!([]), "assistant_end must not duplicate promoted images");
+            }
+        }
+
+        // Case 8: JPEG from dedicated tool is re-encoded to PNG with real dimensions
+        let jpeg_b64 = {
+            let img = image::RgbImage::from_pixel(14, 10, image::Rgb([120, 40, 200]));
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgb8(img)
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Jpeg)
+                .unwrap();
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        };
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-jpeg",
+                "toolName": "render_image",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/jpeg", "data": jpeg_b64 }]
+            }
+        }));
+        let gen = generated_events();
+        assert_eq!(gen.len(), 4);
+        assert_eq!(gen[3]["mimeType"], "image/png");
+        assert_eq!(gen[3]["width"], 14);
+        assert_eq!(gen[3]["height"], 10);
+        let decoded_reencoded = base64::engine::general_purpose::STANDARD
+            .decode(gen[3]["data"].as_str().unwrap())
+            .unwrap();
+        assert!(decoded_reencoded.starts_with(&PNG_SIGNATURE));
+    }
+
+    #[test]
+    fn generated_image_excludes_user_reference_png_and_handles_insert_copy_and_reset_flows() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        const FAKE_PI_GEN_FLOW: &str = r#"
+let buf = '';
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    const id = String(rec.id ?? '');
+    if (rec.type === 'new_session') {
+      send({ id, type: 'response', command: 'new_session', success: true, data: { cancelled: false } });
+    } else if (rec.type === 'prompt') {
+      const refImg = (rec.images && rec.images[0]) ? rec.images[0].data : '';
+      const rendered = '__RENDERED_PNG__';
+      send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+      send({ type: 'message_start', message: { role: 'assistant' } });
+      send({ type: 'tool_execution_end', toolCallId: 'w1', toolName: 'write', isError: false, result: { content: [{ type: 'text', text: 'wrote svg' }] } });
+      send({ type: 'tool_execution_end', toolCallId: 'b1', toolName: 'bash', isError: false, result: { content: [{ type: 'text', text: 'converted png' }] } });
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [] } });
+      send({ type: 'message_start', message: { role: 'assistant' } });
+      send({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'r-ref', toolName: 'read', isError: false, content: [{ type: 'image', mimeType: 'image/png', data: refImg }] } });
+      send({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'r-out', toolName: 'read', isError: false, content: [{ type: 'image', mimeType: 'image/png', data: rendered }] } });
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '已生成 ![out](out.png)' }] } });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+
+        struct InsertMockTransport {
+            events: Mutex<Vec<Value>>,
+            launch: PiLaunch,
+            propose_result: Mutex<Result<InsertProposal, &'static str>>,
+            commit_outcome: Mutex<InsertOutcome>,
+            commit_calls: Mutex<Vec<(u64, u32, String, u32, u32)>>,
+            cancelled_tickets: Mutex<Vec<u32>>,
+            copied_bytes: Mutex<Vec<Vec<u8>>>,
+            invalidate_count: AtomicUsize,
+        }
+        impl PanelTransport for InsertMockTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+            fn copy_png(&self, png_bytes: &[u8]) -> bool {
+                self.copied_bytes.lock().unwrap().push(png_bytes.to_vec());
+                true
+            }
+            fn propose_generated_insert(&self, _image_id: u64) -> Result<InsertProposal, &'static str> {
+                self.propose_result.lock().unwrap().clone()
+            }
+            fn commit_generated_insert(
+                &self,
+                image_id: u64,
+                ticket: u32,
+                image: GeneratedImagePayload<'_>,
+            ) -> InsertOutcome {
+                self.commit_calls.lock().unwrap().push((
+                    image_id,
+                    ticket,
+                    image.png_base64.to_string(),
+                    image.width,
+                    image.height,
+                ));
+                *self.commit_outcome.lock().unwrap()
+            }
+            fn cancel_generated_insert(&self, ticket: u32) {
+                self.cancelled_tickets.lock().unwrap().push(ticket);
+            }
+            fn invalidate_insert(&self) {
+                self.invalidate_count.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+        }
+
+        let ref_png = make_solid_png_b64(16, 16, [10, 20, 30, 255]);
+        let rendered_png = make_solid_png_b64(24, 18, [220, 90, 40, 255]);
+        let rendered_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&rendered_png)
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "myfigma-pi-chat-gen-insert-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-gen.mjs");
+        std::fs::write(&script, FAKE_PI_GEN_FLOW.replace("__RENDERED_PNG__", &rendered_png)).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let sample_proposal = InsertProposal {
+            ticket: 7,
+            tab: 2,
+            target: insert::Target {
+                file_key: "Abc123Key".to_string(),
+                file_name: "Demo File".to_string(),
+                page_id: "1:2".to_string(),
+                page_name: "Page Two".to_string(),
+                document_epoch: 1234.5,
+            },
+        };
+        let transport = Arc::new(InsertMockTransport {
+            events: Mutex::new(Vec::new()),
+            launch,
+            propose_result: Mutex::new(Ok(sample_proposal.clone())),
+            commit_outcome: Mutex::new(InsertOutcome::Written),
+            commit_calls: Mutex::new(Vec::new()),
+            cancelled_tickets: Mutex::new(Vec::new()),
+            copied_bytes: Mutex::new(Vec::new()),
+            invalidate_count: AtomicUsize::new(0),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for event; seen={:?}",
+                transport.events.lock().unwrap()
+            );
+        };
+
+        // 1. Send with reference PNG; fake Pi reads BOTH ref PNG and new rendered PNG after write+bash.
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("send-gen".to_string()),
+            text: Some("generate icon".to_string()),
+            images: Some(vec![PromptImage {
+                data: ref_png.clone(),
+                mime_type: "image/png".to_string(),
+            }]),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        let gen_events: Vec<Value> = transport
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "generated_image")
+            .cloned()
+            .collect();
+        assert_eq!(
+            gen_events.len(),
+            1,
+            "reference PNG returned by read must be excluded; only new rendered PNG promotes"
+        );
+        let image_id = gen_events[0]["imageId"].as_u64().unwrap();
+        assert_eq!(gen_events[0]["width"], 24);
+        assert_eq!(gen_events[0]["height"], 18);
+        assert_eq!(gen_events[0]["source"], "code-render");
+        assert!(
+            transport.commit_calls.lock().unwrap().is_empty(),
+            "receiving generated_image must never auto-insert"
+        );
+
+        // 2. Propose -> Cancel
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("propose_generated_insert".to_string()),
+            request_id: Some("prop-1".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let confirm = wait_event(&|e| e["event"] == "generated_insert_confirm" && e["requestId"] == "prop-1");
+        assert_eq!(confirm["ticket"], 7);
+        assert_eq!(confirm["target"]["fileKey"], "Abc123Key");
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("cancel_generated_insert".to_string()),
+            ticket: Some(7),
+            ..Envelope::default()
+        });
+        assert_eq!(*transport.cancelled_tickets.lock().unwrap(), vec![7]);
+
+        // 3. Confirm Written uses server-stored PNG bytes & real (24, 18) dimensions
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("confirm_generated_insert".to_string()),
+            request_id: Some("conf-ok".to_string()),
+            image_id: Some(image_id),
+            ticket: Some(7),
+            ..Envelope::default()
+        });
+        let written = wait_event(&|e| e["event"] == "generated_insert_status" && e["requestId"] == "conf-ok");
+        assert_eq!(written["ok"], true);
+        assert_eq!(written["outcome"], "written");
+        {
+            let calls = transport.commit_calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, image_id);
+            assert_eq!(calls[0].1, 7);
+            assert_eq!(calls[0].2, rendered_png);
+            assert_eq!(calls[0].3, 24);
+            assert_eq!(calls[0].4, 18);
+        }
+
+        // 4. Stale / Unavailable / Unknown outcomes never auto-retry
+        for (req_id, outcome, expected_str) in [
+            ("conf-stale", InsertOutcome::Stale, "stale"),
+            ("conf-unavail", InsertOutcome::Unavailable, "unavailable"),
+            ("conf-unknown", InsertOutcome::Unknown, "unknown"),
+        ] {
+            let before = transport.commit_calls.lock().unwrap().len();
+            *transport.commit_outcome.lock().unwrap() = outcome;
+            session.dispatch_command(Envelope {
+                channel: Some(CHANNEL.to_string()),
+                cmd: Some("confirm_generated_insert".to_string()),
+                request_id: Some(req_id.to_string()),
+                image_id: Some(image_id),
+                ticket: Some(7),
+                ..Envelope::default()
+            });
+            let ev = wait_event(&|e| e["event"] == "generated_insert_status" && e["requestId"] == req_id);
+            assert_eq!(ev["ok"], false);
+            assert_eq!(ev["outcome"], expected_str);
+            assert_eq!(
+                transport.commit_calls.lock().unwrap().len(),
+                before + 1,
+                "{expected_str} must not auto-retry"
+            );
+        }
+
+        // 5. Copy uses server-stored PNG bytes
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_generated_image".to_string()),
+            request_id: Some("copy-1".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let copied = wait_event(&|e| e["event"] == "generated_copy_result" && e["requestId"] == "copy-1");
+        assert_eq!(copied["ok"], true);
+        assert_eq!(transport.copied_bytes.lock().unwrap().as_slice(), &[rendered_bytes]);
+
+        // 6. new_session clears GeneratedImageStore and invalidates insert gate
+        let inv_before = transport.invalidate_count.load(AtomicOrdering::SeqCst);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("new_session".to_string()),
+            request_id: Some("ns-clear".to_string()),
+            ..Envelope::default()
+        });
+        let ns_res = wait_event(&|e| e["event"] == "new_session_result" && e["requestId"] == "ns-clear");
+        assert_eq!(ns_res["ok"], true);
+        assert!(transport.invalidate_count.load(AtomicOrdering::SeqCst) > inv_before);
+
+        // Stale imageId after new_session is rejected cleanly on propose, confirm, and copy
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("propose_generated_insert".to_string()),
+            request_id: Some("prop-stale".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let prop_stale = wait_event(&|e| e["event"] == "generated_insert_status" && e["requestId"] == "prop-stale");
+        assert_eq!(prop_stale["ok"], false);
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_generated_image".to_string()),
+            request_id: Some("copy-stale".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let copy_stale = wait_event(&|e| e["event"] == "generated_copy_result" && e["requestId"] == "copy-stale");
+        assert_eq!(copy_stale["ok"], false);
+
+        // 7. Bounded GeneratedImageStore evicts oldest beyond 32 and never reuses IDs
+        let mut store = GeneratedImageStore::default();
+        let mut ids = Vec::new();
+        for _ in 0..35 {
+            ids.push(store.insert(vec![1, 2, 3], "AQID".to_string(), 1, 1));
+        }
+        assert_eq!(ids.first().copied(), Some(1));
+        assert_eq!(ids.last().copied(), Some(35));
+        assert!(store.get(1).is_none(), "oldest image evicted past 32");
+        assert!(store.get(3).is_none());
+        assert!(store.get(4).is_some());
+        store.clear();
+        assert!(store.get(35).is_none());
+        assert_eq!(store.insert(vec![1], "AQ==".to_string(), 1, 1), 36, "IDs are monotonic and never reused");
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_image_code_render_rejects_preexisting_disk_png_after_bash_and_accepts_newly_created_png()
+    {
+        struct CaptureTransport {
+            events: Mutex<Vec<Value>>,
+        }
+        impl PanelTransport for CaptureTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "myfigma-pi-chat-mtime-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let existing_png_b64 = make_solid_png_b64(20, 12, [40, 50, 60, 255]);
+        let existing_png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&existing_png_b64)
+            .unwrap();
+        let existing_path = dir.join("existing.png");
+        std::fs::write(&existing_path, &existing_png_bytes).unwrap();
+        let old_mtime = SystemTime::now() - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&existing_path)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+
+        let rendered_png_b64 = make_solid_png_b64(24, 18, [220, 90, 40, 255]);
+        let rendered_png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&rendered_png_b64)
+            .unwrap();
+
+        let transport = Arc::new(CaptureTransport {
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+        session.state.lock().unwrap().workspace = Some(dir.clone());
+
+        let generated_events = || -> Vec<Value> {
+            transport
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "generated_image")
+                .cloned()
+                .collect()
+        };
+
+        // Case A: bash("git status") + read("existing.png") whose mtime is 60s old -> ZERO generated_image
+        session.handle_rpc_record(json!({
+            "type": "message_start",
+            "message": { "role": "assistant" }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "toolcall_end",
+                "toolCall": { "id": "tc-git", "name": "bash", "arguments": { "command": "git status" } }
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_start",
+            "toolCallId": "tc-git",
+            "toolName": "bash",
+            "args": { "command": "git status" }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-git",
+            "toolName": "bash",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "On branch main" }] }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "toolcall_end",
+                "toolCall": { "id": "tc-read-old", "name": "read", "arguments": { "path": "existing.png" } }
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_start",
+            "toolCallId": "tc-read-old",
+            "toolName": "read",
+            "args": { "path": "existing.png" }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-old",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": existing_png_b64 }]
+            }
+        }));
+        assert_eq!(
+            generated_events().len(),
+            0,
+            "bash('git status') + read of pre-existing 60s-old disk PNG must emit ZERO generated_image events"
+        );
+
+        // Excluded pre-existing image must also not be re-emitted by a non-read tool in the same turn
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-nonread-dup",
+                "toolName": "inspect_image",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": existing_png_b64 }]
+            }
+        }));
+        assert_eq!(
+            generated_events().len(),
+            0,
+            "non-read tool returning an already-excluded image must not promote it"
+        );
+
+        // Case B: write("a.svg") + bash("render a.svg out.png") + read of newly created disk PNG -> 1 code-render event
+        let out_path = dir.join("out.png");
+        std::fs::write(&out_path, &rendered_png_bytes).unwrap();
+        session.handle_rpc_record(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "toolcall_end",
+                "toolCall": { "id": "tc-w", "name": "write", "arguments": { "path": "a.svg" } }
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-w",
+            "toolName": "write",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "wrote a.svg" }] }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "toolcall_end",
+                "toolCall": { "id": "tc-b", "name": "bash", "arguments": { "command": "render a.svg out.png" } }
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-b",
+            "toolName": "bash",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "rendered out.png" }] }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "toolcall_end",
+                "toolCall": { "id": "tc-read-new", "name": "read", "arguments": { "path": "out.png" } }
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_start",
+            "toolCallId": "tc-read-new",
+            "toolName": "read",
+            "args": { "path": "out.png" }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-new",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": rendered_png_b64 }]
+            }
+        }));
+        let gen = generated_events();
+        assert_eq!(gen.len(), 1, "newly created disk PNG read after write+bash must emit 1 code-render event");
+        assert_eq!(gen[0]["source"], "code-render");
+        assert_eq!(gen[0]["width"], 24);
+        assert_eq!(gen[0]["height"], 18);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_image_preserved_across_process_exit_while_invalidating_insert_gate() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        struct ExitMockTransport {
+            events: Mutex<Vec<Value>>,
+            copied_bytes: Mutex<Vec<Vec<u8>>>,
+            invalidate_count: AtomicUsize,
+            proposal: InsertProposal,
+        }
+        impl PanelTransport for ExitMockTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+            fn copy_png(&self, png_bytes: &[u8]) -> bool {
+                self.copied_bytes.lock().unwrap().push(png_bytes.to_vec());
+                true
+            }
+            fn propose_generated_insert(&self, _image_id: u64) -> Result<InsertProposal, &'static str> {
+                Ok(self.proposal.clone())
+            }
+            fn invalidate_insert(&self) {
+                self.invalidate_count.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+        }
+
+        let png_b64 = make_solid_png_b64(24, 18, [80, 140, 220, 255]);
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&png_b64)
+            .unwrap();
+        let transport = Arc::new(ExitMockTransport {
+            events: Mutex::new(Vec::new()),
+            copied_bytes: Mutex::new(Vec::new()),
+            invalidate_count: AtomicUsize::new(0),
+            proposal: InsertProposal {
+                ticket: 11,
+                tab: 1,
+                target: insert::Target {
+                    file_key: "KeyExit1".to_string(),
+                    file_name: "Exit File".to_string(),
+                    page_id: "1:1".to_string(),
+                    page_name: "Page One".to_string(),
+                    document_epoch: 777.0,
+                },
+            },
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-gen-exit",
+                "toolName": "generate_image",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": png_b64 }]
+            }
+        }));
+        let image_id = transport
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e["event"] == "generated_image")
+            .expect("generated_image event")["imageId"]
+            .as_u64()
+            .unwrap();
+
+        let inv_before = transport.invalidate_count.load(AtomicOrdering::SeqCst);
+        session.handle_process_exit("Pi 进程意外退出".to_string());
+        assert!(
+            transport.invalidate_count.load(AtomicOrdering::SeqCst) > inv_before,
+            "handle_process_exit must invalidate pending insert gate"
+        );
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for event");
+        };
+
+        // Existing generated image remains copyable after process_exited
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_generated_image".to_string()),
+            request_id: Some("copy-after-exit".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let copy_res = wait_event(&|e| e["event"] == "generated_copy_result" && e["requestId"] == "copy-after-exit");
+        assert_eq!(copy_res["ok"], true, "process_exited must preserve generated_images for copy");
+        assert_eq!(transport.copied_bytes.lock().unwrap().as_slice(), &[png_bytes]);
+
+        // Existing generated image remains re-confirmable after process_exited
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("propose_generated_insert".to_string()),
+            request_id: Some("prop-after-exit".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let prop_res = wait_event(&|e| e["event"] == "generated_insert_confirm" && e["requestId"] == "prop-after-exit");
+        assert_eq!(prop_res["ticket"], 11, "process_exited must preserve generated_images for re-propose");
+    }
+
+    #[test]
+    fn copy_image_png_and_drag_commands_validate_payloads_and_use_server_owned_bytes() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        struct DragCopyTransport {
+            events: Mutex<Vec<Value>>,
+            copied_bytes: Mutex<Vec<Vec<u8>>>,
+            drag_calls: Mutex<Vec<(String, u64, Vec<u8>)>>,
+            cleanup_count: AtomicUsize,
+        }
+        impl PanelTransport for DragCopyTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+            fn copy_png(&self, png_bytes: &[u8]) -> bool {
+                self.copied_bytes.lock().unwrap().push(png_bytes.to_vec());
+                true
+            }
+            fn start_drag_png(&self, prefix: &str, id: u64, png_bytes: &[u8]) -> bool {
+                self.drag_calls
+                    .lock()
+                    .unwrap()
+                    .push((prefix.to_string(), id, png_bytes.to_vec()));
+                true
+            }
+            fn cleanup_drag(&self) {
+                self.cleanup_count.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+        }
+
+        let transport = Arc::new(DragCopyTransport {
+            events: Mutex::new(Vec::new()),
+            copied_bytes: Mutex::new(Vec::new()),
+            drag_calls: Mutex::new(Vec::new()),
+            cleanup_count: AtomicUsize::new(0),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for event");
+        };
+
+        let ref_png_b64 = make_solid_png_b64(12, 10, [10, 120, 240, 255]);
+        let ref_png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&ref_png_b64)
+            .unwrap();
+
+        // 1. copy_image_png accepts valid PNG and rejects non-PNG / invalid base64
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_image_png".to_string()),
+            request_id: Some("copy-ref-ok".to_string()),
+            data: Some(ref_png_b64.clone()),
+            ..Envelope::default()
+        });
+        let ok_ev = wait_event(&|e| e["event"] == "copy_image_result" && e["requestId"] == "copy-ref-ok");
+        assert_eq!(ok_ev["ok"], true);
+        assert_eq!(transport.copied_bytes.lock().unwrap().as_slice(), &[ref_png_bytes.clone()]);
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_image_png".to_string()),
+            request_id: Some("copy-ref-bad".to_string()),
+            data: Some(base64::engine::general_purpose::STANDARD.encode(b"not a png")),
+            ..Envelope::default()
+        });
+        let bad_ev = wait_event(&|e| e["event"] == "copy_image_result" && e["requestId"] == "copy-ref-bad");
+        assert_eq!(bad_ev["ok"], false);
+        assert_eq!(transport.copied_bytes.lock().unwrap().len(), 1, "invalid PNG must not call copy_png");
+
+        // 2. start_generated_image_drag uses server-owned bytes and ignores unknown/cleared imageId
+        let gen_png_b64 = make_solid_png_b64(20, 14, [200, 50, 90, 255]);
+        let gen_png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&gen_png_b64)
+            .unwrap();
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-drag-gen",
+                "toolName": "generate_image",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": gen_png_b64 }]
+            }
+        }));
+        let image_id = transport
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e["event"] == "generated_image")
+            .unwrap()["imageId"]
+            .as_u64()
+            .unwrap();
+
+        // Even if untrusted frontend passes fake data alongside imageId, server ignores it and uses stored bytes
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("start_generated_image_drag".to_string()),
+            image_id: Some(image_id),
+            data: Some(ref_png_b64.clone()),
+            ..Envelope::default()
+        });
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("start_generated_image_drag".to_string()),
+            image_id: Some(9999),
+            ..Envelope::default()
+        });
+        // Wait briefly for spawned drag dispatch
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while transport.drag_calls.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let calls = transport.drag_calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "only valid stored imageId must trigger drag");
+            assert_eq!(calls[0].0, "Pi-生成图");
+            assert_eq!(calls[0].1, image_id);
+            assert_eq!(calls[0].2, gen_png_bytes);
+        }
+
+        // 3. start_image_drag validates PNG & rejects non-PNG
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("start_image_drag".to_string()),
+            data: Some(base64::engine::general_purpose::STANDARD.encode(b"plain text")),
+            ..Envelope::default()
+        });
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("start_image_drag".to_string()),
+            data: Some(ref_png_b64),
+            ..Envelope::default()
+        });
+        let deadline2 = Instant::now() + Duration::from_secs(2);
+        while transport.drag_calls.lock().unwrap().len() < 2 && Instant::now() < deadline2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let calls = transport.drag_calls.lock().unwrap();
+            assert_eq!(calls.len(), 2, "invalid non-PNG drag must be ignored; valid PNG must start drag");
+            assert_eq!(calls[1].0, "Pi-参考图");
+            assert!(calls[1].1 >= 1);
+            assert_eq!(calls[1].2, ref_png_bytes);
+        }
+
+        // 4. shut_down triggers drag cleanup
+        session.shut_down();
+        assert!(transport.cleanup_count.load(AtomicOrdering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn session_history_auto_resumes_hydrates_renames_lists_and_switches_strictly_within_session_dir()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let temp = std::env::temp_dir().join(format!(
+            "myfigma-pi-chat-sessions-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let session_dir = temp.join("sessions");
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let ref_png = make_solid_png_b64(10, 10, [20, 40, 200, 255]);
+        let pre_read_png = make_solid_png_b64(12, 12, [100, 100, 100, 255]);
+        let rendered_png = make_solid_png_b64(24, 18, [220, 110, 45, 255]);
+        let tool_gen_png = make_solid_png_b64(20, 16, [45, 175, 120, 255]);
+
+        let sess_cancel = session_dir.join("2026-01-00_cancel.jsonl");
+        std::fs::write(
+            &sess_cancel,
+            "{\"type\":\"session\",\"id\":\"sess-cancel\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"取消测试\"}}\n",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let sess_a = session_dir.join("2026-01-01_sess_a.jsonl");
+        std::fs::write(
+            &sess_a,
+            concat!(
+                "{\"type\":\"session\",\"id\":\"sess-a\",\"timestamp\":\"2026-01-01T00:00:00Z\"}\n",
+                "{\"type\":\"session_info\",\"name\":\"历史方案A\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"先看方案 A\"}]}}\n",
+            ),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let sess_b = session_dir.join("2026-01-02_sess_b.jsonl");
+        std::fs::write(
+            &sess_b,
+            concat!(
+                "{\"type\":\"session\",\"id\":\"sess-b\",\"timestamp\":\"2026-01-02T00:00:00Z\"}\n",
+                "{\"type\":\"session_info\",\"name\":\"最近会话B\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"帮我生成图标\"}]}}\n",
+            ),
+        )
+        .unwrap();
+
+        // Fake Pi script that reads --session arg, tracks active session/name/messages, and supports set_session_name, switch_session, get_messages
+        let fake_script = temp.join("fake-pi-sessions.mjs");
+        let fake_body = format!(
+            r#"
+const REF_PNG = {ref_png:?};
+const PRE_READ_PNG = {pre_read_png:?};
+const RENDERED_PNG = {rendered_png:?};
+const TOOL_GEN_PNG = {tool_gen_png:?};
+const argv = process.argv.slice(2);
+const sessIdx = argv.indexOf('--session');
+let sessionFile = sessIdx >= 0 ? argv[sessIdx + 1] : '';
+const db = {{
+  '2026-01-02_sess_b.jsonl': {{
+    id: 'sess-b',
+    name: '最近会话B',
+    messages: [
+      {{ role: 'user', content: [{{ type: 'text', text: '帮我生成图标' }}, {{ type: 'image', mimeType: 'image/png', data: REF_PNG }}] }},
+      {{ role: 'assistant', stopReason: 'toolUse', content: [{{ type: 'toolCall', id: 'tc-r0', name: 'read', arguments: {{ path: 'old.png' }} }}] }},
+      {{ role: 'toolResult', toolCallId: 'tc-r0', toolName: 'read', isError: false, content: [{{ type: 'text', text: 'Read old.png' }}, {{ type: 'image', mimeType: 'image/png', data: PRE_READ_PNG }}] }},
+      {{ role: 'assistant', stopReason: 'toolUse', content: [{{ type: 'toolCall', id: 'tc-w', name: 'write', arguments: {{ path: 'out.svg' }} }}, {{ type: 'toolCall', id: 'tc-b', name: 'bash', arguments: {{ command: 'render out.svg out.png' }} }}] }},
+      {{ role: 'toolResult', toolCallId: 'tc-w', toolName: 'write', isError: false, content: [{{ type: 'text', text: 'Wrote out.svg' }}] }},
+      {{ role: 'toolResult', toolCallId: 'tc-b', toolName: 'bash', isError: false, content: [{{ type: 'text', text: 'Rendered out.png' }}] }},
+      {{ role: 'assistant', stopReason: 'toolUse', content: [{{ type: 'toolCall', id: 'tc-r1', name: 'read', arguments: {{ path: 'out.png' }} }}] }},
+      {{ role: 'toolResult', toolCallId: 'tc-r1', toolName: 'read', isError: false, content: [{{ type: 'text', text: 'Read out.png' }}, {{ type: 'image', mimeType: 'image/png', data: RENDERED_PNG }}, {{ type: 'image', mimeType: 'image/png', data: REF_PNG }}, {{ type: 'image', mimeType: 'image/png', data: PRE_READ_PNG }}] }},
+      {{ role: 'assistant', stopReason: 'stop', content: [{{ type: 'thinking', thinking: '先分析参考图' }}, {{ type: 'text', text: '已完成代码绘制' }}] }},
+    ],
+  }},
+  '2026-01-01_sess_a.jsonl': {{
+    id: 'sess-a',
+    name: '历史方案A',
+    messages: [
+      {{ role: 'user', content: [{{ type: 'text', text: '先看方案 A' }}] }},
+      {{ role: 'assistant', stopReason: 'toolUse', content: [{{ type: 'toolCall', id: 'tc-g', name: 'generate_image', arguments: {{ prompt: 'icon' }} }}] }},
+      {{ role: 'toolResult', toolCallId: 'tc-g', toolName: 'generate_image', isError: false, content: [{{ type: 'text', text: 'ok' }}, {{ type: 'image', mimeType: 'image/png', data: TOOL_GEN_PNG }}] }},
+      {{ role: 'assistant', stopReason: 'stop', content: [{{ type: 'text', text: '方案 A 结果如下' }}] }},
+    ],
+  }},
+}};
+function baseName(p) {{ return String(p || '').split(/[\\/]/).pop() || ''; }}
+let activeKey = baseName(sessionFile) || '2026-01-02_sess_b.jsonl';
+let buf = '';
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {{
+  buf += chunk;
+  while (true) {{
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    const rec = JSON.parse(line);
+    const id = String(rec.id ?? '');
+    const cur = db[activeKey] || {{ id: 'new', name: null, messages: [] }};
+    if (rec.type === 'get_state') {{
+      send({{ id, type: 'response', command: 'get_state', success: true, data: {{ sessionId: cur.id, sessionFile, sessionName: cur.name, isStreaming: false }} }});
+    }} else if (rec.type === 'get_available_models') {{
+      send({{ id, type: 'response', command: 'get_available_models', success: true, data: {{ models: [] }} }});
+    }} else if (rec.type === 'get_available_thinking_levels') {{
+      send({{ id, type: 'response', command: 'get_available_thinking_levels', success: true, data: {{ levels: ['off'] }} }});
+    }} else if (rec.type === 'get_session_stats') {{
+      send({{ id, type: 'response', command: 'get_session_stats', success: true, data: {{}} }});
+    }} else if (rec.type === 'get_messages') {{
+      send({{ id, type: 'response', command: 'get_messages', success: true, data: {{ messages: cur.messages }} }});
+    }} else if (rec.type === 'set_session_name') {{
+      const name = String(rec.name ?? '').trim();
+      if (!name) {{
+        send({{ id, type: 'response', command: 'set_session_name', success: false, error: 'empty' }});
+      }} else {{
+        cur.name = name;
+        send({{ id, type: 'response', command: 'set_session_name', success: true }});
+      }}
+    }} else if (rec.type === 'switch_session') {{
+      const nextBase = baseName(rec.sessionPath);
+      if (nextBase.includes('cancel')) {{
+        send({{ id, type: 'response', command: 'switch_session', success: true, data: {{ cancelled: true }} }});
+      }} else {{
+        sessionFile = String(rec.sessionPath || '');
+        activeKey = nextBase;
+        send({{ id, type: 'response', command: 'switch_session', success: true, data: {{ cancelled: false }} }});
+      }}
+    }} else {{
+      send({{ id, type: 'response', command: String(rec.type || ''), success: false, error: 'unsupported' }});
+    }}
+  }}
+}});
+"#
+        );
+        std::fs::write(&fake_script, fake_body).unwrap();
+
+        struct SessionTestTransport {
+            session_dir: PathBuf,
+            fake_script: PathBuf,
+            events: Mutex<Vec<Value>>,
+            copied_bytes: Mutex<Vec<Vec<u8>>>,
+            invalidate_count: AtomicUsize,
+        }
+        impl PanelTransport for SessionTestTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                PiLaunch::resolve(
+                    self.session_dir.clone(),
+                    Some(self.fake_script.to_string_lossy().into_owned()),
+                    None,
+                )
+            }
+            fn session_dir(&self) -> Result<PathBuf, String> {
+                Ok(self.session_dir.clone())
+            }
+            fn copy_png(&self, png_bytes: &[u8]) -> bool {
+                self.copied_bytes.lock().unwrap().push(png_bytes.to_vec());
+                true
+            }
+            fn invalidate_insert(&self) {
+                self.invalidate_count.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+        }
+
+        let transport = Arc::new(SessionTestTransport {
+            session_dir: session_dir.clone(),
+            fake_script: fake_script.clone(),
+            events: Mutex::new(Vec::new()),
+            copied_bytes: Mutex::new(Vec::new()),
+            invalidate_count: AtomicUsize::new(0),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for event; events={:?}",
+                transport.events.lock().unwrap()
+            );
+        };
+
+        // 1. Initial `ready` auto-resumes newest session B and hydrates messages + 1 generated image (excluding ref & pre-read!)
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("ready".to_string()),
+            ..Envelope::default()
+        });
+        let hydrated = wait_event(&|e| e["event"] == "session_hydrated");
+        assert_eq!(hydrated["sessionId"], "sess-b");
+        assert_eq!(hydrated["sessionName"], "最近会话B");
+        let msgs = hydrated["messages"].as_array().unwrap();
+        assert!(msgs.iter().any(|m| m["role"] == "user" && m["text"] == "帮我生成图标"));
+        let all_gen_imgs: Vec<&Value> = msgs
+            .iter()
+            .filter_map(|m| m["generatedImages"].as_array())
+            .flatten()
+            .collect();
+        assert_eq!(
+            all_gen_imgs.len(),
+            1,
+            "hydration must promote only the 1 code-rendered PNG and exclude user ref + pre-production read PNG"
+        );
+        let first_img_id = all_gen_imgs[0]["imageId"].as_u64().unwrap();
+        assert_eq!(all_gen_imgs[0]["width"], 24);
+        assert_eq!(all_gen_imgs[0]["height"], 18);
+
+        // Copy hydrated generated image works via GeneratedImageStore
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_generated_image".to_string()),
+            request_id: Some("copy-hydrated-1".to_string()),
+            image_id: Some(first_img_id),
+            ..Envelope::default()
+        });
+        let copy_ok = wait_event(&|e| e["event"] == "generated_copy_result" && e["requestId"] == "copy-hydrated-1");
+        assert_eq!(copy_ok["ok"], true);
+
+        // Duplicate `ready` must NOT re-emit session_hydrated
+        let hydrated_count_before = transport
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "session_hydrated")
+            .count();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("ready".to_string()),
+            ..Envelope::default()
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let hydrated_count_after = transport
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "session_hydrated")
+            .count();
+        assert_eq!(hydrated_count_after, hydrated_count_before, "duplicate ready must not wipe/re-hydrate");
+
+        // 2. list_sessions returns isolated sessions without exposing raw paths
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("list_sessions".to_string()),
+            request_id: Some("list-1".to_string()),
+            ..Envelope::default()
+        });
+        let list_ev = wait_event(&|e| e["event"] == "sessions_list" && e["requestId"] == "list-1");
+        assert_eq!(list_ev["ok"], true);
+        let list_json = list_ev.to_string();
+        assert!(
+            !list_json.contains(&session_dir.to_string_lossy().as_ref()),
+            "sessions_list must NEVER expose raw filesystem paths"
+        );
+        let sessions_arr = list_ev["sessions"].as_array().unwrap();
+        assert_eq!(sessions_arr.len(), 3);
+        assert_eq!(sessions_arr[0]["key"], "2026-01-02_sess_b.jsonl");
+        assert_eq!(sessions_arr[0]["isCurrent"], true);
+
+        // 3. rename_session rejects empty, rejects busy, succeeds when idle
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("rename_session".to_string()),
+            request_id: Some("ren-empty".to_string()),
+            name: Some("   ".to_string()),
+            ..Envelope::default()
+        });
+        let ren_empty = wait_event(&|e| e["event"] == "rename_session_result" && e["requestId"] == "ren-empty");
+        assert_eq!(ren_empty["ok"], false);
+
+        session.state.lock().unwrap().busy = true;
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("rename_session".to_string()),
+            request_id: Some("ren-busy".to_string()),
+            name: Some("忙碌改名".to_string()),
+            ..Envelope::default()
+        });
+        let ren_busy = wait_event(&|e| e["event"] == "rename_session_result" && e["requestId"] == "ren-busy");
+        assert_eq!(ren_busy["ok"], false);
+        session.state.lock().unwrap().busy = false;
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("rename_session".to_string()),
+            request_id: Some("ren-ok".to_string()),
+            name: Some("重命名后的B".to_string()),
+            ..Envelope::default()
+        });
+        let ren_ok = wait_event(&|e| e["event"] == "rename_session_result" && e["requestId"] == "ren-ok");
+        assert_eq!(ren_ok["ok"], true);
+        assert_eq!(ren_ok["name"], "重命名后的B");
+
+        // 4. switch_session rejects path traversal & handles cancelled without clearing cards
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("switch_session".to_string()),
+            request_id: Some("sw-bad".to_string()),
+            key: Some("../outside.jsonl".to_string()),
+            ..Envelope::default()
+        });
+        let sw_bad = wait_event(&|e| e["event"] == "switch_session_result" && e["requestId"] == "sw-bad");
+        assert_eq!(sw_bad["ok"], false);
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("switch_session".to_string()),
+            request_id: Some("sw-cancel".to_string()),
+            key: Some("2026-01-00_cancel.jsonl".to_string()),
+            ..Envelope::default()
+        });
+        let sw_cancel = wait_event(&|e| e["event"] == "switch_session_result" && e["requestId"] == "sw-cancel");
+        assert_eq!(sw_cancel["ok"], false);
+        assert_eq!(sw_cancel["cancelled"], true);
+
+        // 5. switch_session to sess-a succeeds, invalidates insert, clears old store, saves last-session.txt, hydrates sess-a!
+        let inv_before = transport.invalidate_count.load(AtomicOrdering::SeqCst);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("switch_session".to_string()),
+            request_id: Some("sw-a".to_string()),
+            key: Some("2026-01-01_sess_a.jsonl".to_string()),
+            ..Envelope::default()
+        });
+        let sw_ok = wait_event(&|e| e["event"] == "switch_session_result" && e["requestId"] == "sw-a");
+        assert_eq!(sw_ok["ok"], true);
+        assert_eq!(sw_ok["cancelled"], false);
+        assert!(transport.invalidate_count.load(AtomicOrdering::SeqCst) > inv_before);
+        assert_eq!(
+            std::fs::read_to_string(session_dir.join("last-session.txt")).unwrap().trim(),
+            "2026-01-01_sess_a.jsonl"
+        );
+        let hydrated_a = wait_event(&|e| e["event"] == "session_hydrated" && e["sessionId"] == "sess-a");
+        assert_eq!(hydrated_a["sessionName"], "历史方案A");
+        let gen_a: Vec<&Value> = hydrated_a["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["generatedImages"].as_array())
+            .flatten()
+            .collect();
+        assert_eq!(gen_a.len(), 1);
+        assert_eq!(gen_a[0]["width"], 20);
+        assert_eq!(gen_a[0]["height"], 16);
+
+        // Old imageId from sess-b is now evicted/invalid
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("copy_generated_image".to_string()),
+            request_id: Some("copy-old-gone".to_string()),
+            image_id: Some(first_img_id),
+            ..Envelope::default()
+        });
+        let copy_gone = wait_event(&|e| e["event"] == "generated_copy_result" && e["requestId"] == "copy-old-gone");
+        assert_eq!(copy_gone["ok"], false);
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+}

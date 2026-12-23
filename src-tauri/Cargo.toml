@@ -6,6 +6,9 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[features]
+pi-insert-acceptance = []
+
 [build-dependencies]
 tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 

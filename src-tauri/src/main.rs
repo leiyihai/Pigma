@@ -16,8 +16,6 @@ mod effects;
 #[cfg(target_os = "linux")]
 mod electron;
 mod emoji_picker;
-#[cfg(windows)]
-mod figma_scheme;
 mod frame_colors;
 #[cfg(windows)]
 mod frame;
@@ -38,6 +36,11 @@ mod new_home;
 mod notifications;
 mod objects;
 mod page_avatars;
+#[cfg(windows)]
+mod pi_panel;
+#[cfg(windows)]
+mod pi_rpc;
+mod pigma_image_tools;
 mod plugins;
 mod presence;
 mod preview;
@@ -213,11 +216,11 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
 /// Undoes what Ligma started or borrowed, before it quits. Also run when an
 /// update's installer quits Ligma
 fn shut_down(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    pi_panel::shut_down(app);
     if let Some(mut agent) = app.state::<FontAgent>().0.lock().unwrap().take() {
         let _ = agent.kill();
     }
-    #[cfg(windows)]
-    figma_scheme::restore();
     #[cfg(target_os = "linux")]
     desktop_entry::restore();
 }
@@ -233,6 +236,19 @@ fn engine() -> tauri_runtime_electron::Electron {
 #[cfg(not(target_os = "linux"))]
 fn engine() -> tauri_runtime_wry::Wry {
     tauri_runtime_wry::Wry::default()
+}
+
+fn pi_panel_ipc_guard(
+    handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        #[cfg(windows)]
+        if invoke.message.webview().label() == pi_panel::LABEL {
+            invoke.resolver.reject("The Pi draft has no IPC");
+            return true;
+        }
+        handler(invoke)
+    }
 }
 
 fn main() {
@@ -275,16 +291,11 @@ fn main() {
                 )
                 .build(),
         )
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
         .on_menu_event(|app, event| {
             let _ = match event.id().as_ref() {
                 "new-tab" => tabs::new_tab(app),
                 "settings" => settings::open_window(app),
-                "check-for-updates" => {
-                    updater::check_now(app);
-                    Ok(())
-                }
                 "report-problem" => {
                     report::open(app, None);
                     Ok(())
@@ -297,7 +308,7 @@ fn main() {
                 _ => Ok(()),
             };
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(pi_panel_ipc_guard(tauri::generate_handler![
             tabs::tab_bar_ready,
             tabs::select_tab,
             tabs::close_tab,
@@ -310,13 +321,11 @@ fn main() {
             tabs::drag_tab_ended,
             tabs::set_split_ratio,
             tabs::window_control,
-            tabs::update_now,
             settings::get_settings,
             settings::get_theme,
             interface_font::get_interface_fonts,
             settings::update_settings,
             settings::get_version,
-            settings::check_for_updates,
             settings::report_problem,
             app_icon::set_app_icon,
             models::get_model,
@@ -328,7 +337,6 @@ fn main() {
             mcp_bridge::copy_mcp_config,
             mcp_bridge::get_mcp_config,
             mcp_clients::get_mcp_clients,
-            mcp_clients::set_mcp_client,
             plugins::import_plugin,
             plugins::set_plugin_enabled,
             plugins::remove_plugin,
@@ -350,20 +358,13 @@ fn main() {
             prompt::prompt_answer,
             prompt::prompt_open_setting,
             whats_new::get_releases,
-        ])
+        ]))
         .setup(|app| {
             report::catch_panics(app.handle());
             #[cfg(target_os = "macos")]
             wkwebview::disable_screen_time();
             app.manage(FontAgent(Mutex::new(start_font_agent())));
             app.manage(auth::Pending::default());
-            // A sign-in cut short by a crash may still have Figma's
-            // `figma://` borrowed
-            #[cfg(windows)]
-            {
-                figma_scheme::restore();
-                figma_scheme::claim_if_free();
-            }
             // Before settings::load writes the settings file on first launch
             whats_new::init(app.handle());
             let settings = settings::load(app.handle());
@@ -384,13 +385,10 @@ fn main() {
             effects::init(&settings);
             game_mode::init(&settings);
             notifications::init(&settings);
-            mcp_bridge::init(&settings);
             app.manage(tabs::Tabs::new(&settings));
             app.manage(presence::start(app.handle(), &settings));
-            updater::start(app.handle());
             game_mode::start(app.handle());
             notifications::start(app.handle());
-            mcp_bridge::start(app.handle());
 
             let window = tabs::build_window(app.handle(), tabs::MAIN, tauri::LogicalSize::new(1440.0, 900.0), true)?;
             let handle = app.handle().clone();
@@ -398,23 +396,61 @@ fn main() {
                 // Ligma's other windows go with it: other windows' tabs, the
                 // hidden tab menu, preview or emoji picker window, a prompt or settings
                 // would keep the app running
-                if let WindowEvent::Destroyed = event {
-                    tabs::close_other_windows(&handle);
-                    tab_menu::close(&handle);
-                    preview::close(&handle);
-                    launcher::close(&handle);
-                    emoji_picker::close(&handle);
-                    split::close(&handle);
-                    prompt::close_all(&handle);
-                    settings::close(&handle);
+                match event {
+                    #[cfg(windows)]
+                    WindowEvent::CloseRequested { api, .. } => {
+                        match pi_panel::on_main_close_requested(&handle) {
+                            pi_panel::CloseDecision::AllowClose => {}
+                            pi_panel::CloseDecision::PreventDuplicate => {
+                                api.prevent_close();
+                            }
+                            pi_panel::CloseDecision::PromptUser => {
+                                api.prevent_close();
+                                let app_cb = handle.clone();
+                                prompt::show(
+                                    &handle,
+                                    "停止正在运行的 Pi 任务并退出？",
+                                    "当前有正在运行的 Pi 任务，退出会停止该任务。",
+                                    &["取消", "停止并退出"],
+                                    move |choice| {
+                                        if pi_panel::on_exit_prompt_choice(&app_cb, choice) {
+                                            let app_shutdown = app_cb.clone();
+                                            std::thread::spawn(move || {
+                                                pi_panel::shut_down(&app_shutdown);
+                                                if let Some(main_window) = app_shutdown.get_window(tabs::MAIN) {
+                                                    let _ = main_window.destroy();
+                                                } else {
+                                                    app_shutdown.exit(0);
+                                                }
+                                            });
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    WindowEvent::Destroyed => {
+                        tabs::close_other_windows(&handle);
+                        tab_menu::close(&handle);
+                        preview::close(&handle);
+                        launcher::close(&handle);
+                        emoji_picker::close(&handle);
+                        split::close(&handle);
+                        prompt::close_all(&handle);
+                        settings::close(&handle);
+                    }
+                    _ => {}
                 }
             });
 
             tabs::apply_scale(app.handle());
             tabs::restore(app.handle(), &settings)?;
+            #[cfg(windows)]
+            if let Err(error) = pi_panel::init(&window) {
+                log::warn!("Couldn't create the Pi panel: {error}");
+            }
             // Once there's a window to show it over
             report::offer_last_crash(app.handle());
-            updater::offer_last_failure(app.handle());
             whats_new::offer(app.handle());
             // Started by a `figma://` link
             #[cfg(any(windows, target_os = "linux"))]
@@ -452,10 +488,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Ligma")
         .run(|app, event| match event {
-            RunEvent::Exit => {
-                shut_down(app);
-                updater::install_on_quit(app);
-            }
+            RunEvent::Exit => shut_down(app),
             // A link a second Ligma was started with, on Linux
             #[cfg(target_os = "linux")]
             RunEvent::Opened { urls } => {

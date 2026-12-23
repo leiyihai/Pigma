@@ -19,7 +19,46 @@ fn main() {
     if os == "linux" {
         copy_electron();
     }
+    stage_pigma_image_tools();
     tauri_build::build()
+}
+
+// Single-source image-tools artifacts built from MyFigma's `tools/figma-tools/`
+// by `tools/ligma-pi-panel/prepare-image-tools.mjs`. When absent (for example
+// during a clean patch check without pre-staged artifacts), write safe stubs so
+// `include_str!` in `pigma_image_tools.rs` still compiles.
+const PIGMA_IMAGE_TOOLS_FILES: [(&str, &str); 5] = [
+    ("matting-core.js", "/* pigma-image-tools stub: matting-core.js */\n"),
+    ("image-matting-code.js", "/* pigma-image-tools stub: image-matting-code.js */\n"),
+    ("image-matting-ui.html", "<!doctype html><html><body></body></html>\n"),
+    ("nine-slice-code.js", "/* pigma-image-tools stub: nine-slice-code.js */\n"),
+    ("nine-slice-ui.html", "<!doctype html><html><body></body></html>\n"),
+];
+
+fn stage_pigma_image_tools() {
+    use std::path::PathBuf;
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("pigma-image-tools");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    println!("cargo:rerun-if-env-changed=PIGMA_IMAGE_TOOLS_DIR");
+    let gen_dir = manifest.join("gen/pigma-image-tools");
+    let bundled_dir = manifest.join("bundled-image-tools");
+    let src_dir = std::env::var_os("PIGMA_IMAGE_TOOLS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| if gen_dir.is_dir() { gen_dir } else { bundled_dir });
+    println!("cargo:rerun-if-changed={}", src_dir.display());
+    for (file, stub) in PIGMA_IMAGE_TOOLS_FILES {
+        let src = src_dir.join(file);
+        println!("cargo:rerun-if-changed={}", src.display());
+        let dst = out_dir.join(file);
+        if src.is_file() {
+            std::fs::copy(&src, &dst)
+                .unwrap_or_else(|e| panic!("copying {}: {e}", src.display()));
+        } else {
+            std::fs::write(&dst, stub)
+                .unwrap_or_else(|e| panic!("writing stub {}: {e}", dst.display()));
+        }
+    }
 }
 
 // Ligma's windows on Linux are Electron's (src/electron.rs), the version

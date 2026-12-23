@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Settings</title>
+<title>Pigma 设置</title>
 <!-- Settings window (Ligma > Settings…). Edits settings.json through
      `get_settings` / `update_settings` in src-tauri/src/settings.rs; each
      change is saved and applied right away. Each category has its own
@@ -657,6 +657,7 @@
 <script src="font.js"></script>
 </head>
 <body>
+<script src="pigma-zh.js" defer></script>
 <header data-tauri-drag-region>
   <h1>Settings</h1>
   <button id="close" title="Close" aria-label="Close">
@@ -728,8 +729,8 @@
     <section>
       <h2>Home</h2>
       <label class="row" data-keywords="start file browser recents starred drafts">
-        <span class="label">Ligma's home page
-          <div class="hint">A faster home of Ligma's own, with starred files, Recents and search</div>
+        <span class="label">Pigma 主页
+          <div class="hint">快速查看已加星标的文件、最近打开的文件，并搜索项目</div>
         </span>
         <input type="checkbox" class="switch" id="new-home">
       </label>
@@ -767,7 +768,7 @@
       <h2>Interface</h2>
       <div class="row" data-keywords="zoom size bigger smaller larger text">
         <span class="label">Interface scale
-          <div class="hint">Zooms Figma and Ligma's windows together</div>
+          <div class="hint">同时缩放 Figma 界面和 Pigma 窗口</div>
         </span>
         <span class="stepper">
           <button class="icon-button" id="scale-down" title="Smaller" aria-label="Smaller">
@@ -781,13 +782,13 @@
       </div>
       <div class="row" id="interface-font-row" data-keywords="font typeface typography text google fonts inter installed">
         <span class="label">Font
-          <div class="hint">For Figma's interface and Ligma's windows, not your designs</div>
+          <div class="hint">仅应用到 Figma 界面和 Pigma 窗口，不改变设计稿</div>
         </span>
         <button type="button" class="picker font-picker" id="interface-font" aria-haspopup="dialog" aria-expanded="false"><span class="picker-label"></span><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m5.5 7 2.5 2.5L10.5 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
       <label class="row" id="system-title-bar-row" data-keywords="window decorations frame kde gnome titlebar" hidden>
         <span class="label">Use system title bar
-          <div class="hint">In new windows, and after Ligma restarts</div>
+          <div class="hint">重新启动 Pigma 或打开新窗口后生效</div>
         </span>
         <input type="checkbox" class="switch" id="system-title-bar">
       </label>
@@ -814,7 +815,7 @@
           <span class="hint" id="app-icon-hint">In the Dock and Finder, and kept after updates</span>
           <span class="hint" id="app-icon-error" role="alert" hidden></span>
         </span>
-        <button class="button" id="app-icon-reset">Use Ligma's icon</button>
+        <button class="button" id="app-icon-reset">使用 Pigma 图标</button>
       </div>
     </section>
     <div id="app-icon-collections"></div>
@@ -1222,7 +1223,7 @@
     <section>
       <h2>Updates</h2>
       <div class="row" data-keywords="version upgrade">
-        <span class="label"><span id="version">Ligma</span>
+        <span class="label"><span id="version">Pigma</span>
           <div class="hint">Checked on launch and every 6 hours</div>
         </span>
         <button class="button" id="check-updates">Check for Updates</button>
@@ -2400,7 +2401,7 @@
   });
 
   invoke("get_version").then((version) => {
-    if (version) $("version").textContent = `Ligma ${version}`;
+    if (version) $("version").textContent = `Pigma ${version}`;
   });
 
   // Development plugins (src-tauri/src/plugins.rs)
@@ -2469,7 +2470,7 @@
       hint = "Files connect once they're open in a tab";
     } else if (status.on && status.refused) {
       text = "The MCP server is another version";
-      hint = `Ligma needs Figwright ${status.version}. Update your AI tool below, then restart it`;
+      hint = `Pigma 需要 Figwright ${status.version}。请更新 AI 工具配置后重新启动`;
     } else if (status.on && status.connected === 0) {
       text = "Waiting for the MCP server";
       hint = "Your AI tool starts it once it's added there";
