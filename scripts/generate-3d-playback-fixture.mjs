@@ -10,7 +10,8 @@ const chunks = [];
 const bufferViews = [];
 const accessors = [];
 let byteLength = 0;
-function accessor(values, componentType, type, width, options = {}, target) {
+function accessor(values, componentType, type, options = {}, target) {
+  const width = { SCALAR: 1, VEC3: 3, VEC4: 4, MAT4: 16 }[type];
   const size = { 5121: 1, 5123: 2, 5126: 4 }[componentType];
   const data = Buffer.alloc(values.length * size);
   values.forEach((value, i) => {
@@ -30,17 +31,17 @@ function accessor(values, componentType, type, width, options = {}, target) {
 // The upper half swings around the middle row; the lower half stays put
 const POSITION = accessor([
   -0.28, -1, 0, 0.28, -1, 0, -0.28, 0, 0, 0.28, 0, 0, -0.28, 1, 0, 0.28, 1, 0,
-], 5126, 'VEC3', 3, { min: [-0.28, -1, 0], max: [0.28, 1, 0] }, 34962);
-const NORMAL = accessor(Array.from({ length: 6 }, () => [0, 0, 1]).flat(), 5126, 'VEC3', 3, {}, 34962);
-const JOINTS_0 = accessor(Array.from({ length: 6 }, (_, i) => [i < 4 ? 0 : 1, 0, 0, 0]).flat(), 5121, 'VEC4', 4, {}, 34962);
-const WEIGHTS_0 = accessor(Array.from({ length: 6 }, () => [1, 0, 0, 0]).flat(), 5126, 'VEC4', 4, {}, 34962);
-const indices = accessor([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4], 5123, 'SCALAR', 1, {}, 34963);
+], 5126, 'VEC3', { min: [-0.28, -1, 0], max: [0.28, 1, 0] }, 34962);
+const NORMAL = accessor(Array.from({ length: 6 }, () => [0, 0, 1]).flat(), 5126, 'VEC3', {}, 34962);
+const JOINTS_0 = accessor(Array.from({ length: 6 }, (_, i) => [i < 4 ? 0 : 1, 0, 0, 0]).flat(), 5121, 'VEC4', {}, 34962);
+const WEIGHTS_0 = accessor(Array.from({ length: 6 }, () => [1, 0, 0, 0]).flat(), 5126, 'VEC4', {}, 34962);
+const indices = accessor([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4], 5123, 'SCALAR', {}, 34963);
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-const inverseBindMatrices = accessor([...identity, ...identity], 5126, 'MAT4', 16);
-const input = accessor([0, 0.5, 1, 1.5, 2], 5126, 'SCALAR', 1, { min: [0], max: [2] });
+const inverseBindMatrices = accessor([...identity, ...identity], 5126, 'MAT4');
+const input = accessor([0, 0.5, 1, 1.5, 2], 5126, 'SCALAR', { min: [0], max: [2] });
 const outputRotation = accessor(
   [0, 1, 0, -1, 0].flatMap((sign) => [0, 0, sign * Math.sin(Math.PI / 8), sign ? Math.cos(Math.PI / 8) : 1]),
-  5126, 'VEC4', 4,
+  5126, 'VEC4',
 );
 
 const json = Buffer.from(JSON.stringify({

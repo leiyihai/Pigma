@@ -43,10 +43,11 @@ function fixture(packed) {
   native.width = 1800;
   native.height = 600;
   const listeners = new Set();
+  const models = [];
   const page = {
     id: 'page', type: 'PAGE', selection: [],
     backgrounds: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }],
-    findAllWithCriteria: () => [model],
+    findAllWithCriteria: () => models,
     on(type, callback) { if (type === 'nodechange') listeners.add(callback); },
     off(type, callback) { if (type === 'nodechange') listeners.delete(callback); },
   };
@@ -91,6 +92,27 @@ function fixture(packed) {
   const model = rect('model', 0, 0, 500, 160, '#f00', [{ type: 'IMAGE', imageHash: 'saved', scaleMode: 'FILL' }]);
   const data = { '3d': JSON.stringify({ model: 'triangle', animPlay: true, animation: 0, hash: 'saved', size: [500, 160], shading: 'unlit', rx: 0, ry: 0 }), '3d-model': '1', '3d-model-0': packed };
   model.getSharedPluginData = (_, key) => data[key] || '';
+  models.push(model);
+  const extras = [];
+  window.addModel = (id, x, y, width = 60, height = 60) => {
+    const layer = rect(id, x, y, width, height, '#f00', model.fills);
+    layer.getSharedPluginData = (_, key) => key === '3d' ? JSON.stringify({ ...JSON.parse(data[key]), size: [width, height] }) : data[key] || '';
+    const stripe = rect(id + '-stripe', x + 8, y, 1, 15, '#000', [solid(0, 0, 0)]);
+    for (const node of [layer, stripe]) node.parent = page;
+    page.children.push(layer, stripe);
+    models.push(layer);
+    extras.push(layer, stripe);
+    change(layer, 'children');
+    return { layer, stripe };
+  };
+  window.editModel = (layer) => {
+    page.selection = [layer];
+    const { x, y } = layer.absoluteBoundingBox;
+    native.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, button: 0, detail: 2, clientX: (x + 10) * viewport.zoom, clientY: (y + 10) * viewport.zoom,
+    }));
+  };
+  window.clearSelection = () => { page.selection = []; };
   const front = rect('front', 240, 0, 0.5, 80, '#000', [solid(0, 0, 0)]);
   const back = rect('back', 16, 0, 0.5, 80, '#000', [solid(0, 0, 0)]);
   const frost = rect('frost', 0, 152, 500, 8, '#ff0', [solid(1, 1, 0)]);
@@ -112,8 +134,10 @@ function fixture(packed) {
     ctx.resetTransform();
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, native.width, native.height);
-    ctx.scale(z, z);
-    for (const n of [back, model, front]) {
+    const { x: vx, y: vy } = viewport.bounds;
+    ctx.setTransform(z, 0, 0, z, -vx * z, -vy * z);
+    for (const n of [back, model, front, ...extras]) {
+      if (!n.visible) continue;
       ctx.fillStyle = n.color;
       const { x, y, width, height } = n.absoluteBoundingBox;
       if (n === model) ctx.fillRect(x, y, width, frame.height);
@@ -130,7 +154,7 @@ function fixture(packed) {
       ctx.drawImage(native, 0, 0);
       ctx.filter = 'none';
       ctx.fillStyle = 'rgba(255,255,0,0.4)';
-      ctx.fillRect(x * z, y * z, width * z, height * z);
+      ctx.fillRect((x - vx) * z, (y - vy) * z, width * z, height * z);
       ctx.restore();
     }
   };
@@ -139,11 +163,15 @@ function fixture(packed) {
     drawNative();
     for (const listener of listeners) listener({ nodeChanges: [{ type: 'PROPERTY_CHANGE', node, properties: [property] }] });
   };
-  window.pauseFront = () => {
-    front.started = false;
-    front.hold = new Promise(resolve => window.releaseFront = () => { front.hold = null; resolve(); });
+  window.holdExport = (node) => {
+    node.started = false;
+    let done;
+    node.hold = new Promise(resolve => { done = resolve; });
+    return () => { node.hold = null; done(); };
   };
-  Object.assign(window, { front, back, model, outer, viewport });
+  window.pauseFront = () => { window.releaseFront = holdExport(front); };
+  window.unknownChange = () => { for (const listener of listeners) listener({}); };
+  Object.assign(window, { front, back, model, outer, frost, viewport });
   drawNative();
 }
 
@@ -167,10 +195,15 @@ try {
     const receive = ({ data }) => {
       const message = JSON.parse(data);
       if (message.id !== request) return;
+      clearTimeout(timeout);
       socket.removeEventListener('message', receive);
       if (message.error) reject(new Error(JSON.stringify(message.error)));
       else resolve(message.result);
     };
+    const timeout = setTimeout(() => {
+      socket.removeEventListener('message', receive);
+      reject(new Error(`No DevTools response to ${method} (${request})`));
+    }, 10000);
     socket.addEventListener('message', receive);
     socket.send(JSON.stringify({ id: request, method, params }));
   });
@@ -182,12 +215,15 @@ try {
   await call('Emulation.setDeviceMetricsOverride', { width: 1600, height: 450, deviceScaleFactor: 1, mobile: false });
   await run(`(${fixture})(${JSON.stringify(packedModel())})`);
   const pixel = async (...points) => {
-    const { data } = await call('Page.captureScreenshot');
+    const x = Math.min(...points.map(([x]) => x)), y = Math.min(...points.map(([, y]) => y));
+    const width = 1 + Math.max(...points.map(([x]) => x)) - x;
+    const height = 1 + Math.max(...points.map(([, y]) => y)) - y;
+    const { data } = await call('Page.captureScreenshot', { clip: { x, y, width, height, scale: 1 } });
     return run(`(async () => {
       const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${JSON.stringify(data)}), c => c.charCodeAt(0))]));
       const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d');
       ctx.drawImage(img, 0, 0);
-      return ${JSON.stringify(points)}.map(([x,y]) => [...ctx.getImageData(x,y,1,1).data].slice(0,3));
+      return ${JSON.stringify(points)}.map(([x,y]) => [...ctx.getImageData(x-${x},y-${y},1,1).data].slice(0,3));
     })()`);
   };
   const red = [255, 0, 0], white = [255, 255, 255], black = [0, 0, 0];
@@ -245,8 +281,16 @@ try {
   await waitFor(() => shows([10, 20], red), 'failed export must restore the baked frame');
   await sleep(350);
   assert.deepEqual(await pixel([10, 20], [960, 20]), [red, cyan], 'export failure must not expose a partial composite');
-  await run(`front.fail = false; change()`);
-  await waitFor(() => shows([10, 20], white), 'a fresh complete snapshot must resume playback');
+  await run('front.fail = false');
+  await waitFor(() => shows([10, 20], white), 'a transient export failure must retry without a document edit');
+  await run(`pauseFront(); change(); window.releaseOld = releaseFront`);
+  await waitFor(() => run('front.started'), 'the export to supersede did not start');
+  await run(`front.hold = null; front.color = '#0f0'; change()`);
+  await waitFor(() => shows([10, 20], white), 'new demand must recover while its predecessor remains stuck');
+  assert.ok(await shows([960, 20], green), 'only the new pixels may be displayed');
+  await run('releaseOld()');
+  await sleep(250);
+  assert.ok(await shows([960, 20], green), 'late stale pixels must not replace the new snapshot');
   await run(`front.color = '#000'; front.effects = [{ type: 'LAYER_BLUR', radius: 2, visible: true }];
     front.absoluteRenderBounds = { x: 234, y: -6, width: 12.5, height: 92 }; change(front, 'effects')`);
   await waitFor(() => shows([10, 20], white), 'an independently exported layer blur must not stop animation');
@@ -264,6 +308,16 @@ try {
   assert.deepEqual(await pixel([10, 20], [960, 20]), [red, cyan], 'an in-flight layer-blur PNG cannot replace the native frame after switching to background blur');
   await run(`front.effects = []; change(front, 'effects'); viewport.zoom = 2; placeFrost(152)`);
   await waitFor(() => shows([10, 20], white), 'page-level blur well outside the clipped replacement must not stop playback');
+  const beforeDistantEdit = await run('[back.exports, front.exports]');
+  await run(`pauseFront(); frost.color = '#f80'; change(frost, 'fills')`);
+  await sleep(350);
+  assert.ok(await shows([10, 20], white), 'a well-scoped edit outside the composite must not interrupt playback');
+  assert.deepEqual(await run('[back.exports, front.exports]'), beforeDistantEdit, 'unrelated paint edits do not export the cached layers again');
+  await run('unknownChange()');
+  await waitFor(() => run('front.started'), 'an unrecognized host notification must refresh the snapshot');
+  assert.ok(await shows([10, 20], red), 'an unrecognized change cannot keep showing a potentially stale composite');
+  await run('releaseFront()');
+  await waitFor(() => shows([10, 20], white), 'playback resumes after the conservative refresh');
   await run('placeFrost(113)');
   await waitFor(() => shows([10, 20], red), 'a nearby background blur above the clipped frame must not sample the baked model during playback');
   const frostPixels = [[10, 20], [480, 20], [800, 140], [800, 230], [800, 250]];
@@ -276,19 +330,104 @@ try {
   assert.deepEqual(await pixel([10, 20], [800, 102]), await run('nativePixels([[10,20],[800,102]])'), 'overlapping background blur on a higher stacking level also falls back');
   await run('placeFrost(152)');
   await waitFor(() => shows([10, 20], white), 'playback resumes when the background blur leaves the affected area');
+  await run(`frost.effects = [{ type: 'GLASS', radius: 4, visible: true }]; change(frost, 'effects')`);
+  await sleep(350);
+  assert.ok(await shows([10, 20], white), 'distant glass with known render bounds must not halt playback');
+  await run('placeFrost(50)');
+  await waitFor(() => shows([10, 20], red), 'overlapping glass must preserve the native composite');
+  await run('placeFrost(152)');
+  await waitFor(() => shows([10, 20], white), 'playback resumes when glass moves away');
   await run(`outer.effects = [{ type: 'LAYER_BLUR', radius: 2, visible: true }]; change(outer, 'effects')`);
   await waitFor(() => shows([10, 20], red), 'layer blur on an ancestor containing the live model cannot be baked independently');
   await sleep(350);
   assert.ok(await shows([10, 20], red), 'the ancestor effect keeps playback static after snapshots settle');
   await run(`outer.effects = [{ ...outer.effects[0], visible: false }]; change(outer, 'effects')`);
   await waitFor(() => shows([10, 20], white), 'a hidden ancestor effect does not block playback');
+  await run(`front.color = '#000'; viewport.bounds.x = 0.125; model.width = model.absoluteBoundingBox.width = model.absoluteRenderBounds.width = 499.75;
+    for (const stripe of [back, front]) {
+      stripe.absoluteBoundingBox.x = stripe.absoluteRenderBounds.x = stripe.absoluteTransform[0][2] += 0.125;
+      stripe.width = stripe.absoluteBoundingBox.width = stripe.absoluteRenderBounds.width = 0.75;
+    }
+    change(model, 'width')`);
+  await waitFor(() => shows([10, 20], white), 'fractional geometry should still play');
+  const fractional = [[479, 20], [480, 20], [481, 20], [482, 20]];
+  const nativeFractional = await run(`nativePixels(${JSON.stringify(fractional)})`);
+  assert.deepEqual(nativeFractional[1], black, 'the fixture has a full pixel next to a fractional edge');
+  const playedFractional = await pixel(...fractional);
+  assert.deepEqual(playedFractional[1], black, 'fractional PNG padding and viewport phase must not soften the full pixel');
+  assert.deepEqual(playedFractional[0], white, 'fractional alignment must not shift the stripe onto its left neighbor');
+  const beforeOversize = await run('[back.exports, front.exports]');
+  await run(`window.smallBounds = back.absoluteRenderBounds;
+    back.absoluteRenderBounds = { ...smallBounds, width: 5000 }; change(back, 'width')`);
+  await waitFor(() => shows([10, 20], red), 'oversized uncroppable content retains the native frame');
+  await sleep(350);
+  assert.deepEqual(await run('[back.exports, front.exports]'), beforeOversize, 'oversized siblings are rejected before starting an export');
+  await run(`back.absoluteRenderBounds = smallBounds; change(back, 'width')`);
+  await waitFor(() => shows([10, 20], white), 'playback resumes when the full-density export fits');
+  await run(`window.other = addModel('other', 540, 10); void 0`);
+  await waitFor(() => shows([1100, 30], white), 'the second model did not start playback');
+  const beforeEditor = await run('[back.exports, front.exports]');
+  await run('editModel(other.layer)');
+  await waitFor(() => run(`!!document.querySelector('[data-ligma-3d="panel"]')`), 'the other model editor did not open');
+  await sleep(350);
+  assert.ok(await shows([10, 20], white), 'opening a distant editor must not freeze unrelated playback');
+  const editingPose = await bluePixels();
+  await waitFor(async () => {
+    const row = await bluePixels();
+    return row.includes('B') && row !== editingPose;
+  }, 'the model must continue animating while the other editor is open');
+  assert.deepEqual(await run('[back.exports, front.exports]'), beforeEditor, 'opening a distant editor does not rebuild the composite');
+  await run(`const edited = other.layer; edited.absoluteBoundingBox.x = edited.absoluteRenderBounds.x = edited.absoluteTransform[0][2] = 220;
+    change(edited, 'x')`);
+  await waitFor(() => shows([10, 20], red), 'an overlapping editor still needs the native canvas behind it');
+  await run('clearSelection()');
+  await waitFor(() => run(`!document.querySelector('[data-ligma-3d="panel"]')`), 'the other editor did not close');
+  await run(`other.layer.visible = false; change(other.layer, 'visible');
+    window.first = addModel('first', 520, 10); window.second = addModel('second', 600, 10);
+    window.abandoned = addModel('abandoned', 680, 10); window.wanted = addModel('wanted', 520, 90);
+    abandoned.layer.visible = wanted.layer.visible = false; change(wanted.layer, 'visible');
+    window.releaseFirst = holdExport(first.stripe); window.releaseSecond = holdExport(second.stripe)`);
+  await waitFor(() => run('first.stripe.started && second.stripe.started'), 'two held exports did not start');
+  await run(`abandoned.layer.visible = wanted.layer.visible = true; change(abandoned.layer, 'visible'); change(wanted.layer, 'visible')`);
+  await sleep(1000);
+  assert.deepEqual(await run('[abandoned.stripe.exports ?? 0, wanted.stripe.exports ?? 0]'), [0, 0], 'the page may not launch more exports while its capture slots are occupied');
+  await run(`abandoned.layer.visible = first.layer.visible = false; change(abandoned.layer, 'visible'); change(first.layer, 'visible'); releaseFirst()`);
+  await waitFor(() => run('wanted.stripe.exports > 0'), 'current demand did not get the freed capture slot');
+  await waitFor(() => shows([1045, 186], white), 'the surviving demand must display its complete snapshot');
+  assert.equal(await run('abandoned.stripe.exports ?? 0'), 0, 'abandoned demand must not run later from a backlog');
+  await run(`releaseSecond();
+    for (const node of [model, frost, first.layer, second.layer, wanted.layer]) node.visible = false;
+    window.bigLeft = addModel('bigLeft', -1700, 0, 2000, 500);
+    window.bigRight = addModel('bigRight', 360, 0, 2000, 500);
+    for (const { layer, stripe } of [bigLeft, bigRight]) stripe.absoluteRenderBounds = { ...layer.absoluteBoundingBox };
+    bigRight.layer.visible = false; change(bigRight.layer, 'visible');
+    window.releaseBig = holdExport(bigLeft.stripe)`);
+  await waitFor(() => run('bigLeft.stripe.started'), 'the first large snapshot did not start');
+  await run('bigRight.layer.visible = true; change(bigRight.layer, "visible")');
+  await sleep(1000);
+  assert.ok(await shows([740, 20], red), 'the second large model retains its native frame under shared raster pressure');
+  assert.equal(await run('bigRight.stripe.exports ?? 0'), 0, 'concurrency alone must not admit a second capture over the shared pixel budget');
+  await run('bigLeft.layer.visible = false; change(bigLeft.layer, "visible")');
+  await waitFor(() => shows([740, 20], white), 'a canceled snapshot must release its surfaces even while its host export is stuck');
+  await run('releaseBig(); bigLeft.layer.visible = true; change(bigLeft.layer, "visible")');
+  await sleep(1000);
+  assert.ok(await shows([20, 20], red), 'a ready snapshot also counts toward the shared budget');
+  assert.equal(await run('bigLeft.stripe.exports'), 1, 'a ready snapshot prevents a capture that would exceed the pixel budget');
+  await run('bigRight.layer.visible = false; change(bigRight.layer, "visible")');
+  await waitFor(() => shows([20, 20], white), 'discarding a ready snapshot makes its budget available to the current model');
   assert.deepEqual(await run('model.fills'), [{ type: 'IMAGE', imageHash: 'saved', scaleMode: 'FILL' }]);
-  console.log('Closed-panel playback: sharp detail, animation, clipping, cache reuse, layer blur and native fallback passed');
+  console.log('Canvas playback: pixels, animation, clipping, change scoping, retries, editor isolation and shared raster limits passed');
 } finally {
-  socket?.close();
-  if (browser.pid) {
-    browser.kill();
-    await exited;
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ id: 0, method: 'Browser.close' }));
+    await Promise.race([exited, sleep(1500)]);
   }
+  socket?.close();
+  if (browser.pid && browser.exitCode === null) {
+    browser.kill();
+    await Promise.race([exited, sleep(1500)]);
+  }
+  browser.stdout.destroy();
+  browser.stderr.destroy();
   await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

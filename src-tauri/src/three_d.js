@@ -25,7 +25,7 @@
     }
   };
   const mainCanvas = () =>
-    [...document.querySelectorAll('canvas:not([data-ligma-3d="live-picture"] canvas)')].reduce(
+    [...document.querySelectorAll('canvas:not([data-ligma-3d="live-picture"] canvas, [data-ligma-3d="live-raster"])')].reduce(
       (best, canvas) => (canvas.offsetWidth * canvas.offsetHeight > (best ? best.offsetWidth * best.offsetHeight : 0) ? canvas : best),
       null,
     );
@@ -7009,7 +7009,7 @@
   const liveEffects = (node) => (node.effects ?? []).filter((effect) => effect.visible !== false);
   const liveNormalBlend = (node) => !node.isMask && [undefined, "NORMAL", "PASS_THROUGH"].includes(node.blendMode);
   const livePlain = (node) => liveNormalBlend(node) && !liveEffects(node).length;
-  const liveSquare = (node) => [node.cornerRadius, node.topLeftRadius, node.topRightRadius, node.bottomLeftRadius, node.bottomRightRadius]
+  const liveHasSquareCorners = (node) => [node.cornerRadius, node.topLeftRadius, node.topRightRadius, node.bottomLeftRadius, node.bottomRightRadius]
     .every((radius) => radius === undefined || radius === 0);
   const liveVisible = (node) => !node.removed && node.visible !== false && node.opacity !== 0;
   const liveExportable = (node, hasRenderBounds) => {
@@ -7030,11 +7030,15 @@
       if (!bounds) return true;
       const box = intersectRect(bounds, clip);
       if (box.width <= 0 || box.height <= 0) continue;
+      if (effect.type === "GLASS") {
+        if (rectsOverlap(area, box)) return true;
+        continue;
+      }
       // Allow for the blur kernel's halo, not just the bounds of the frosted shape
       const [[a, c], [b, d]] = node.absoluteTransform;
       const radius = Math.max(effect.radius, effect.startRadius ?? 0);
       const pad = 3 * radius * Math.max(1, Math.abs(a) + Math.abs(c), Math.abs(b) + Math.abs(d));
-      if (effect.type === "GLASS" || !Number.isFinite(pad) || rectsOverlap(area, {
+      if (!Number.isFinite(pad) || rectsOverlap(area, {
         x: box.x - pad, y: box.y - pad, width: box.width + 2 * pad, height: box.height + 2 * pad,
       })) return true;
     }
@@ -7049,7 +7053,7 @@
   const liveStack = (page, player) => {
     const { node, settings } = player;
     const fills = livePaints(node.fills);
-    if (node.type !== "RECTANGLE" || fitGrowth(settings) !== 1 || !liveAxisAligned(node) || !livePlain(node) || !liveSquare(node)
+    if (node.type !== "RECTANGLE" || fitGrowth(settings) !== 1 || !liveAxisAligned(node) || !livePlain(node) || !liveHasSquareCorners(node)
       || (node.opacity ?? 1) !== 1 || livePaints(node.strokes ?? []).length || fills.length !== 1) return null;
     const [fill] = fills;
     if (fill.type !== "IMAGE" || fill.imageHash !== settings.hash || fill.scaleMode !== "FILL" || (fill.opacity ?? 1) !== 1
@@ -7096,7 +7100,7 @@
       if (parent.type !== "PAGE") {
         const box = parent.absoluteBoundingBox;
         if (!["FRAME", "GROUP"].includes(parent.type) || !box || !liveVisible(parent) || (parent.opacity ?? 1) !== 1
-          || !livePlain(parent) || !liveAxisAligned(parent) || !liveSquare(parent) || parent.itemReverseZIndex
+          || !livePlain(parent) || !liveAxisAligned(parent) || !liveHasSquareCorners(parent) || parent.itemReverseZIndex
           || livePaints(parent.strokes ?? []).length) return null;
         const paints = livePaints(parent.fills ?? []);
         if (paints.length > 1 || !paints.every(liveSolid)) return null;
@@ -7111,69 +7115,142 @@
       if (!add(below, children.slice(0, index), false) || !add(upper, children.slice(index + 1), true)) return null;
       above.unshift(...upper);
     }
-    return { target, base, below, above };
+    return { target, area, base, below, above, chain };
   };
 
   // Page notifications invalidate decoded snapshots, not each animation frame
   let livePage = null;
   let liveApi = null;
   let liveWatching = false;
-  let liveRevision = 0;
+  const invalidateLivePlayer = (player) => {
+    player.revision = (player.revision ?? 0) + 1;
+    if (!player.overlay) return;
+    discardLiveRaster(player.overlay);
+    player.overlay.clipAt = undefined;
+  };
   const invalidateLive = () => {
-    liveRevision++;
-    for (const { overlay } of livePlayers.values()) {
-      if (!overlay) continue;
-      overlay.layer.style.visibility = "hidden";
-      overlay.ready = null;
-      overlay.clipAt = undefined;
+    for (const player of livePlayers.values()) invalidateLivePlayer(player);
+  };
+  const livePlanSignature = ({ target, area, base, below, above, chain }) => {
+    const items = (list) => list.map(({ node, box, clip, paints }) => [node?.id, box, clip, paints?.map(liveRgb)]);
+    return JSON.stringify([target, area, liveRgb(base), items(below), items(above), chain.map(({ id }) => id)]);
+  };
+  const liveLocalProperties = new Set(["fills", "strokes", "opacity", "effects", "visible", "x", "y", "relativeTransform"]);
+  const onLiveChange = (event) => {
+    // Only skip well-formed local property changes; style, structure and unknown host events are global
+    const paths = [];
+    try {
+      const changes = event?.nodeChanges ?? event?.documentChanges;
+      if (!Array.isArray(changes) || !changes.length) return invalidateLive();
+      for (const { type, node, id, properties } of changes) {
+        if (type !== "PROPERTY_CHANGE" || !node || node.removed || (id !== undefined && id !== node.id)
+          || !Array.isArray(properties) || !properties.length || !properties.every((p) => liveLocalProperties.has(p))) return invalidateLive();
+        const path = [];
+        let at = node;
+        for (; at && at.type !== "PAGE"; at = at.parent) {
+          if (!at.id || ["COMPONENT", "COMPONENT_SET", "INSTANCE"].includes(at.type)) return invalidateLive();
+          path.push(at.id);
+        }
+        if (!path.length || !at?.id) return invalidateLive();
+        if (at.id === livePage.id) paths.push(path);
+      }
+    } catch { return invalidateLive(); }
+    if (!paths.length) return;
+    for (const player of livePlayers.values()) {
+      const snapshot = player.overlay?.ready ?? player.overlay?.pending;
+      if (snapshot && !paths.some(([id, ...ancestors]) => snapshot.chain.has(id)
+        || [id, ...ancestors].some((ancestor) => snapshot.exports.has(ancestor)))) {
+        try {
+          // Recheck exclusions: a formerly distant node may now cover or sample the model
+          const plan = liveStack(livePage, player);
+          if (plan && livePlanSignature(plan) === snapshot.signature) continue;
+        } catch {}
+      }
+      invalidateLivePlayer(player);
     }
   };
   const watchLivePage = (figma) => {
     const page = figma?.currentPage ?? null;
     if (page?.id === livePage?.id && figma === liveApi) return;
-    try { livePage?.off("nodechange", invalidateLive); } catch {}
-    try { liveApi?.off("documentchange", invalidateLive); } catch {}
+    try { livePage?.off("nodechange", onLiveChange); } catch {}
+    try { liveApi?.off("documentchange", onLiveChange); } catch {}
     try { liveApi?.off("stylechange", invalidateLive); } catch {}
     livePage = page;
     liveApi = figma;
     liveWatching = false;
     invalidateLive();
     if (!page) return;
-    try { page.on("nodechange", invalidateLive); liveWatching = true; } catch {}
-    try { figma.on("documentchange", invalidateLive); liveWatching = true; } catch {}
+    try { page.on("nodechange", onLiveChange); liveWatching = true; } catch {}
+    try { figma.on("documentchange", onLiveChange); liveWatching = true; } catch {}
     try { figma.on("stylechange", invalidateLive); } catch {}
+  };
+  const liveMeetsEditor = (target, current) => {
+    if (!current || current.node.removed) return false;
+    const bounds = nodeWorldBounds(current.node, fitGrowth(current.settings));
+    return !bounds || rectsOverlap(target, bounds) || rectsOverlap(target, current.node.absoluteRenderBounds);
   };
   const liveDemand = (figma, player) => {
     const { node, overlay } = player;
     const page = figma.currentPage;
     if (!liveWatching || page.id !== livePage?.id || !state.on || document.hidden || !overlay.layer.isConnected
-      || !overlay.canvas.isConnected || node.removed || !liveVisible(node) || edit || closing?.node === node
+      || !overlay.canvas.isConnected || node.removed || !liveVisible(node) || edit?.node.id === node.id || closing?.node.id === node.id
       || storedSettings(node) !== player.stored) return null;
-    const scale = figma.viewport.zoom * (devicePixelRatio || 1);
+    const { zoom, bounds } = figma.viewport;
+    const dpr = devicePixelRatio || 1;
+    const scale = zoom * dpr;
     const rect = node.absoluteBoundingBox;
-    if (!rect) return null;
+    if (!rect || liveMeetsEditor(rect, edit) || liveMeetsEditor(rect, closing)) return null;
     const { x, y, width, height } = rect;
-    const pixelWidth = Math.ceil(width * scale), pixelHeight = Math.ceil(height * scale);
+    // Anchor the raster to the device grid, not to the fractional model edge
+    const phase = (at) => Math.round((at - Math.floor(at)) * 1e6) % 1e6 / 1e6;
+    const [left, top] = overlay.canvasBox ?? [0, 0];
+    const px = phase((x - bounds.x) * scale + left * dpr), py = phase((y - bounds.y) * scale + top * dpr);
+    const pixelWidth = Math.ceil(width * scale + px), pixelHeight = Math.ceil(height * scale + py);
     if (!liveSurfaceFits(pixelWidth, pixelHeight)) return null;
-    const key = `${page.id}:${liveRevision}:${scale}:${x},${y},${width},${height}:${node.absoluteTransform}`;
-    return { page, key, scale, pixelWidth, pixelHeight };
+    const key = `${page.id}:${player.revision ?? 0}:${scale}:${dpr}:${x},${y},${width},${height}:${node.absoluteTransform}:${px},${py}`;
+    return { page, key, scale, pixelWidth, pixelHeight, px, py, dpr, width, height,
+      left: left + (x - bounds.x) * zoom - px / dpr,
+      top: top + (y - bounds.y) * zoom - py / dpr,
+    };
   };
-  const captureLiveStack = async ({ page, scale, pixelWidth, pixelHeight }, player, current) => {
-    const plan = liveStack(page, player);
-    if (!plan) return null;
-    const { target, base, below, above } = plan;
-    const sx = pixelWidth / target.width, sy = pixelHeight / target.height;
-    const raster = async (list, backdrop) => {
-      // Each raster is displayed directly; the model canvas never samples it
-      const canvas = document.createElement("canvas");
-      canvas.width = pixelWidth;
-      canvas.height = pixelHeight;
+  // Shared by ready snapshots, in-progress snapshots and PNG decode buffers
+  const LIVE_RASTER_PIXELS = 16_777_216;
+  const LIVE_CAPTURE_SLOTS = 2;
+  let liveRasterPixels = 0;
+  let liveCaptures = 0;
+  const discardLiveRaster = (overlay) => {
+    overlay.layer.style.visibility = "hidden";
+    overlay.pending?.cancel();
+    overlay.ready?.dispose();
+    overlay.ready = null;
+  };
+  const positionLiveRaster = (overlay, layers, { left, top }) => {
+    const x = `${left - parseFloat(overlay.layer.style.left)}px`;
+    const y = `${top - parseFloat(overlay.layer.style.top)}px`;
+    for (const canvas of [layers.bg, layers.fg]) {
+      if (!canvas) continue;
+      if (canvas.style.left !== x) canvas.style.left = x;
+      if (canvas.style.top !== y) canvas.style.top = y;
+    }
+  };
+  const livePngSize = (bytes) => {
+    if (bytes?.length >= 24) {
+      const header = new DataView(bytes.buffer, bytes.byteOffset, 24);
+      if (header.getUint32(0) === 0x89504e47 && header.getUint32(4) === 0x0d0a1a0a
+        && header.getUint32(8) === 13 && header.getUint32(12) === 0x49484452) {
+        return [header.getUint32(16), header.getUint32(20)];
+      }
+    }
+    throw new Error("Invalid layer PNG");
+  };
+  const captureLiveStack = async ({ scale, pixelWidth, pixelHeight, px, py }, { target, base, below, above }, layers, current) => {
+    const raster = async (canvas, list, backdrop) => {
       const ctx = canvas.getContext("2d", { alpha: !backdrop });
       if (backdrop) {
         ctx.fillStyle = liveRgb(base);
         ctx.fillRect(0, 0, pixelWidth, pixelHeight);
       }
-      ctx.setTransform(sx, 0, 0, sy, -target.x * sx, -target.y * sy);
+      ctx.setTransform(scale, 0, 0, scale, px - target.x * scale, py - target.y * scale);
       for (const { node, box, clip, paints } of list) {
         if (!current()) return null;
         ctx.save();
@@ -7188,14 +7265,18 @@
             ctx.fillRect(box.x, box.y, box.width, box.height);
           }
         } else {
-          const value = Math.max(scale, sx, sy);
-          if (!liveSurfaceFits(Math.ceil(box.width * value), Math.ceil(box.height * value))) return null;
-          const bytes = await node.exportAsync({ format: "PNG", contentsOnly: true, constraint: { type: "SCALE", value } });
-          if (!current() || !bytes?.length) return null;
+          const bytes = await node.exportAsync({ format: "PNG", contentsOnly: true, constraint: { type: "SCALE", value: scale } });
+          if (!current()) return null;
+          const [w, h] = livePngSize(bytes);
+          const expectedW = box.width * scale, expectedH = box.height * scale;
+          // Do not decode a bitmap larger than the reservation made from the render bounds
+          if (!liveSurfaceFits(w, h) || w > Math.ceil(expectedW) || h > Math.ceil(expectedH)
+            || expectedW - w > 1 || expectedH - h > 1) return null;
           const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
           try {
-            if (!current() || Math.abs(image.width - box.width * value) > 1 || Math.abs(image.height - box.height * value) > 1) return null;
-            ctx.drawImage(image, box.x, box.y, box.width, box.height);
+            if (!current() || image.width !== w || image.height !== h) return null;
+            // Keep PNG rounding as padding instead of stretching the whole export
+            ctx.drawImage(image, box.x, box.y, image.width / scale, image.height / scale);
           } finally {
             image.close();
           }
@@ -7204,28 +7285,104 @@
       }
       return canvas;
     };
-    const bg = await raster(below, true);
-    if (!bg || !current()) return null;
-    const fg = above.length ? await raster(above, false) : null;
-    return current() && (fg || !above.length) ? { bg, fg } : null;
+    if (!await raster(layers.bg, below, true) || !current()) return false;
+    return !layers.fg || !!await raster(layers.fg, above, false);
   };
   const prepareLiveOverlay = (figma, player, settling) => {
     const { overlay } = player;
     let demand;
     try { demand = liveDemand(figma, player); } catch {}
-    if (demand && demand.key === overlay.ready?.key) return overlay.ready;
-    overlay.layer.style.visibility = "hidden";
-    if (overlay.picture.firstChild !== overlay.model) overlay.picture.replaceChildren(overlay.model);
-    if (!demand || settling || overlay.pending || overlay.failedKey === demand.key) return null;
-    const { key } = demand;
-    const current = () => {
-      try { return player.overlay === overlay && liveDemand(figma, player)?.key === key; } catch { return false; }
+    const key = demand?.key;
+    if (demand && key === overlay.ready?.key) {
+      positionLiveRaster(overlay, overlay.ready, demand);
+      return overlay.ready;
+    }
+    if (!demand || (overlay.pending && overlay.pending.key !== key) || overlay.ready) discardLiveRaster(overlay);
+    if (!demand || settling || overlay.pending || overlay.failedKey === key || liveCaptures >= LIVE_CAPTURE_SLOTS) return null;
+    const retry = overlay.retry?.key === key ? overlay.retry : null;
+    if (retry && performance.now() < retry.at) return null;
+    if (overlay.pressure?.key === key && liveRasterPixels + overlay.pressure.pixels > LIVE_RASTER_PIXELS) return null;
+    const { page, scale, pixelWidth, pixelHeight, px, py, dpr, width, height } = demand;
+    let plan;
+    try { plan = liveStack(page, player); } catch {}
+    if (!plan) {
+      overlay.failedKey = key;
+      return null;
+    }
+    let scratchPixels = 0;
+    for (const { node, box } of [...plan.below, ...plan.above]) {
+      if (!node) continue;
+      const w = Math.ceil(box.width * scale), h = Math.ceil(box.height * scale);
+      // exportAsync has no exact region crop; do not export a downscaled sibling
+      if (!liveSurfaceFits(w, h)) {
+        overlay.failedKey = key;
+        return null;
+      }
+      scratchPixels = Math.max(scratchPixels, w * h);
+    }
+    const stackPixels = pixelWidth * pixelHeight * (plan.above.length ? 2 : 1);
+    if (liveRasterPixels + stackPixels + scratchPixels > LIVE_RASTER_PIXELS) {
+      overlay.pressure = { key, pixels: stackPixels + scratchPixels };
+      return null;
+    }
+    overlay.pressure = null;
+    liveRasterPixels += stackPixels + scratchPixels;
+    liveCaptures++;
+    const surface = () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: pixelWidth, height: pixelHeight });
+      canvas.setAttribute(ROOT, "live-raster");
+      Object.assign(canvas.style, {
+        width: `${pixelWidth / dpr}px`, height: `${pixelHeight / dpr}px`,
+        clipPath: `inset(${py / dpr}px ${(pixelWidth - px - width * scale) / dpr}px ${(pixelHeight - py - height * scale) / dpr}px ${px / dpr}px)`,
+      });
+      return canvas;
     };
-    overlay.pending = captureLiveStack(demand, player, current).catch(() => null).then((layers) => {
+    const dependencies = {
+      signature: livePlanSignature(plan),
+      chain: new Set(plan.chain.map(({ id }) => id)),
+      exports: new Set([...plan.below, ...plan.above].flatMap(({ node }) => node ? [node.id] : [])),
+    };
+    const layers = { key, ...dependencies, bg: surface(), fg: plan.above.length ? surface() : null, dispose() {
+      for (const canvas of [layers.bg, layers.fg]) if (canvas) {
+        canvas.remove();
+        canvas.width = canvas.height = 0;
+      }
+      liveRasterPixels -= stackPixels;
+    } };
+    const current = () => {
+      try { return overlay.pending === job && player.overlay === overlay && liveDemand(figma, player)?.key === key; } catch { return false; }
+    };
+    const retryLater = () => {
+      const delay = Math.min(4000, (retry?.delay ?? 250) * 2);
+      overlay.retry = { key, delay, at: performance.now() + delay };
+    };
+    const job = { key, ...dependencies, cancel() {
+      clearTimeout(timeout);
+      overlay.pending = null;
+      layers.dispose();
+    } };
+    overlay.pending = job;
+    const timeout = setTimeout(() => {
+      if (current()) retryLater();
+      job.cancel();
+    }, 5000);
+    captureLiveStack(demand, plan, layers, current).then((complete) => {
       if (!current()) return;
-      if (layers) overlay.ready = { ...layers, key };
-      else overlay.failedKey = key;
-    }).finally(() => { overlay.pending = null; });
+      if (complete) {
+        clearTimeout(timeout);
+        overlay.pending = null;
+        overlay.ready = layers;
+        overlay.retry = null;
+      } else overlay.failedKey = key;
+    }, () => {
+      if (current()) retryLater();
+    }).finally(() => {
+      // Figma exports cannot be aborted; a stale host call still occupies its slot
+      liveCaptures--;
+      liveRasterPixels -= scratchPixels;
+      clearTimeout(timeout);
+      if (overlay.pending === job) job.cancel();
+    });
     return null;
   };
   const paintLiveOverlay = (overlay, drawn, width, height, layers) => {
@@ -7234,8 +7391,9 @@
     const ctx = model.getContext("2d");
     ctx.clearRect(0, 0, width, height);
     paintDrawn(ctx, drawn);
-    if (picture.firstChild !== layers.bg) {
-      picture.replaceChildren(layers.bg, model, ...(layers.fg ? [layers.fg] : []));
+    if (layer.firstChild !== layers.bg) {
+      picture.before(layers.bg);
+      if (layers.fg) picture.after(layers.fg);
     }
     layer.style.visibility = "visible";
   };
@@ -7243,19 +7401,31 @@
   // Live canvas animation playback for 3D layers with `animPlay: true` even
   // when the 3D editor panel is closed. Never mutates `node.fills` so web
   // and other clients always see the baked static frame
+  const invalidateLiveOverlaps = ({ node, settings }) => {
+    const bounds = nodeWorldBounds(node, fitGrowth(settings));
+    for (const peer of livePlayers.values()) {
+      if (peer.node.id !== node.id && (!bounds || rectsOverlap(bounds, nodeWorldBounds(peer.node)))) invalidateLivePlayer(peer);
+    }
+  };
   const stopLive = (id) => {
     const player = livePlayers.get(id);
     if (!player) return;
     livePlayers.delete(id);
-    invalidateLive();
-    player.overlay?.layer?.remove();
-    player.overlay = null;
+    invalidateLiveOverlaps(player);
+    if (player.overlay) {
+      discardLiveRaster(player.overlay);
+      player.overlay.layer.remove();
+      player.overlay = null;
+    }
     release(player.scene);
   };
   const stopAllLive = () => {
     for (const id of [...livePlayers.keys()]) stopLive(id);
   };
   addEventListener("beforeunload", stopAllLive);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) invalidateLive();
+  });
 
   let lastLiveScan = 0;
   let lastFullScan = 0;
@@ -7324,7 +7494,11 @@
       const source = JSON.stringify([settings.model, settings.textures]);
       const existing = livePlayers.get(id);
       if (existing?.source === source) {
-        if (existing.stored !== stored) invalidateLive();
+        if (existing.stored !== stored) {
+          invalidateLivePlayer(existing);
+          invalidateLiveOverlaps(existing);
+          invalidateLiveOverlaps({ node, settings });
+        }
         existing.node = node;
         existing.settings = settings;
         existing.stored = stored;
@@ -7344,7 +7518,7 @@
         loading: true,
       };
       livePlayers.set(id, player);
-      invalidateLive();
+      invalidateLiveOverlaps(player);
       sceneOf(node, settings)
         .then((scene) => {
           if (livePlayers.get(id) !== player || node.removed || edit?.node === node) {
@@ -7553,7 +7727,7 @@
         const overlay = player.overlay;
         const box = positionOverlay(player);
         if (!box?.visible) {
-          overlay.layer.style.visibility = "hidden";
+          discardLiveRaster(overlay);
           continue;
         }
         const layers = prepareLiveOverlay(figma, player, settling);
