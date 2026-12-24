@@ -4599,7 +4599,7 @@
       return;
     }
     close();
-    stopLive(node.id, true);
+    stopLive(node.id);
     const hidden = hiddenMark(node) === settings.hash;
     const hasClips = !!scene.rig?.animations?.length;
     if (hasClips && settings.animation >= scene.rig.animations.length) settings.animation = 0;
@@ -4627,9 +4627,10 @@
       edit.dirty = true;
       showOverlay();
       schedule();
-    } else if (edit.previewPlaying) {
-      showOverlay();
-    } else showImage(edit);
+    } else {
+      showImage(edit);
+      if (edit.previewPlaying) showOverlay();
+    }
     drawPreview();
   };
 
@@ -4898,15 +4899,44 @@
       return null;
     }
   };
-  // Collects all visible Figma layers painted ABOVE `node` whose bounds overlap `node`
-  // Returned in Figma's bottom-to-top paint order
-  const collectOccluders = (node, grow = 1) => {
-    const out = [];
+  // Collects visible Figma layers overlapping `node` both BELOW (`below`) and
+  // ABOVE (`above`) it in Figma's exact bottom-to-top paint order, plus
+  // ancestor frames whose own fills paint behind `node`
+  const collectLayers = (node, grow = 1) => {
+    const below = [];
+    const above = [];
+    const ancestors = [];
     const targetBox = nodeWorldBounds(node, grow);
-    if (!targetBox) return out;
+    if (!targetBox) return { below, above, ancestors };
     try {
+      const chain = [];
       for (let cur = node; cur && cur.parent && cur.parent.type !== "DOCUMENT"; cur = cur.parent) {
-        const parent = cur.parent;
+        chain.push({ cur, parent: cur.parent });
+        if (cur.parent.type === "PAGE") break;
+      }
+      // Top-down for ancestor fills and below siblings so paint order is bottom-to-top
+      for (let step = chain.length - 1; step >= 0; step--) {
+        const { cur, parent } = chain[step];
+        const parentClip = parent.clipsContent && parent.absoluteBoundingBox ? intersectRect(ancestorClipRect(parent), parent.absoluteBoundingBox) : ancestorClipRect(parent);
+        if (parent.type !== "PAGE" && parent.absoluteBoundingBox && Array.isArray(parent.fills) && parent.fills.some((f) => f.visible !== false)) {
+          ancestors.push({ node: parent, box: parent.absoluteBoundingBox, clip: ancestorClipRect(parent) });
+        }
+        const children = parent.children;
+        if (!Array.isArray(children)) continue;
+        const idx = children.indexOf(cur);
+        if (idx < 0) continue;
+        for (let i = 0; i < idx; i++) {
+          const sib = children[i];
+          if (!sib || sib.removed || sib.visible === false || sib.opacity === 0) continue;
+          const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
+          if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
+          if (!rectsOverlap(rBox, targetBox)) continue;
+          below.push({ node: sib, rBox, clip: parentClip });
+        }
+      }
+      // Bottom-up for above siblings so paint order is bottom-to-top
+      for (let step = 0; step < chain.length; step++) {
+        const { cur, parent } = chain[step];
         const children = parent.children;
         if (!Array.isArray(children)) continue;
         const idx = children.indexOf(cur);
@@ -4919,26 +4949,87 @@
           const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
           if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
           if (!rectsOverlap(rBox, targetBox)) continue;
-          out.push({ node: sib, rBox, clip: parentClip });
+          above.push({ node: sib, rBox, clip: parentClip });
         }
-        if (parent.type === "PAGE") break;
       }
     } catch {}
-    return out;
+    return { below, above, ancestors };
+  };
+  const collectOccluders = (node, grow = 1) => collectLayers(node, grow).above;
+  const pageBackgroundCss = (figma) => {
+    try {
+      const bgs = figma?.currentPage?.backgrounds;
+      if (Array.isArray(bgs)) {
+        const solid = bgs.find((p) => p.visible !== false && p.type === "SOLID" && p.color);
+        if (solid) {
+          const { r, g, b } = solid.color;
+          const a = solid.opacity ?? 1;
+          return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+        }
+      }
+    } catch {}
+    return "#f5f5f5";
+  };
+  const paintAncestorFills = async (ctx, figma, ancestors) => {
+    for (const { node, box, clip } of ancestors) {
+      const fills = node.fills;
+      if (!Array.isArray(fills)) continue;
+      ctx.save();
+      if (clip) {
+        ctx.beginPath();
+        ctx.rect(clip.x, clip.y, clip.width, clip.height);
+        ctx.clip();
+      }
+      ctx.beginPath();
+      ctx.rect(box.x, box.y, box.width, box.height);
+      ctx.clip();
+      const baseAlpha = node.opacity ?? 1;
+      for (const paint of fills) {
+        if (paint.visible === false) continue;
+        const alpha = baseAlpha * (paint.opacity ?? 1);
+        if (alpha <= 0) continue;
+        if (paint.type === "SOLID" && paint.color) {
+          const { r, g, b } = paint.color;
+          ctx.fillStyle = `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
+          ctx.fillRect(box.x, box.y, box.width, box.height);
+        } else if (paint.type === "IMAGE" && paint.imageHash && figma?.getImageByHash) {
+          try {
+            const bytes = await figma.getImageByHash(paint.imageHash)?.getBytesAsync();
+            const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
+            if (img) {
+              ctx.globalAlpha = alpha;
+              ctx.drawImage(img, box.x, box.y, box.width, box.height);
+              ctx.globalAlpha = 1;
+              try { img.close?.(); } catch {}
+            }
+          } catch {}
+        }
+      }
+      ctx.restore();
+    }
   };
   let selectionChangeRev = 0;
   let lastSelectionKey = "";
-  const occluderSignature = (node, settings, occluders, width, height) => {
+  const layerSignature = (node, settings, layers, width, height, needBg) => {
     const [[a, c, e], [b, d, f]] = node.absoluteTransform;
     const grow = fitGrowth(settings);
     const parts = [
       selectionChangeRev,
+      needBg ? "bg" : "fg",
       a.toFixed(3), b.toFixed(3), c.toFixed(3), d.toFixed(3), e.toFixed(1), f.toFixed(1),
       node.width.toFixed(1), node.height.toFixed(1), grow.toFixed(3),
       Math.max(1, Math.round(width / 64)), Math.max(1, Math.round(height / 64)),
     ];
-    for (const { node: occ, rBox } of occluders) {
-      parts.push(`${occ.id}:${(occ.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
+    if (needBg) {
+      for (const { node: anc, box } of layers.ancestors) {
+        parts.push(`A:${anc.id}:${(anc.opacity ?? 1).toFixed(2)}:${box.x.toFixed(1)},${box.y.toFixed(1)},${box.width.toFixed(1)},${box.height.toFixed(1)}`);
+      }
+      for (const { node: bNode, rBox } of layers.below) {
+        parts.push(`B:${bNode.id}:${(bNode.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
+      }
+    }
+    for (const { node: occ, rBox } of layers.above) {
+      parts.push(`F:${occ.id}:${(occ.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
     }
     return parts.join("|");
   };
@@ -4963,20 +5054,22 @@
       ((b * e - a * f) / det - oy) * (picH / boxH),
     ];
   };
-  const refreshOcclusion = (target, width, height) => {
+  const refreshOverlayLayers = (target, width, height, needBg = false) => {
     const overlay = target?.overlay;
     if (!overlay || !target.node || target.node.removed) return;
-    let occluders;
+    let layers;
     let sig;
     try {
       const grow = fitGrowth(target.settings);
-      occluders = collectOccluders(target.node, grow);
-      if (!occluders.length) {
+      layers = collectLayers(target.node, grow);
+      if (!needBg && !layers.above.length) {
+        overlay.bgCanvas = null;
         overlay.fgCanvas = null;
         overlay.fgSig = "";
+        overlay.layersReady = true;
         return;
       }
-      sig = occluderSignature(target.node, target.settings, occluders, width, height);
+      sig = layerSignature(target.node, target.settings, layers, width, height, needBg);
     } catch {
       return;
     }
@@ -4987,48 +5080,85 @@
     const boxH = target.node.height * grow;
     const pxPerWorld = Math.max(width / Math.max(1, boxW), height / Math.max(1, boxH));
     const gen = (overlay.fgGen = (overlay.fgGen ?? 0) + 1);
-    (async () => {
+    const exportList = async (list) => {
       const rendered = [];
-      for (const occ of occluders) {
-        if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
-        const maxSide = Math.max(occ.rBox.width, occ.rBox.height, 1);
+      for (const item of list) {
+        if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return null;
+        const maxSide = Math.max(item.rBox.width, item.rBox.height, 1);
         const exportScale = clamp(Math.min(pxPerWorld, 2048 / maxSide), 0.25, 2);
         try {
-          const bytes = await occ.node.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: exportScale } });
-          if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
+          const bytes = await item.node.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: exportScale } });
+          if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return null;
           const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
-          if (img) rendered.push({ img, rBox: occ.rBox, clip: occ.clip });
+          if (img) rendered.push({ img, rBox: item.rBox, clip: item.clip });
         } catch {}
       }
-      if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
+      return rendered;
+    };
+    (async () => {
+      const figma = api();
+      const [belowImgs, aboveImgs] = await Promise.all([
+        needBg ? exportList(layers.below) : Promise.resolve([]),
+        layers.above.length ? exportList(layers.above) : Promise.resolve([]),
+      ]);
+      if (!belowImgs || !aboveImgs || overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
       const mat = worldToOverlayMatrix(target.node, grow, width, height);
       if (!mat) return;
-      const fg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
-      const ctx = fg.getContext("2d");
-      ctx.setTransform(...mat);
-      for (const { img, rBox, clip } of rendered) {
-        ctx.save();
-        if (clip) {
-          ctx.beginPath();
-          ctx.rect(clip.x, clip.y, clip.width, clip.height);
-          ctx.clip();
+      let bg = null;
+      if (needBg) {
+        bg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+        const bctx = bg.getContext("2d");
+        bctx.fillStyle = pageBackgroundCss(figma);
+        bctx.fillRect(0, 0, width, height);
+        bctx.setTransform(...mat);
+        await paintAncestorFills(bctx, figma, layers.ancestors);
+        for (const { img, rBox, clip } of belowImgs) {
+          bctx.save();
+          if (clip) {
+            bctx.beginPath();
+            bctx.rect(clip.x, clip.y, clip.width, clip.height);
+            bctx.clip();
+          }
+          bctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
+          bctx.restore();
+          try { img.close?.(); } catch {}
         }
-        ctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
-        ctx.restore();
-        try { img.close?.(); } catch {}
+        bctx.setTransform(1, 0, 0, 1, 0, 0);
       }
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      let fg = null;
+      if (aboveImgs.length) {
+        fg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+        const fctx = fg.getContext("2d");
+        fctx.setTransform(...mat);
+        for (const { img, rBox, clip } of aboveImgs) {
+          fctx.save();
+          if (clip) {
+            fctx.beginPath();
+            fctx.rect(clip.x, clip.y, clip.width, clip.height);
+            fctx.clip();
+          }
+          fctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
+          fctx.restore();
+          try { img.close?.(); } catch {}
+        }
+        fctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      overlay.bgCanvas = bg;
       overlay.fgCanvas = fg;
       overlay.fgSig = sig;
       overlay.fgPending = "";
+      overlay.layersReady = true;
       // Repaint once immediately when the layer isn't already repainting at 30fps
       if (target === edit && !target.previewPlaying && target.overlay === overlay) placeOverlay(target);
     })().catch(() => {
       if (overlay.fgPending === sig) overlay.fgPending = "";
     });
   };
-  const paintOverlayFrame = (target, drawn, width, height) => {
+  const paintOverlayFrame = (target, drawn, width, height, needBg = false) => {
     const overlay = target.overlay;
+    refreshOverlayLayers(target, width, height, needBg);
+    // In non-mutating live canvas mode, wait for bgCanvas so the underlying static frame never ghosts
+    if (needBg && !overlay.layersReady) return false;
     const { picture } = overlay;
     if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
     const ctx = picture.getContext("2d");
@@ -5036,13 +5166,19 @@
     scratch.getContext("2d").putImageData(drawn, 0, 0);
     ctx.globalCompositeOperation = "source-over";
     ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(scratch, 0, 0);
-    if (overlay.fgCanvas) {
-      ctx.globalCompositeOperation = "source-atop";
-      ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
-      ctx.globalCompositeOperation = "source-over";
+    if (needBg && overlay.bgCanvas) {
+      ctx.drawImage(overlay.bgCanvas, 0, 0, width, height);
+      ctx.drawImage(scratch, 0, 0);
+      if (overlay.fgCanvas) ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
+    } else {
+      ctx.drawImage(scratch, 0, 0);
+      if (overlay.fgCanvas) {
+        ctx.globalCompositeOperation = "source-atop";
+        ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
+        ctx.globalCompositeOperation = "source-over";
+      }
     }
-    refreshOcclusion(target, width, height);
+    return true;
   };
 
   // Where the layer is on screen, and so where the picture goes. Done
@@ -5106,9 +5242,12 @@
     const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
     const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving });
     if (!drawn) return;
-    paintOverlayFrame(current, drawn, width, height);
+    // During live preview playback (when not dragging/committing), use non-mutating
+    // 3-layer compositing so web/other viewers always keep seeing the static frame
+    const nonMutating = current.previewPlaying && !current.dirty && !current.dragging;
+    paintOverlayFrame(current, drawn, width, height, nonMutating);
     overlay.pixels = box.pixels;
-    if (current.dirty || current.dragging || current.previewPlaying) hideImage(current);
+    if (current.dirty || current.dragging) hideImage(current);
   };
   const hideOverlay = (current, delay) => {
     if (!current.overlay) return;
@@ -6742,18 +6881,18 @@
   }
 
   // Live canvas animation playback for 3D layers with `animPlay: true` even
-  // when the 3D editor panel is closed
-  const stopLive = (id, handOff = false) => {
+  // when the 3D editor panel is closed. Never mutates `node.fills` so web
+  // and other clients always see the baked static frame
+  const stopLive = (id) => {
     const player = livePlayers.get(id);
     if (!player) return;
     livePlayers.delete(id);
     player.overlay?.layer?.remove();
     player.overlay = null;
-    if (!handOff && player.hidden) showImage(player);
     release(player.scene);
   };
   const stopAllLive = () => {
-    for (const id of [...livePlayers.keys()]) stopLive(id, false);
+    for (const id of [...livePlayers.keys()]) stopLive(id);
   };
   addEventListener("beforeunload", stopAllLive);
 
@@ -6777,14 +6916,25 @@
     }
     const wanted = new Map();
     for (const node of nodes) {
-      if (node.removed || node.visible === false || edit?.node === node) continue;
+      if (node.removed) continue;
+      // Recover any 3D layer left hidden in Figma by an earlier session or crash
+      if (edit?.node !== node && closing?.node !== node) {
+        unhide(node);
+        const saved = settingsOf(node);
+        if (saved?.hash && Array.isArray(node.fills) && node.fills.some((p) => p.type === "IMAGE" && p.imageHash === saved.hash && p.visible === false)) {
+          try {
+            node.fills = node.fills.map((p) => (p.type === "IMAGE" && p.imageHash === saved.hash ? { ...p, visible: true } : p));
+          } catch {}
+        }
+      }
+      if (node.visible === false || edit?.node === node) continue;
       const settings = settingsOf(node);
       if (!settings?.animPlay || settings.animation < 0) continue;
       if (wanted.size >= MAX_LIVE) break;
       wanted.set(node.id, { node, settings });
     }
     for (const id of [...livePlayers.keys()]) {
-      if (!wanted.has(id)) stopLive(id, edit?.node?.id === id);
+      if (!wanted.has(id)) stopLive(id);
     }
     const canvas = mainCanvas();
     if (!canvas) return;
@@ -6804,7 +6954,6 @@
         time: settings.animTime ?? 0,
         lastDraw: 0,
         lastTick: performance.now(),
-        hidden: false,
         hash: settings.hash,
         loading: true,
       };
@@ -6816,12 +6965,12 @@
             return;
           }
           if (!scene.rig?.animations?.length) {
-            stopLive(id, false);
+            stopLive(id);
             return;
           }
           const c = mainCanvas();
           if (!c) {
-            stopLive(id, false);
+            stopLive(id);
             return;
           }
           const layer = document.createElement("div");
@@ -6830,11 +6979,11 @@
           picture.style.setProperty("background", "none", "important");
           c.after(layer);
           player.scene = scene;
-          player.overlay = { layer, picture, canvas: c, view: "" };
+          player.overlay = { layer, picture, canvas: c, view: "", layersReady: false };
           player.loading = false;
           player.lastTick = performance.now();
         })
-        .catch(() => stopLive(id, false));
+        .catch(() => stopLive(id));
     }
   };
 
@@ -6852,7 +7001,7 @@
     // with the next undo, which goes on past that step
     for (const node of hiddenOnce) {
       if (node.removed) hiddenOnce.delete(node);
-      else if (edit?.node !== node && closing?.node !== node && !livePlayers.has(node.id)) unhide(node);
+      else if (edit?.node !== node && closing?.node !== node) unhide(node);
     }
     try {
       const selKey = (figma.currentPage?.selection ?? []).map((n) => n.id).join(",");
@@ -6981,7 +7130,7 @@
       for (const [id, player] of livePlayers) {
         if (player.loading || !player.scene || !player.overlay) continue;
         if (player.node.removed || player.node.visible === false || edit?.node === player.node) {
-          stopLive(id, edit?.node === player.node);
+          stopLive(id);
           continue;
         }
         const box = positionOverlay(player);
@@ -7006,8 +7155,7 @@
         const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
         const drawn = renderer.draw(player.scene, { ...player.settings, animTime: player.time }, width, height, 1, { quick: true });
         if (!drawn) continue;
-        paintOverlayFrame(player, drawn, width, height);
-        if (!player.hidden) hideImage(player);
+        paintOverlayFrame(player, drawn, width, height, true);
       }
     }
     requestAnimationFrame(follow);
