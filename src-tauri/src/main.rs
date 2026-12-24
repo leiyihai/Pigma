@@ -16,6 +16,8 @@ mod effects;
 #[cfg(target_os = "linux")]
 mod electron;
 mod emoji_picker;
+#[cfg(windows)]
+mod figma_scheme;
 mod frame_colors;
 #[cfg(windows)]
 mod frame;
@@ -221,6 +223,8 @@ fn shut_down(app: &tauri::AppHandle) {
     if let Some(mut agent) = app.state::<FontAgent>().0.lock().unwrap().take() {
         let _ = agent.kill();
     }
+    #[cfg(windows)]
+    figma_scheme::restore();
     #[cfg(target_os = "linux")]
     desktop_entry::restore();
 }
@@ -365,6 +369,11 @@ fn main() {
             wkwebview::disable_screen_time();
             app.manage(FontAgent(Mutex::new(start_font_agent())));
             app.manage(auth::Pending::default());
+            #[cfg(windows)]
+            {
+                figma_scheme::restore();
+                figma_scheme::claim_if_free();
+            }
             // Before settings::load writes the settings file on first launch
             whats_new::init(app.handle());
             let settings = settings::load(app.handle());

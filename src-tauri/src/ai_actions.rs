@@ -2536,6 +2536,7 @@ const PAGE_JS: &str = r##"(() => {
   const OURS = [
     "[data-ligma-adjustments-bar]",
     "[data-ligma-3d-bar]",
+    "[data-pigma-image-tools-bar]",
     "[data-pigma-image-tools-trigger]",
     ...BUTTONS.map(({ attribute }) => `[${attribute}]`),
   ].join(", ");
