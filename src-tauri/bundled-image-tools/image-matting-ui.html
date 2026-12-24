@@ -1692,8 +1692,10 @@ var ImageMatting = (() => {
   var WHITE_MEAN_MIN = 223;
   var WHITE_BG_ARTIFACT_RING = 1;
   var WHITE_BG_UNIFORM_SHARE = 0.6;
-  var ALPHA_FLOOR_BYTE = Math.ceil(WHITE_BG_ALPHA_FLOOR * 255);
-  var SQRT2 = Math.SQRT2;
+  var WHITE_BG_NOISE_DEADZONE = 10;
+  var WHITE_BG_NOISE_RAMP = 10;
+  var WHITE_BG_MIN_FG_CONTRAST = 16;
+  var WHITE_BG_SMOOTH_SIGMA = 0.16;
   function ringPixelIndices(width, height, ringWidth) {
     const ring = Math.max(1, Math.min(ringWidth, Math.ceil(Math.min(width, height) / 2)));
     const indices = [];
@@ -1775,80 +1777,25 @@ var ImageMatting = (() => {
       Math.abs(sample.b - mean.b)
     );
   }
-  function distanceToBackground(isBackground, width, height) {
-    const distance = new Float32Array(width * height);
-    for (let pixel = 0; pixel < distance.length; pixel += 1) {
-      distance[pixel] = isBackground[pixel] === 1 ? 0 : Number.POSITIVE_INFINITY;
-    }
-    for (let y = 0; y < height; y += 1) {
-      const row = y * width;
-      for (let x = 0; x < width; x += 1) {
-        const pixel = row + x;
-        if (distance[pixel] === 0) continue;
-        let best = distance[pixel];
-        if (y > 0) {
-          const above = pixel - width;
-          const up = distance[above] + 1;
-          if (up < best) best = up;
-          if (x > 0) {
-            const upLeft = distance[above - 1] + SQRT2;
-            if (upLeft < best) best = upLeft;
-          }
-          if (x < width - 1) {
-            const upRight = distance[above + 1] + SQRT2;
-            if (upRight < best) best = upRight;
-          }
-        }
-        if (x > 0) {
-          const left = distance[pixel - 1] + 1;
-          if (left < best) best = left;
-        }
-        distance[pixel] = best;
-      }
-    }
-    for (let y = height - 1; y >= 0; y -= 1) {
-      const row = y * width;
-      for (let x = width - 1; x >= 0; x -= 1) {
-        const pixel = row + x;
-        if (distance[pixel] === 0) continue;
-        let best = distance[pixel];
-        if (y < height - 1) {
-          const below = pixel + width;
-          const down = distance[below] + 1;
-          if (down < best) best = down;
-          if (x > 0) {
-            const downLeft = distance[below - 1] + SQRT2;
-            if (downLeft < best) best = downLeft;
-          }
-          if (x < width - 1) {
-            const downRight = distance[below + 1] + SQRT2;
-            if (downRight < best) best = downRight;
-          }
-        }
-        if (x < width - 1) {
-          const right = distance[pixel + 1] + 1;
-          if (right < best) best = right;
-        }
-        distance[pixel] = best;
-      }
-    }
-    return distance;
+  function clampByte(value) {
+    const rounded = Math.round(value);
+    return rounded <= 0 ? 0 : rounded >= 255 ? 255 : rounded;
   }
-  function softAlpha(distance) {
-    const raw = (distance - WHITE_BG_ERODE) / WHITE_BG_SOFTNESS;
-    const alpha = raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
-    return alpha < WHITE_BG_ALPHA_FLOOR ? 0 : alpha;
-  }
-  function unmix(channel, coverage, background) {
-    const value = Math.round((channel - (1 - coverage) * background) / coverage);
-    return value <= 0 ? 0 : value >= 255 ? 255 : value;
+  function smoothstep(edge0, edge1, x) {
+    if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
   }
   function matteWhiteBackground(data, width, height, holes) {
     validateImageSize(width, height);
     validateRgbaLength(data, width, height);
     const background = estimateWhiteBackground(data, width, height);
+    const bgR = background.r;
+    const bgG = background.g;
+    const bgB = background.b;
     const total = width * height;
     const isBackground = new Uint8Array(total);
+    const isArtifactRing = new Uint8Array(total);
     const queue = new Int32Array(total);
     let head = 0;
     let tail = 0;
@@ -1864,6 +1811,7 @@ var ImageMatting = (() => {
       markBackground(pixel);
     };
     for (const pixel of ringPixelIndices(width, height, WHITE_BG_ARTIFACT_RING)) {
+      isArtifactRing[pixel] = 1;
       if (isBackground[pixel] !== 1) markBackground(pixel);
     }
     for (const pixel of ringPixelIndices(width, height, WHITE_BG_RING_WIDTH)) {
@@ -1903,25 +1851,295 @@ var ImageMatting = (() => {
       drain();
       outcomes.push("filled");
     }
-    const distance = distanceToBackground(isBackground, width, height);
-    const mask = new Float32Array(total);
-    for (let pixel = 0; pixel < total; pixel += 1) mask[pixel] = softAlpha(distance[pixel]);
+    // Trimap: 0 = definite background, 1 = narrow edge transition band, 2 = definite foreground
+    const trimap = new Uint8Array(total);
+    for (let pixel = 0; pixel < total; pixel += 1) {
+      trimap[pixel] = isBackground[pixel] === 1 ? 0 : 2;
+    }
+    const ring1 = [];
+    const unknownList = [];
+    for (let y = 0; y < height; y += 1) {
+      const row = y * width;
+      for (let x = 0; x < width; x += 1) {
+        const pixel = row + x;
+        if (isBackground[pixel] !== 0) continue;
+        let touchesBg = false;
+        const y0 = y > 0 ? y - 1 : 0;
+        const y1 = y < height - 1 ? y + 1 : height - 1;
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x < width - 1 ? x + 1 : width - 1;
+        for (let ny = y0; ny <= y1 && !touchesBg; ny += 1) {
+          const nrow = ny * width;
+          for (let nx = x0; nx <= x1; nx += 1) {
+            if (isBackground[nrow + nx] === 1) {
+              touchesBg = true;
+              break;
+            }
+          }
+        }
+        if (!touchesBg) continue;
+        trimap[pixel] = 1;
+        ring1.push(pixel);
+        unknownList.push(pixel);
+        // Include 4-adjacent non-artifact background neighbors to recover soft outer anti-aliasing
+        if (x > 0 && isBackground[pixel - 1] === 1 && isArtifactRing[pixel - 1] === 0 && trimap[pixel - 1] === 0) {
+          trimap[pixel - 1] = 1;
+          unknownList.push(pixel - 1);
+        }
+        if (x < width - 1 && isBackground[pixel + 1] === 1 && isArtifactRing[pixel + 1] === 0 && trimap[pixel + 1] === 0) {
+          trimap[pixel + 1] = 1;
+          unknownList.push(pixel + 1);
+        }
+        if (y > 0 && isBackground[pixel - width] === 1 && isArtifactRing[pixel - width] === 0 && trimap[pixel - width] === 0) {
+          trimap[pixel - width] = 1;
+          unknownList.push(pixel - width);
+        }
+        if (y < height - 1 && isBackground[pixel + width] === 1 && isArtifactRing[pixel + width] === 0 && trimap[pixel + width] === 0) {
+          trimap[pixel + width] = 1;
+          unknownList.push(pixel + width);
+        }
+      }
+    }
+    // Expand one pixel inward only along increasing contrast from background so thin outlines protect white interiors
+    for (let i = 0; i < ring1.length; i += 1) {
+      const pixel = ring1[i];
+      const d1 = colorDistance(data, pixel * 4, background);
+      const x = pixel % width;
+      const y = (pixel - x) / width;
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y < height - 1 ? y + 1 : height - 1;
+      const x0 = x > 0 ? x - 1 : 0;
+      const x1 = x < width - 1 ? x + 1 : width - 1;
+      for (let ny = y0; ny <= y1; ny += 1) {
+        const nrow = ny * width;
+        for (let nx = x0; nx <= x1; nx += 1) {
+          const np = nrow + nx;
+          if (trimap[np] !== 2) continue;
+          if (colorDistance(data, np * 4, background) > d1 + 2) {
+            trimap[np] = 1;
+            unknownList.push(np);
+          }
+        }
+      }
+    }
+    // Propagate clean foreground colors outward from definite foreground across the unknown band
+    const fgKnown = new Uint8Array(total);
+    const fgR = new Float32Array(total);
+    const fgG = new Float32Array(total);
+    const fgB = new Float32Array(total);
+    let pending = unknownList.slice();
+    for (let pass = 0; pass < 5 && pending.length > 0; pass += 1) {
+      const nextPending = [];
+      const resolved = [];
+      for (let i = 0; i < pending.length; i += 1) {
+        const pixel = pending[i];
+        const x = pixel % width;
+        const y = (pixel - x) / width;
+        const y0 = y > 0 ? y - 1 : 0;
+        const y1 = y < height - 1 ? y + 1 : height - 1;
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x < width - 1 ? x + 1 : width - 1;
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let sumW = 0;
+        for (let ny = y0; ny <= y1; ny += 1) {
+          const nrow = ny * width;
+          for (let nx = x0; nx <= x1; nx += 1) {
+            if (nx === x && ny === y) continue;
+            const np = nrow + nx;
+            if (trimap[np] === 2) {
+              const w = nx === x || ny === y ? 1 : 0.7071;
+              const nOff = np * 4;
+              sumR += data[nOff] * w;
+              sumG += data[nOff + 1] * w;
+              sumB += data[nOff + 2] * w;
+              sumW += w;
+            } else if (fgKnown[np] === 1) {
+              const w = nx === x || ny === y ? 1 : 0.7071;
+              sumR += fgR[np] * w;
+              sumG += fgG[np] * w;
+              sumB += fgB[np] * w;
+              sumW += w;
+            }
+          }
+        }
+        if (sumW > 0) {
+          resolved.push(pixel, sumR / sumW, sumG / sumW, sumB / sumW);
+        } else {
+          nextPending.push(pixel);
+        }
+      }
+      if (resolved.length === 0) break;
+      for (let i = 0; i < resolved.length; i += 4) {
+        const p = resolved[i];
+        fgR[p] = resolved[i + 1];
+        fgG[p] = resolved[i + 2];
+        fgB[p] = resolved[i + 3];
+        fgKnown[p] = 1;
+      }
+      pending = nextPending;
+    }
+    // Fallback for ultra-thin features with no definite foreground pixels nearby
+    for (let i = 0; i < pending.length; i += 1) {
+      const pixel = pending[i];
+      const x = pixel % width;
+      const y = (pixel - x) / width;
+      const y0 = Math.max(0, y - 2);
+      const y1 = Math.min(height - 1, y + 2);
+      const x0 = Math.max(0, x - 2);
+      const x1 = Math.min(width - 1, x + 2);
+      let bestDist = -1;
+      let bestPixel = pixel;
+      for (let ny = y0; ny <= y1; ny += 1) {
+        const nrow = ny * width;
+        for (let nx = x0; nx <= x1; nx += 1) {
+          const np = nrow + nx;
+          if (trimap[np] === 0) continue;
+          const d = colorDistance(data, np * 4, background);
+          if (d > bestDist) {
+            bestDist = d;
+            bestPixel = np;
+          }
+        }
+      }
+      const bOff = bestPixel * 4;
+      fgR[pixel] = data[bOff];
+      fgG[pixel] = data[bOff + 1];
+      fgB[pixel] = data[bOff + 2];
+      fgKnown[pixel] = 1;
+    }
+    const alpha = new Float32Array(total);
+    for (let pixel = 0; pixel < total; pixel += 1) {
+      alpha[pixel] = trimap[pixel] === 2 ? 1 : 0;
+    }
+    for (let i = 0; i < unknownList.length; i += 1) {
+      const pixel = unknownList[i];
+      const offset = pixel * 4;
+      const cr = data[offset];
+      const cg = data[offset + 1];
+      const cb = data[offset + 2];
+      const dr = cr - bgR;
+      const dg = cg - bgG;
+      const db = cb - bgB;
+      const distInf = Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db));
+      const fr = fgR[pixel];
+      const fg = fgG[pixel];
+      const fb = fgB[pixel];
+      const vr = fr - bgR;
+      const vg = fg - bgG;
+      const vb = fb - bgB;
+      const fgDistInf = Math.max(Math.abs(vr), Math.abs(vg), Math.abs(vb));
+      const vLenSq = vr * vr + vg * vg + vb * vb;
+      const deadzone = Math.min(WHITE_BG_NOISE_DEADZONE, fgDistInf * 0.25);
+      if (distInf <= deadzone) {
+        alpha[pixel] = 0;
+        continue;
+      }
+      let aMin = 0;
+      if (bgR > 0 && cr < bgR) aMin = Math.max(aMin, (bgR - cr) / bgR);
+      if (bgG > 0 && cg < bgG) aMin = Math.max(aMin, (bgG - cg) / bgG);
+      if (bgB > 0 && cb < bgB) aMin = Math.max(aMin, (bgB - cb) / bgB);
+      let a;
+      if (vLenSq < WHITE_BG_MIN_FG_CONTRAST * WHITE_BG_MIN_FG_CONTRAST) {
+        a = isBackground[pixel] === 1 ? 0 : 1;
+      } else {
+        const proj = (dr * vr + dg * vg + db * vb) / vLenSq;
+        a = Math.max(0, Math.min(1, proj));
+        const resR = dr - a * vr;
+        const resG = dg - a * vg;
+        const resB = db - a * vb;
+        const resLen = Math.sqrt(resR * resR + resG * resG + resB * resB);
+        if (resLen > 24 && aMin > a) {
+          const blend = smoothstep(24, 64, resLen);
+          a = a * (1 - blend) + Math.max(a, aMin) * blend;
+        }
+      }
+      const rampEnd = Math.min(deadzone + WHITE_BG_NOISE_RAMP, fgDistInf * 0.65);
+      if (rampEnd > deadzone && distInf < rampEnd) {
+        a *= smoothstep(deadzone, rampEnd, distInf);
+      }
+      alpha[pixel] = a;
+    }
+    // Edge-preserving bilateral pass strictly on semi-transparent edge pixels
+    const nextAlpha = new Float32Array(unknownList.length);
+    const invTwoSigmaSq = 1 / (2 * WHITE_BG_SMOOTH_SIGMA * WHITE_BG_SMOOTH_SIGMA);
+    for (let i = 0; i < unknownList.length; i += 1) {
+      const pixel = unknownList[i];
+      const a0 = alpha[pixel];
+      if (a0 <= 2e-3 || a0 >= 0.995) {
+        nextAlpha[i] = a0;
+        continue;
+      }
+      const x = pixel % width;
+      const y = (pixel - x) / width;
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y < height - 1 ? y + 1 : height - 1;
+      const x0 = x > 0 ? x - 1 : 0;
+      const x1 = x < width - 1 ? x + 1 : width - 1;
+      let sumA = a0 * 2;
+      let sumW = 2;
+      for (let ny = y0; ny <= y1; ny += 1) {
+        const nrow = ny * width;
+        for (let nx = x0; nx <= x1; nx += 1) {
+          if (nx === x && ny === y) continue;
+          const an = alpha[nrow + nx];
+          const diff = an - a0;
+          const rangeW = Math.exp(-(diff * diff) * invTwoSigmaSq);
+          const spatialW = nx === x || ny === y ? 1 : 0.6;
+          const w = spatialW * rangeW;
+          sumA += an * w;
+          sumW += w;
+        }
+      }
+      nextAlpha[i] = sumA / sumW;
+    }
+    for (let i = 0; i < unknownList.length; i += 1) {
+      alpha[unknownList[i]] = nextAlpha[i];
+    }
     const output = new Uint8ClampedArray(total * 4);
     for (let pixel = 0; pixel < total; pixel += 1) {
       const offset = pixel * 4;
-      const quantized = Math.round(mask[pixel] * 255);
-      const alpha = quantized > 0 && quantized < ALPHA_FLOOR_BYTE ? 0 : quantized;
-      if (alpha > 0 && alpha < 255) {
-        const coverage = alpha / 255;
-        output[offset] = unmix(data[offset], coverage, background.r);
-        output[offset + 1] = unmix(data[offset + 1], coverage, background.g);
-        output[offset + 2] = unmix(data[offset + 2], coverage, background.b);
-      } else {
+      const state = trimap[pixel];
+      if (state === 0) {
         output[offset] = data[offset];
         output[offset + 1] = data[offset + 1];
         output[offset + 2] = data[offset + 2];
+        output[offset + 3] = 0;
+        continue;
       }
-      output[offset + 3] = alpha;
+      if (state === 2) {
+        output[offset] = data[offset];
+        output[offset + 1] = data[offset + 1];
+        output[offset + 2] = data[offset + 2];
+        output[offset + 3] = 255;
+        continue;
+      }
+      const aByte = Math.round(alpha[pixel] * 255);
+      if (aByte <= 2) {
+        output[offset] = data[offset];
+        output[offset + 1] = data[offset + 1];
+        output[offset + 2] = data[offset + 2];
+        output[offset + 3] = 0;
+        continue;
+      }
+      if (aByte >= 255) {
+        output[offset] = data[offset];
+        output[offset + 1] = data[offset + 1];
+        output[offset + 2] = data[offset + 2];
+        output[offset + 3] = 255;
+        continue;
+      }
+      const cov = aByte / 255;
+      const inv = 1 - cov;
+      const uR = Math.max(0, Math.min(255, (data[offset] - inv * bgR) / cov));
+      const uG = Math.max(0, Math.min(255, (data[offset + 1] - inv * bgG) / cov));
+      const uB = Math.max(0, Math.min(255, (data[offset + 2] - inv * bgB) / cov));
+      const unmixWeight = smoothstep(0.25, 0.75, cov);
+      output[offset] = clampByte(uR * unmixWeight + fgR[pixel] * (1 - unmixWeight));
+      output[offset + 1] = clampByte(uG * unmixWeight + fgG[pixel] * (1 - unmixWeight));
+      output[offset + 2] = clampByte(uB * unmixWeight + fgB[pixel] * (1 - unmixWeight));
+      output[offset + 3] = aByte;
     }
     return { data: output, outcomes };
   }
