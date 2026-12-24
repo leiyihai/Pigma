@@ -7,6 +7,7 @@
 //! the gear by the window controls elsewhere)
 //! edits the same file and applies each change right away
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -139,6 +140,8 @@ pub struct Settings {
     /// Place GLB, glTF, OBJ, FBX and STL files dropped on the canvas as images
     /// of the model, to turn, scale and light (see three_d.rs)
     pub three_d: bool,
+    /// Photoshop's adjustments under the image picker's sliders
+    pub color_adjustments: bool,
     /// In free (Starter) projects, hide the AI actions from that bar:
     /// Select area, Remove background, Edit with prompt and More
     pub hide_free_ai_actions: bool,
@@ -191,6 +194,19 @@ pub struct Settings {
     /// It was `mcpBridge`, off by default, with Figma MCP Bridge. That key
     /// is no longer read, so it's on for everyone once
     pub ligma_mcp: bool,
+    /// Shortcuts changed in Settings > Keyboard (see keyboard.rs): for each
+    /// of Figma's actions, by its name, or Ligma's, as "ligma:new-tab", the
+    /// shortcuts that run it in place of its own. An empty list for none
+    pub keyboard_shortcuts: BTreeMap<String, Vec<String>>,
+    /// Figma's feature flags switched in Settings > Figma Flags, by name,
+    /// over the values Figma gives the account (see figma_flags.rs).
+    /// Flags not named keep Figma's
+    pub figma_flags: BTreeMap<String, bool>,
+    /// The versions picked there for Figma's experiments that have more than
+    /// on and off, by the name of their part (`exp_name.variant`). Apart
+    /// from the flags, as an older Ligma can't read a settings file with
+    /// anything but on and off in those
+    pub figma_variants: BTreeMap<String, crate::figma_flags::Variant>,
 }
 
 impl Default for Settings {
@@ -240,6 +256,7 @@ impl Default for Settings {
             adjustments_clipboard: true,
             adjustments_bar: true,
             three_d: true,
+            color_adjustments: true,
             hide_free_ai_actions: true,
             local_remove_background: true,
             use_background_model: false,
@@ -256,6 +273,9 @@ impl Default for Settings {
             ligma_home_start: "home".into(),
             ligma_home_new_tab_search: true,
             ligma_mcp: false,
+            keyboard_shortcuts: BTreeMap::new(),
+            figma_flags: BTreeMap::new(),
+            figma_variants: BTreeMap::new(),
         }
     }
 }
@@ -566,11 +586,14 @@ pub fn change(app: &AppHandle, settings: Settings) -> Result<(), String> {
     crate::new_home::apply_settings(app, &settings);
     crate::toolbar::apply_settings(app, &settings);
     crate::adjustments::apply_settings(app, &settings);
+    crate::color_adjustments::apply_settings(app, &settings);
     crate::ai_actions::apply_settings(app, &settings);
     crate::three_d::apply_settings(app, &settings);
     crate::copy_code::apply_settings(app, &settings);
     crate::lasso::apply_settings(app, &settings);
     crate::effects::apply_settings(app, &settings);
+    crate::keyboard::apply_settings(app, &settings);
+    crate::figma_flags::apply_settings(app, &settings);
     let plugins_changed = {
         let current = app.state::<Current>();
         let mut current = current.0.lock().unwrap();

@@ -2,6 +2,65 @@
 
 Every release needs a section here, headed `## <version> - <date>`, before it's tagged. The release workflow puts that section in the GitHub release notes and fails without it.
 
+## 0.50.5 - 2026-12-21
+
+- Settings > Figma Flags lists every experiment (A/B test) figma-flags knows, including those Figma isn't running for your account. You can set these too.
+- An experiment that picks between versions has a menu of them, and one that takes any number or text has a field. Reset All, Export and Import cover them as well.
+- An experiment that goes with a flag has its own row, which names the flag. Changing either one changes both.
+- Experiments with nothing to set are at the end of the group, behind Show unavailable.
+
+## 0.50.4 - 2026-12-21
+
+- Settings > Figma Flags lists Figma's experiments (A/B tests) with no flag of their own in a group above the flags, with titles and descriptions from figma-flags.
+- A flag that switches an experiment too names it in its row, and filtering by the experiment's name finds the flag.
+- A question mark beside a title replaces the Guess and Likely tags. Hover it to see why the description isn't certain.
+- A flag named like one of JavaScript's built-in properties can't leave the list empty or stop your changes from applying.
+
+## 0.50.3 - 2026-12-21
+
+- Settings > Figma Flags overrides Figma's experiments (A/B tests) too. An account in an experiment got its feature whatever the flag said, so turning off `one_agent_ergonomics` and `uxp_ai_agent_in_quick_actions` left Figma's agent toolbar in place. Now it goes, and flags already turned off take effect once files reload.
+- Default shows what your account really gets, counting an experiment it's in.
+- Experiments with no flag of their own are listed too, tagged Experiment, by their names in Figma's code.
+
+## 0.50.2 - 2026-12-21
+
+- Settings > Figma Flags can export the flags you changed, or every flag's value, as a JSON file, and import one back. Import also takes a Ligma `settings.json`.
+- An imported flag is only marked changed where its value differs from Figma's own for your account, so importing every flag doesn't change them all.
+
+## 0.50.1 - 2026-12-21
+
+- What's New shows the main features of 0.50.0 as demos: changing a shortcut, keys another action already has, and switching a Figma flag.
+- Settings > Figma Flags is shorter, and says up front that flags are experimental: many won't change anything you can see, and some can break features or stop files from opening.
+- A flag whose description isn't certain is tagged Guess or Likely beside its title. Hover the tag to see why.
+
+## 0.50.0 - 2026-12-21
+
+- Settings > Keyboard changes the shortcut of any Figma action, and of Ligma's own: new, close and switch tabs, show Home or a tab by its place, reload, pin, copy a tab's link, open it in the browser or a window of its own, close other tabs, and open settings. Click a shortcut to change it, its × to remove it, or + to add one, then press the keys. An action can have several.
+- Each action says where it is in Figma's menus and the other words Figma's Actions search finds it by, which the filter searches too. Filter with the keyboard button by pressing a shortcut to see what it runs, or show only what's changed.
+- Keys another action has ask first: Keep Both runs every action on them, and Replace takes them off the other. A change applies at once, in open files too and in every editor that has the action, and Figma's menus and tooltips show it.
+- Settings > Figma Flags switches Figma's feature flags, which turn its features and experiments on and off for each account. As on Chrome's flags page, each flag is Default, Figma's value for your account, or On or Off in its place, and On and Off hold even if Figma changes its value later. Reset All sets every flag back to Default.
+- Each flag shows a title and what it does, from figma-flags (github.com/trelakor/figma-flags), which reads every flag Figma sends every few hours and writes them from Figma's own code. Descriptions that aren't certain say so, and why. Flags are grouped by area, and the filter finds them by any word of their title, description or name.
+- Files take changed flags when they load, and Reload Files reloads the open ones. Flags are Figma's internal switches, so most do nothing visible, some only work for Figma staff, and some can stop files from opening.
+- A file no longer stays stuck on Figma's loading screen when one of Figma's scripts or stylesheets fails to download. Ligma downloads it again, and if that keeps failing, or the loading screen sits for 3 minutes, reloads the tab, at most twice in 10 minutes.
+- A tab's menu no longer stays on screen when its window loses focus, minimizes or moves, or when menus are opened quickly one after another.
+
+## 0.49.0 - 2026-12-20
+
+- Ligma adjustments, in Settings > Images > Adjustments, adds adjustments to image fills and strokes, in a section of their own under the sliders of Figma's image picker: Levels, Curves, Presence (Texture, Clarity, Dehaze), Sharpen, Vibrance, Hue/Saturation, Color Balance, Black & White, Photo Filter, Channel Mixer, Color Lookup, Selective Color, Vignette, Invert and Gradient Map. It's on until you switch it off.
+- A change shows on the canvas as you drag, and the file gets it once you let go, each change its own undo step. The image is made again on your GPU, and the original is kept as a hidden paint right below it, so the layer stays a plain image fill anyone can edit, with or without Ligma. GIFs and 3D layers are left alone.
+- Adjustments stack, and the image is made from the bottom of the list up. Drag one to change the order, hide it to see the image without it, or remove it.
+- Each slider's value is a field: type in it, or drag across it or its name, as Figma's own. Hold Shift to move it ten times as fast.
+- Color Lookup has 24 looks, and Load 3D LUT for a .cube, .3dl or .look file.
+- `Ctrl+C` (`Cmd+C` on macOS) copies the adjustments you've picked, Shift-click to pick more than one, and `Ctrl+V` pastes them onto every image selected. Copy and paste adjustments carries them too.
+- Everyone in the file with Ligma sees the adjustments left on an image and can carry on editing them, and undo puts them back as they were.
+- Double-click a 3D layer to open its panel, where Figma started editing the image. With the panel open, selecting another 3D layer moves it there, as does duplicating the layer (`Ctrl+D`, `Cmd+D` on macOS, or Alt-drag), and a copy made mid-change takes that change.
+- Undo no longer leaves a 3D layer's image hidden, which made the layer look empty.
+- Frame colors show in Figma's newer layers panel again, where nothing was colored. Tint's wash now sits under the guides.
+- With a custom interface font, cursor chat's bubble fits its text.
+- A tab's preview card no longer stays stuck on screen on Windows after hovering tabs quickly, and a tab with a preview card no longer also shows a tooltip.
+- On Linux, Figma opens on machines whose GPU can't run WebGL, such as virtual machines or broken drivers, with WebGL on the processor instead. It's slower there, and Ligma only does it where the GPU can't.
+- On Linux, a build that wasn't installed from a package no longer replaces itself with the AppImage when it updates. Check for Updates says updates are off in it.
+
 ## 0.48.0 - 2026-12-18
 
 - Ligma runs on Linux, on x86_64 and ARM64. It brings Chromium along, as Linux has no system webview that draws Figma's canvas fast enough. It runs natively on Wayland, and on X11, in frameless windows that move, resize and snap through the desktop. Tabs, split view, sign-in, themes, downloads, notifications, Discord, game mode and the image tools all work there.
