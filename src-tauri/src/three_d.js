@@ -517,6 +517,252 @@
     if (det < 0) for (let k = 0; k < 9; k++) n[k] = -n[k];
     return { n, mirrored: det < 0 };
   };
+  const decomposeTRS = (m) => {
+    const t = new Float32Array([m[12], m[13], m[14]]);
+    let sx = Math.hypot(m[0], m[1], m[2]) || 1;
+    let sy = Math.hypot(m[4], m[5], m[6]) || 1;
+    let sz = Math.hypot(m[8], m[9], m[10]) || 1;
+    const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+    if (det < 0) sx = -sx;
+    const [m00, m10, m20] = [m[0] / sx, m[1] / sx, m[2] / sx];
+    const [m01, m11, m21] = [m[4] / sy, m[5] / sy, m[6] / sy];
+    const [m02, m12, m22] = [m[8] / sz, m[9] / sz, m[10] / sz];
+    const trace = m00 + m11 + m22;
+    let qx, qy, qz, qw;
+    if (trace > 0) {
+      const k = 0.5 / Math.sqrt(trace + 1);
+      qw = 0.25 / k;
+      qx = (m21 - m12) * k;
+      qy = (m02 - m20) * k;
+      qz = (m10 - m01) * k;
+    } else if (m00 > m11 && m00 > m22) {
+      const k = 2 * Math.sqrt(1 + m00 - m11 - m22);
+      qw = (m21 - m12) / k;
+      qx = 0.25 * k;
+      qy = (m01 + m10) / k;
+      qz = (m02 + m20) / k;
+    } else if (m11 > m22) {
+      const k = 2 * Math.sqrt(1 + m11 - m00 - m22);
+      qw = (m02 - m20) / k;
+      qx = (m01 + m10) / k;
+      qy = 0.25 * k;
+      qz = (m12 + m21) / k;
+    } else {
+      const k = 2 * Math.sqrt(1 + m22 - m00 - m11);
+      qw = (m10 - m01) / k;
+      qx = (m02 + m20) / k;
+      qy = (m12 + m21) / k;
+      qz = 0.25 * k;
+    }
+    const len = Math.hypot(qx, qy, qz, qw) || 1;
+    return { t, r: new Float32Array([qx / len, qy / len, qz / len, qw / len]), s: new Float32Array([sx, sy, sz]) };
+  };
+  const slerpInto = (a0, a1, a2, a3, b0, b1, b2, b3, u, out) => {
+    let dot = a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3;
+    if (dot < 0) {
+      dot = -dot;
+      b0 = -b0;
+      b1 = -b1;
+      b2 = -b2;
+      b3 = -b3;
+    }
+    let s0, s1;
+    if (dot > 0.9995) {
+      s0 = 1 - u;
+      s1 = u;
+    } else {
+      const theta = Math.acos(clamp(dot, -1, 1));
+      const sinT = Math.sin(theta);
+      s0 = Math.sin((1 - u) * theta) / sinT;
+      s1 = Math.sin(u * theta) / sinT;
+    }
+    const [x, y, z, w] = [s0 * a0 + s1 * b0, s0 * a1 + s1 * b1, s0 * a2 + s1 * b2, s0 * a3 + s1 * b3];
+    const len = Math.hypot(x, y, z, w) || 1;
+    [out[0], out[1], out[2], out[3]] = [x / len, y / len, z / len, w / len];
+  };
+  const sampleChannel = (ch, t, out) => {
+    const { times, values, stride, interpolation, path } = ch;
+    const count = times.length;
+    if (!count) return;
+    const isCubic = interpolation === "CUBICSPLINE";
+    const block = isCubic ? stride * 3 : stride;
+    const valOff = isCubic ? stride : 0;
+    if (count === 1 || t <= times[0]) {
+      for (let c = 0; c < stride; c++) out[c] = values[valOff + c];
+    } else if (t >= times[count - 1]) {
+      const base = (count - 1) * block + valOff;
+      for (let c = 0; c < stride; c++) out[c] = values[base + c];
+    } else {
+      let lo = 0;
+      let hi = count - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (times[mid] <= t) lo = mid;
+        else hi = mid;
+      }
+      const t0 = times[lo];
+      const t1 = times[hi];
+      const dt = t1 - t0;
+      const u = dt > 1e-9 ? (t - t0) / dt : 0;
+      if (interpolation === "STEP") {
+        const base = lo * block + valOff;
+        for (let c = 0; c < stride; c++) out[c] = values[base + c];
+      } else if (isCubic) {
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1;
+        const h10 = (u3 - 2 * u2 + u) * dt;
+        const h01 = -2 * u3 + 3 * u2;
+        const h11 = (u3 - u2) * dt;
+        const v0 = lo * block + stride;
+        const b0 = lo * block + stride * 2;
+        const a1 = hi * block;
+        const v1 = hi * block + stride;
+        for (let c = 0; c < stride; c++) {
+          out[c] = h00 * values[v0 + c] + h10 * values[b0 + c] + h01 * values[v1 + c] + h11 * values[a1 + c];
+        }
+      } else if (path === "rotation") {
+        const a = lo * stride;
+        const b = hi * stride;
+        slerpInto(values[a], values[a + 1], values[a + 2], values[a + 3], values[b], values[b + 1], values[b + 2], values[b + 3], u, out);
+        return;
+      } else {
+        const a = lo * stride;
+        const b = hi * stride;
+        const w0 = 1 - u;
+        for (let c = 0; c < stride; c++) out[c] = w0 * values[a + c] + u * values[b + c];
+      }
+    }
+    if (path === "rotation") {
+      const len = Math.hypot(out[0], out[1], out[2], out[3]) || 1;
+      for (let c = 0; c < 4; c++) out[c] /= len;
+    }
+  };
+  const poseScene = (scene, animIndex, time) => {
+    const rig = scene?.rig;
+    if (!rig?.animations?.length) return false;
+    const idx = Number.isInteger(animIndex) && animIndex >= 0 && animIndex < rig.animations.length ? animIndex : -1;
+    const anim = idx >= 0 ? rig.animations[idx] : null;
+    const dur = anim?.duration ?? 0;
+    let wrapped = 0;
+    if (anim && dur > 0) {
+      wrapped = time >= dur && time <= dur + 1e-4 ? dur : ((time % dur) + dur) % dur;
+    }
+    const key = idx < 0 ? "rest" : `${idx}|${wrapped.toFixed(4)}`;
+    if (scene.poseKey === key) return false;
+
+    const { nodes, roots, skins } = rig;
+    const nCount = nodes.length;
+    rig.scratch ??= {
+      t: nodes.map(() => new Float32Array(3)),
+      r: nodes.map(() => new Float32Array(4)),
+      s: nodes.map(() => new Float32Array(3)),
+      animated: new Uint8Array(nCount),
+      visited: new Uint8Array(nCount),
+      world: nodes.map(() => identity()),
+      joints: skins.map((skin) => skin.joints.map(() => identity())),
+    };
+    const { t: lt, r: lr, s: ls, animated, visited, world, joints: skinJoints } = rig.scratch;
+    animated.fill(0);
+    visited.fill(0);
+    for (let i = 0; i < nCount; i++) {
+      lt[i].set(nodes[i].t);
+      lr[i].set(nodes[i].r);
+      ls[i].set(nodes[i].s);
+    }
+    if (anim) {
+      for (const ch of anim.channels) {
+        const target = ch.node;
+        if (target < 0 || target >= nCount) continue;
+        animated[target] = 1;
+        if (ch.path === "translation") sampleChannel(ch, wrapped, lt[target]);
+        else if (ch.path === "rotation") sampleChannel(ch, wrapped, lr[target]);
+        else if (ch.path === "scale") sampleChannel(ch, wrapped, ls[target]);
+      }
+    }
+    const computeWorld = (index, parentMat) => {
+      if (visited[index]) return;
+      visited[index] = 1;
+      const node = nodes[index];
+      const local = !animated[index] && node.matrix ? node.matrix : fromTRS(lt[index], lr[index], ls[index]);
+      world[index] = parentMat ? multiply(parentMat, local) : local;
+      for (const child of node.children) computeWorld(child, world[index]);
+    };
+    for (const root of roots) computeWorld(root, null);
+    for (let i = 0; i < nCount; i++) if (!visited[i]) computeWorld(i, null);
+
+    for (let s = 0; s < skins.length; s++) {
+      const skin = skins[s];
+      const out = skinJoints[s];
+      for (let j = 0; j < skin.joints.length; j++) {
+        const jNode = skin.joints[j];
+        const wMat = world[jNode] ?? identity();
+        out[j] = multiply(wMat, skin.ibms[j]);
+      }
+    }
+
+    for (const each of scene.meshes) {
+      const src = each.anim;
+      if (!src) continue;
+      const bp = src.basePositions;
+      const bn = src.baseNormals;
+      const op = each.positions;
+      const on = each.normals;
+      if (src.skinIndex >= 0 && src.joints && src.weights && skinJoints[src.skinIndex]) {
+        const jMats = skinJoints[src.skinIndex];
+        const jLen = jMats.length;
+        const jArr = src.joints;
+        const wArr = src.weights;
+        const vCount = bp.length / 3;
+        for (let v = 0; v < vCount; v++) {
+          const i3 = v * 3;
+          const i4 = v * 4;
+          const [px, py, pz] = [bp[i3], bp[i3 + 1], bp[i3 + 2]];
+          const [nx, ny, nz] = [bn[i3], bn[i3 + 1], bn[i3 + 2]];
+          let m0 = 0, m1 = 0, m2 = 0, m4 = 0, m5 = 0, m6 = 0, m8 = 0, m9 = 0, m10 = 0, m12 = 0, m13 = 0, m14 = 0;
+          for (let k = 0; k < 4; k++) {
+            const w = wArr[i4 + k];
+            if (!w) continue;
+            const ji = jArr[i4 + k];
+            if (ji >= jLen) continue;
+            const m = jMats[ji];
+            m0 += m[0] * w; m1 += m[1] * w; m2 += m[2] * w;
+            m4 += m[4] * w; m5 += m[5] * w; m6 += m[6] * w;
+            m8 += m[8] * w; m9 += m[9] * w; m10 += m[10] * w;
+            m12 += m[12] * w; m13 += m[13] * w; m14 += m[14] * w;
+          }
+          op[i3] = m0 * px + m4 * py + m8 * pz + m12;
+          op[i3 + 1] = m1 * px + m5 * py + m9 * pz + m13;
+          op[i3 + 2] = m2 * px + m6 * py + m10 * pz + m14;
+          const rnx = m0 * nx + m4 * ny + m8 * nz;
+          const rny = m1 * nx + m5 * ny + m9 * nz;
+          const rnz = m2 * nx + m6 * ny + m10 * nz;
+          const len = Math.hypot(rnx, rny, rnz) || 1;
+          on[i3] = rnx / len;
+          on[i3 + 1] = rny / len;
+          on[i3 + 2] = rnz / len;
+        }
+      } else {
+        const m = world[src.nodeIndex] ?? identity();
+        const { n } = normalMatrix(m);
+        for (let i = 0; i < bp.length; i += 3) {
+          const [px, py, pz] = [bp[i], bp[i + 1], bp[i + 2]];
+          op[i] = m[0] * px + m[4] * py + m[8] * pz + m[12];
+          op[i + 1] = m[1] * px + m[5] * py + m[9] * pz + m[13];
+          op[i + 2] = m[2] * px + m[6] * py + m[10] * pz + m[14];
+          const [nx, ny, nz] = [bn[i], bn[i + 1], bn[i + 2]];
+          const [rnx, rny, rnz] = [n[0] * nx + n[3] * ny + n[6] * nz, n[1] * nx + n[4] * ny + n[7] * nz, n[2] * nx + n[5] * ny + n[8] * nz];
+          const len = Math.hypot(rnx, rny, rnz) || 1;
+          on[i] = rnx / len;
+          on[i + 1] = rny / len;
+          on[i + 2] = rnz / len;
+        }
+      }
+    }
+    scene.poseKey = key;
+    scene.poseRevision = (scene.poseRevision ?? 0) + 1;
+    return true;
+  };
   const perspective = (fov, aspect, near, far) => {
     const f = 1 / Math.tan(fov / 2);
     const m = new Float32Array(16);
@@ -668,6 +914,73 @@
       return materials.get(index);
     };
 
+    // Parse glTF animations and skins when present so animated models can play and switch clips
+    const animations = [];
+    for (let a = 0; a < (json.animations?.length ?? 0); a++) {
+      const anim = json.animations[a];
+      const channels = [];
+      let duration = 0;
+      for (const ch of anim.channels ?? []) {
+        const target = ch.target;
+        if (target?.node === undefined || !["translation", "rotation", "scale"].includes(target.path)) continue;
+        const sampler = anim.samplers?.[ch.sampler];
+        if (!sampler || sampler.input === undefined || sampler.output === undefined) continue;
+        try {
+          const times = read(sampler.input).values;
+          const { values, components } = read(sampler.output);
+          const stride = target.path === "rotation" ? 4 : 3;
+          if (!times.length || components !== stride) continue;
+          const end = times[times.length - 1];
+          if (Number.isFinite(end) && end > duration) duration = end;
+          channels.push({
+            node: target.node,
+            path: target.path,
+            interpolation: sampler.interpolation || "LINEAR",
+            times,
+            values,
+            stride,
+          });
+        } catch {}
+      }
+      if (channels.length) {
+        animations.push({
+          name: (typeof anim.name === "string" && anim.name.trim()) || `动画 ${animations.length + 1}`,
+          duration,
+          channels,
+        });
+      }
+    }
+    const hasAnimations = animations.length > 0;
+    const rigNodes = hasAnimations
+      ? (json.nodes ?? []).map((node) => {
+          if (node.matrix) {
+            const mat = new Float32Array(node.matrix);
+            const { t, r, s } = decomposeTRS(mat);
+            return { t, r, s, matrix: mat, children: node.children ? [...node.children] : [] };
+          }
+          return {
+            t: new Float32Array(node.translation ?? [0, 0, 0]),
+            r: new Float32Array(node.rotation ?? [0, 0, 0, 1]),
+            s: new Float32Array(node.scale ?? [1, 1, 1]),
+            matrix: null,
+            children: node.children ? [...node.children] : [],
+          };
+        })
+      : [];
+    const rigSkins = hasAnimations
+      ? (json.skins ?? []).map((skin) => {
+          const joints = [...(skin.joints ?? [])];
+          let ibms;
+          if (skin.inverseBindMatrices !== undefined) {
+            const raw = read(skin.inverseBindMatrices).values;
+            ibms = joints.map((_, j) => new Float32Array(raw.subarray(j * 16, j * 16 + 16)));
+          } else {
+            ibms = joints.map(() => identity());
+          }
+          return { joints, ibms };
+        })
+      : [];
+
     const meshes = [];
     const pending = [];
     const visit = (index, parent, seen) => {
@@ -677,11 +990,12 @@
       const local = node.matrix ? new Float32Array(node.matrix) : fromTRS(node.translation, node.rotation, node.scale);
       const world = multiply(parent, local);
       if (node.mesh !== undefined) {
-        for (const primitive of json.meshes[node.mesh].primitives) pending.push(addPrimitive(primitive, world));
+        const skinIndex = hasAnimations && node.skin !== undefined ? node.skin : -1;
+        for (const primitive of json.meshes[node.mesh].primitives) pending.push(addPrimitive(primitive, world, index, skinIndex));
       }
       for (const child of node.children ?? []) visit(child, world, seen);
     };
-    const addPrimitive = async (primitive, world) => {
+    const addPrimitive = async (primitive, world, nodeIndex = -1, skinIndex = -1) => {
       const mode = primitive.mode ?? 4;
       if (![4, 5, 6].includes(mode) || primitive.attributes.POSITION === undefined) return;
       const { look, coord } = await materialOf(primitive.material);
@@ -697,8 +1011,28 @@
         indices = Uint32Array.from(triangles);
       }
       const { n, mirrored } = normalMatrix(world);
-      if (mirrored) {
+      if (mirrored && skinIndex < 0) {
         for (let i = 0; i + 2 < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
+      }
+      let basePositions = null;
+      let baseNormals = null;
+      let joints = null;
+      let weights = null;
+      if (hasAnimations) {
+        basePositions = positions.slice();
+        if (skinIndex >= 0 && primitive.attributes.JOINTS_0 !== undefined && primitive.attributes.WEIGHTS_0 !== undefined) {
+          joints = read(primitive.attributes.JOINTS_0, Uint16Array).values;
+          weights = read(primitive.attributes.WEIGHTS_0).values;
+          for (let i = 0; i < weights.length; i += 4) {
+            const sum = weights[i] + weights[i + 1] + weights[i + 2] + weights[i + 3];
+            if (sum > 1e-6) {
+              weights[i] /= sum;
+              weights[i + 1] /= sum;
+              weights[i + 2] /= sum;
+              weights[i + 3] /= sum;
+            }
+          }
+        }
       }
       for (let i = 0; i < positions.length; i += 3) {
         const [x, y, z] = [positions[i], positions[i + 1], positions[i + 2]];
@@ -709,12 +1043,25 @@
       let normals;
       if (primitive.attributes.NORMAL !== undefined) {
         normals = read(primitive.attributes.NORMAL).values;
+        if (hasAnimations) baseNormals = normals.slice();
         for (let i = 0; i < normals.length; i += 3) {
           const [x, y, z] = [normals[i], normals[i + 1], normals[i + 2]];
           const [nx, ny, nz] = [n[0] * x + n[3] * y + n[6] * z, n[1] * x + n[4] * y + n[7] * z, n[2] * x + n[5] * y + n[8] * z];
           const length = Math.hypot(nx, ny, nz) || 1;
           [normals[i], normals[i + 1], normals[i + 2]] = [nx / length, ny / length, nz / length];
         }
+      } else if (hasAnimations) {
+        const expand = (list, size, Type) => {
+          if (!list) return null;
+          const out = new Type(indices.length * size);
+          for (let k = 0; k < indices.length; k++) for (let c = 0; c < size; c++) out[k * size + c] = list[indices[k] * size + c];
+          return out;
+        };
+        basePositions = expand(basePositions, 3, Float32Array);
+        joints = expand(joints, 4, Uint16Array);
+        weights = expand(weights, 4, Float32Array);
+        const flatIndices = Uint32Array.from({ length: indices.length }, (_, i) => i);
+        baseNormals = computeNormals(basePositions, flatIndices);
       }
       const uvAccessor = primitive.attributes[`TEXCOORD_${coord}`];
       const uvs = uvAccessor !== undefined ? read(uvAccessor).values : null;
@@ -723,7 +1070,11 @@
         const { values, components } = read(primitive.attributes.COLOR_0);
         colors = components === 4 ? values : new Float32Array(count * 4).map((_, i) => (i % 4 === 3 ? 1 : values[Math.floor(i / 4) * 3 + (i % 4)]));
       }
-      meshes.push(mesh(positions, indices, { normals, uvs, colors, material: look }));
+      const built = mesh(positions, indices, { normals, uvs, colors, material: look });
+      if (hasAnimations && basePositions && baseNormals) {
+        built.anim = { nodeIndex, skinIndex, basePositions, baseNormals, joints, weights };
+      }
+      meshes.push(built);
     };
     const scene = json.scenes?.[json.scene ?? 0];
     const roots = scene?.nodes ?? (json.nodes ?? []).map((_, i) => i).filter((i) => !(json.nodes ?? []).some((node) => node.children?.includes(i)));
@@ -745,7 +1096,20 @@
       names.add(name);
       look.name = name;
     }
-    return finish(meshes);
+    const result = finish(meshes);
+    if (hasAnimations) {
+      result.rig = { nodes: rigNodes, roots, skins: rigSkins, animations };
+      result.poseKey = "";
+      result.poseRevision = 0;
+      poseScene(result, -1, 0);
+      // Re-fit bounding sphere to rest-pose skinned geometry when skinned meshes are present
+      if (result.meshes.some((m) => m.anim?.skinIndex >= 0)) {
+        const fitted = finish(result.meshes);
+        result.center = fitted.center;
+        result.radius = fitted.radius;
+      }
+    }
+    return result;
   };
 
   // ---------- OBJ and MTL ----------
@@ -1791,14 +2155,17 @@
   });
   // Shading types, in the order the shader numbers them
   const SHADINGS = ["smooth", "cel", "unlit", "halftone", "clay", "gooch", "sketch"];
-  const DEFAULTS = { rx: 12, ry: -28, rz: 0, scale: 100, fit: true, fitScale: 100, fov: 40, alpha: "cutout", lights: [KEY_LIGHT], ambient: 35, ambientColor: "#ffffff", rim: 0, rimWidth: 50, rimColor: "#ffffff", env: 20, envColor: "#ffffff", envAzimuth: -30, envElevation: 55, envSize: 50, envSoftness: 70, edge: 0, edgeWidth: 30, edgeColor: "#ffffff", glow: 0, glowSize: 40, quality: "standard", softness: 35, specular: 40, shininess: 50, highlights: "realistic", smooth: true, shading: "smooth", bands: 3, shadowTint: 0, shadowColor: "#5b4b9e", pattern: 25, clayGloss: 35, clayLumps: 60, clayDetail: 60, warm: 100, warmColor: "#ffc861", cool: 100, coolColor: "#3a5bd0", ink: 0, inkWidth: 30, inkColor: "#1e1e1e", plain: 0, plainColor: "#d9d9d9", bare: [], metalness: 0, glass: 0, frost: 60, glassDensity: 60, refraction: 40, textures: {}, resolution: 2 };
+  const DEFAULTS = { rx: 12, ry: -28, rz: 0, scale: 100, fit: true, fitScale: 100, fov: 40, alpha: "cutout", lights: [KEY_LIGHT], ambient: 35, ambientColor: "#ffffff", rim: 0, rimWidth: 50, rimColor: "#ffffff", env: 20, envColor: "#ffffff", envAzimuth: -30, envElevation: 55, envSize: 50, envSoftness: 70, edge: 0, edgeWidth: 30, edgeColor: "#ffffff", glow: 0, glowSize: 40, quality: "standard", softness: 35, specular: 40, shininess: 50, highlights: "realistic", smooth: true, shading: "smooth", bands: 3, shadowTint: 0, shadowColor: "#5b4b9e", pattern: 25, clayGloss: 35, clayLumps: 60, clayDetail: 60, warm: 100, warmColor: "#ffc861", cool: 100, coolColor: "#3a5bd0", ink: 0, inkWidth: 30, inkColor: "#1e1e1e", plain: 0, plainColor: "#d9d9d9", bare: [], metalness: 0, glass: 0, frost: 60, glassDensity: 60, refraction: 40, textures: {}, resolution: 2, animation: -1, animTime: 0, animSpeed: 1, animPlay: false };
   const settingsOf = (node) => {
     try {
       const saved = JSON.parse(node.getSharedPluginData(PLUGIN, SETTINGS) || "null");
       if (!saved?.model) return null;
       const out = { ...saved };
       for (const [key, value] of Object.entries(DEFAULTS)) {
-        if (typeof value === "number") out[key] = Number.isFinite(saved[key]) ? saved[key] : value;
+        if (key === "animation") out[key] = Number.isInteger(saved[key]) && saved[key] >= -1 ? saved[key] : value;
+        else if (key === "animTime") out[key] = Number.isFinite(saved[key]) && saved[key] >= 0 ? saved[key] : value;
+        else if (key === "animSpeed") out[key] = Number.isFinite(saved[key]) ? clamp(saved[key], 0.1, 4) : value;
+        else if (typeof value === "number") out[key] = Number.isFinite(saved[key]) ? saved[key] : value;
         else if (typeof value === "boolean") out[key] = typeof saved[key] === "boolean" ? saved[key] : value;
         else if (key === "alpha") out[key] = ["off", "cutout", "blend"].includes(saved[key]) ? saved[key] : value;
         // A layer from before there was a choice keeps the highlights it had
@@ -1840,17 +2207,19 @@
   // layer shares its `model`, but may have other files since, so each
   // layer has its own
   const scenes = new Map();
+  const livePlayers = new Map();
+  const MAX_LIVE = 6;
   const sceneKey = (node, settings) => `${node.id} ${settings.model}`;
-  // What the GPU holds for a scene is let go once neither the cache nor the
-  // editor has it. A render draws all at once, so none can be midway
+  // What the GPU holds for a scene is let go once neither the cache, the
+  // editor nor any live canvas animation has it. A render draws all at once
   const release = (scene) => {
-    if (scene && edit?.scene !== scene && ![...scenes.values()].includes(scene)) renderer.forget(scene);
+    if (scene && edit?.scene !== scene && ![...scenes.values()].includes(scene) && ![...livePlayers.values()].some((p) => p.scene === scene)) renderer.forget(scene);
   };
   const remember = (key, scene) => {
     const before = scenes.get(key);
     scenes.delete(key);
     scenes.set(key, scene);
-    while (scenes.size > 4) {
+    while (scenes.size > 8) {
       const [oldest, dropped] = scenes.entries().next().value;
       scenes.delete(oldest);
       release(dropped);
@@ -2973,7 +3342,8 @@
       const parts = scene.meshes.map((each) => {
         let { positions, normals, uvs, colors, indices } = each;
         const { smoothed, projected, material: look, shell } = each;
-        if (smooth && smoothed) normals = smoothed;
+        const dynamic = !!each.anim && !dense;
+        if (smooth && smoothed && !dynamic) normals = smoothed;
         if (dense) {
           each.dense ??= new Map();
           const key = `${smooth}/${levels}`;
@@ -2983,16 +3353,17 @@
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
         const buffers = [];
-        const attribute = (slot, data, size) => {
+        const attribute = (slot, data, size, usage = gl.STATIC_DRAW) => {
           const buffer = gl.createBuffer();
           buffers.push(buffer);
           gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          gl.bufferData(gl.ARRAY_BUFFER, data, usage);
           gl.enableVertexAttribArray(slot);
           gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0);
+          return buffer;
         };
-        attribute(0, positions, 3);
-        attribute(1, normals, 3);
+        const posBuf = attribute(0, positions, 3, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+        const normBuf = attribute(1, normals, 3, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
         if (uvs) attribute(2, uvs, 2);
         if (colors) attribute(3, colors, 4);
         const index = gl.createBuffer();
@@ -3015,9 +3386,9 @@
           high[i % 3] = Math.max(high[i % 3], positions[i]);
         }
         const middle = positions.length ? low.map((value, axis) => (value + high[axis]) / 2) : [0, 0, 0];
-        return { vao, buffers, count: indices.length, uvs: !!uvs, colors: !!colors, texture: uvs && !projected ? texture : null, look, shell: !!shell, middle };
+        return { vao, buffers, posBuf: dynamic ? posBuf : null, normBuf: dynamic ? normBuf : null, mesh: each, count: indices.length, uvs: !!uvs, colors: !!colors, texture: uvs && !projected ? texture : null, look, shell: !!shell, middle };
       });
-      const entry = { parts, textures: [...textures.values()], kind };
+      const entry = { parts, textures: [...textures.values()], kind, poseRevision: scene.poseRevision ?? 0 };
       gpu.set(scene, entry);
       uploaded.add(scene);
       return entry;
@@ -3275,9 +3646,22 @@
       const clipFar = distance + size * 1.2 + 1;
       const projection = perspective(fov, aspect, clipNear, clipFar);
       const turn3 = new Float32Array([turn[0], turn[1], turn[2], turn[4], turn[5], turn[6], turn[8], turn[9], turn[10]]);
+      if (scene.rig) poseScene(scene, settings.animation ?? -1, settings.animTime ?? 0);
       // Clay with lumps moves its surface, on a finer mesh
-      const lumpy = settings.shading === "clay" && (settings.clayLumps ?? DEFAULTS.clayLumps) > 0;
+      const animated = !!scene.rig && (settings.animation ?? -1) >= 0;
+      const lumpy = !animated && settings.shading === "clay" && (settings.clayLumps ?? DEFAULTS.clayLumps) > 0;
       const entry = upload(scene, settings.smooth !== false, lumpy);
+      if (scene.rig && entry.poseRevision !== (scene.poseRevision ?? 0)) {
+        for (const part of entry.parts) {
+          if (!part.posBuf || !part.normBuf) continue;
+          gl.bindBuffer(gl.ARRAY_BUFFER, part.posBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, part.mesh.positions);
+          gl.bindBuffer(gl.ARRAY_BUFFER, part.normBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, part.mesh.normals);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        entry.poseRevision = scene.poseRevision ?? 0;
+      }
       shape.displace = lumpy ? (clamp(settings.clayLumps ?? DEFAULTS.clayLumps, 0, 200) / 100) * 0.05 : 0;
       shape.bounds = [...scene.center, scene.radius || 1];
       const { parts } = entry;
@@ -3369,7 +3753,7 @@
       });
       if (casts.length) {
         const sheet = atlasFor(casts.length, supersample > 1 ? 2048 : 1024);
-        const key = JSON.stringify([Array.from(model, (value) => +value.toFixed(5)), +distance.toFixed(5), +shape.displace.toFixed(5), casts.map(({ eye, projection: p }) => [eye.map((value) => +value.toFixed(5)), Array.from(p, (value) => +value.toFixed(5))])]);
+        const key = JSON.stringify([scene.poseRevision ?? 0, Array.from(model, (value) => +value.toFixed(5)), +distance.toFixed(5), +shape.displace.toFixed(5), casts.map(({ eye, projection: p }) => [eye.map((value) => +value.toFixed(5)), Array.from(p, (value) => +value.toFixed(5))])]);
         // The parts change with the scene and with clay's finer mesh
         const fresh = sheet.key !== key || sheet.parts !== parts || !sameCuts(sheet.cuts);
         casts.forEach(({ i, eye, projection: lightProjection, clip, texel }, k) => {
@@ -3847,7 +4231,14 @@
           const files = new Map([...found, ...shared]).set(name, bytes);
           const parsed = await parse(file.name, files);
           scene = parsed.scene;
-          const settings = { v: 1, model: crypto.randomUUID(), file: file.name, ...DEFAULTS };
+          const hasAnim = !!scene.rig?.animations?.length;
+          const settings = {
+            v: 1,
+            model: crypto.randomUUID(),
+            file: file.name,
+            ...DEFAULTS,
+            ...(hasAnim ? { animation: 0, animTime: 0, animSpeed: 1, animPlay: true } : {}),
+          };
           const png = await renderer.png(scene, settings, ...imageSize(side, side));
           if (!png) throw new ModelError("webgl");
           const packed = await pack(
@@ -4208,8 +4599,25 @@
       return;
     }
     close();
+    stopLive(node.id, true);
     const hidden = hiddenMark(node) === settings.hash;
-    edit = { node, settings, scene, hash: settings.hash, stored, dirty: false, committing: null, dragging: false, timer: 0, hidden, mode: from?.mode };
+    const hasClips = !!scene.rig?.animations?.length;
+    if (hasClips && settings.animation >= scene.rig.animations.length) settings.animation = 0;
+    edit = {
+      node,
+      settings,
+      scene,
+      hash: settings.hash,
+      stored,
+      dirty: false,
+      committing: null,
+      dragging: false,
+      timer: 0,
+      hidden,
+      mode: from?.mode,
+      previewPlaying: hasClips && settings.animation >= 0 && !!settings.animPlay,
+      lastAnimTick: 0,
+    };
     build(edit);
     if (from?.panel) for (const side of ["left", "top", "right"]) edit.panel.style[side] = from.panel.style[side];
     if (copied) {
@@ -4219,6 +4627,8 @@
       edit.dirty = true;
       showOverlay();
       schedule();
+    } else if (edit.previewPlaying) {
+      showOverlay();
     } else showImage(edit);
     drawPreview();
   };
@@ -4268,7 +4678,7 @@
     schedule();
   };
   const QUICK_FOR = 150;
-  const quick = (current) => performance.now() - (current.moved ?? 0) < QUICK_FOR;
+  const quick = (current) => !!current.previewPlaying || performance.now() - (current.moved ?? 0) < QUICK_FOR;
   const schedule = () => {
     const current = edit;
     clearTimeout(current.timer);
@@ -4486,7 +4896,7 @@
     if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
     picture.getContext("2d").putImageData(drawn, 0, 0);
     overlay.pixels = box.pixels;
-    if (current.dirty || current.dragging) hideImage(current);
+    if (current.dirty || current.dragging || current.previewPlaying) hideImage(current);
   };
   const hideOverlay = (current, delay) => {
     if (!current.overlay) return;
@@ -4497,7 +4907,7 @@
       // Still ahead of the image: looked at again shortly, so it's never
       // left on the canvas once its editor's gone
       const open = current === edit;
-      if (current.committing || (open && (current.dirty || current.dragging))) {
+      if (current.committing || (open && (current.dirty || current.dragging || current.previewPlaying))) {
         hideOverlay(current, 300);
         return;
       }
@@ -4592,6 +5002,8 @@
     cube: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 5.5 18 9v6l-6 3.5L6 15V9l6-3.5Zm0 0v0M6 9l6 3.5m0 0L18 9m-6 3.5v6" stroke="var(--fpl-icon-color, var(--color-icon, currentColor))" stroke-linejoin="round"/></svg>`,
     // On the 16 pixel grid of Figma's own layer icons
     layer: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5 13 5.25v5.5L8 13.5l-5-2.75v-5.5L8 2.5ZM3 5.25 8 8l5-2.75M8 8v5.5" stroke="var(--fpl-icon-color, var(--color-icon, currentColor))" stroke-linejoin="round"/></svg>`,
+    play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.6v8.8a.6.6 0 0 0 .92.51l7-4.4a.6.6 0 0 0 0-1.02l-7-4.4A.6.6 0 0 0 5 3.6Z"/></svg>`,
+    pause: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.8"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.8"/></svg>`,
   };
 
   // Changes to the files kept with the model run one at a time for each
@@ -4847,6 +5259,141 @@
     return { row, sync };
   };
 
+  const buildAnimation = (current) => {
+    const box = current.animationBox;
+    if (!box) return;
+    box.replaceChildren();
+    const anims = current.scene.rig?.animations ?? [];
+    if (!anims.length) {
+      box.hidden = true;
+      current.syncAnimation = null;
+      return;
+    }
+    box.hidden = false;
+    const head = box.appendChild(document.createElement("div"));
+    head.className = "section";
+    head.textContent = "动画";
+
+    const clipRow = box.appendChild(document.createElement("div"));
+    clipRow.className = "row menu";
+    const clipLabel = clipRow.appendChild(document.createElement("span"));
+    clipLabel.className = "label";
+    clipLabel.textContent = "动作";
+    const select = clipRow.appendChild(document.createElement("select"));
+    select.setAttribute("aria-label", "动作");
+    select.append(Object.assign(document.createElement("option"), { value: "-1", textContent: "默认姿势（静态）" }));
+    anims.forEach((anim, i) => {
+      const dur = anim.duration > 0 ? ` (${anim.duration.toFixed(1)}s)` : "";
+      select.append(Object.assign(document.createElement("option"), { value: String(i), textContent: `${anim.name}${dur}` }));
+    });
+    select.addEventListener("change", () => {
+      const next = parseInt(select.value, 10);
+      if (next < 0) {
+        current.previewPlaying = false;
+        change({ animation: -1, animTime: 0, animPlay: false });
+      } else {
+        current.previewPlaying = true;
+        current.lastAnimTick = performance.now();
+        change({ animation: next, animTime: 0 });
+        showOverlay();
+      }
+    });
+
+    const playRow = box.appendChild(document.createElement("div"));
+    playRow.className = "anim-play-row";
+    const playBtn = playRow.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon anim-play-btn" }));
+    const range = playRow.appendChild(Object.assign(document.createElement("input"), { type: "range", min: 0, max: 1, step: 0.01, className: "anim-range" }));
+    range.setAttribute("aria-label", "动画进度");
+    const timeText = playRow.appendChild(document.createElement("span"));
+    timeText.className = "anim-time";
+
+    playBtn.addEventListener("click", () => {
+      if (current.settings.animation < 0) return;
+      current.previewPlaying = !current.previewPlaying;
+      current.lastAnimTick = performance.now();
+      current.syncAnimation?.();
+      if (current.previewPlaying) {
+        showOverlay();
+      } else {
+        current.dirty = true;
+        drawPreview();
+        showOverlay();
+        schedule();
+      }
+    });
+    range.addEventListener("pointerdown", () => {
+      current.dragging = true;
+      if (current.previewPlaying) {
+        current.previewPlaying = false;
+        current.syncAnimation?.();
+      }
+    });
+    range.addEventListener("input", () => {
+      const t = Math.max(0, parseFloat(range.value) || 0);
+      change({ animTime: t });
+    });
+    range.addEventListener("change", () => {
+      current.dragging = false;
+      schedule();
+    });
+
+    const speedRow = box.appendChild(document.createElement("div"));
+    speedRow.className = "row choices";
+    const speedLabel = speedRow.appendChild(document.createElement("span"));
+    speedLabel.className = "label";
+    speedLabel.textContent = "倍速";
+    const speedGroup = speedRow.appendChild(document.createElement("div"));
+    speedGroup.className = "segments";
+    speedGroup.setAttribute("role", "radiogroup");
+    speedGroup.setAttribute("aria-label", "倍速");
+    const speeds = [0.5, 1, 2];
+    const speedButtons = speeds.map((value) => {
+      const btn = speedGroup.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: `${value}×` }));
+      btn.setAttribute("role", "radio");
+      btn.addEventListener("click", () => change({ animSpeed: value }));
+      return btn;
+    });
+
+    const liveRow = box.appendChild(document.createElement("label"));
+    liveRow.className = "row toggle";
+    liveRow.title = "关闭编辑面板后仍在 Pigma 画布上动态播放（导出或他人查看时为当前定格帧）";
+    const liveBox = liveRow.appendChild(Object.assign(document.createElement("input"), { type: "checkbox" }));
+    liveRow.append("画布实时播放");
+    liveBox.addEventListener("change", () => {
+      const on = liveBox.checked;
+      if (on && current.settings.animation >= 0) {
+        current.previewPlaying = true;
+        current.lastAnimTick = performance.now();
+      }
+      change({ animPlay: on });
+    });
+
+    current.syncAnimation = () => {
+      const idx = current.settings.animation ?? -1;
+      const valid = idx >= 0 && idx < anims.length;
+      if (select.value !== String(valid ? idx : -1)) select.value = String(valid ? idx : -1);
+      playRow.hidden = !valid;
+      speedRow.hidden = !valid;
+      liveRow.hidden = !valid;
+      if (!valid) return;
+      const dur = Math.max(0.01, anims[idx].duration || 0);
+      const t = clamp(current.settings.animTime ?? 0, 0, dur);
+      range.max = String(dur);
+      if (document.activeElement !== range) range.value = String(t);
+      timeText.textContent = `${t.toFixed(1)}/${dur.toFixed(1)}s`;
+      const playing = !!current.previewPlaying;
+      if (playBtn.dataset.playing !== String(playing)) {
+        playBtn.dataset.playing = String(playing);
+        playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+        playBtn.title = playing ? "暂停预览并定格当前帧" : "播放动画预览";
+        playBtn.setAttribute("aria-label", playBtn.title);
+      }
+      speedButtons.forEach((btn, i) => btn.setAttribute("aria-checked", String(Math.abs((current.settings.animSpeed ?? 1) - speeds[i]) < 0.01)));
+      liveBox.checked = !!current.settings.animPlay;
+    };
+    current.syncAnimation();
+  };
+
   const buildMaterials = (current) => {
     const box = current.materials;
     if (!box) return;
@@ -5082,6 +5629,9 @@
     current.fields = [];
     const boxes = { object: scroller.appendChild(document.createElement("div")), lights: scroller.appendChild(document.createElement("div")) };
     current.boxes = boxes;
+    current.animationBox = boxes.object.appendChild(document.createElement("div"));
+    current.animationBox.className = "animation-box";
+    buildAnimation(current);
     current.materials = boxes.object.appendChild(document.createElement("div"));
     current.materials.className = "materials";
     buildMaterials(current);
@@ -5238,10 +5788,10 @@
     const foot = panel.appendChild(document.createElement("div"));
     foot.className = "foot";
     const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "重置" }));
-    // Everything but the texture and how scaling frames the model
+    // Everything but the texture, animation clip and how scaling frames the model
     reset.addEventListener("click", () => {
-      const { fit, fitScale, textures, bare, resolution } = current.settings;
-      change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution });
+      const { fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay } = current.settings;
+      change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay });
     });
 
     // Keys typed here stay out of Figma's shortcuts, but Escape closes
@@ -5831,6 +6381,7 @@
   const syncControls = () => {
     if (!edit) return;
     placeLamp(edit);
+    edit.syncAnimation?.();
     edit.syncTexture?.();
     edit.syncLights?.();
     for (const { control, range, number, swatch, box, buttons, select, readout, row, get } of edit.fields) {
@@ -5978,12 +6529,110 @@
     );
   }
 
+  // Live canvas animation playback for 3D layers with `animPlay: true` even
+  // when the 3D editor panel is closed
+  const stopLive = (id, handOff = false) => {
+    const player = livePlayers.get(id);
+    if (!player) return;
+    livePlayers.delete(id);
+    player.overlay?.layer?.remove();
+    player.overlay = null;
+    if (!handOff && player.hidden) showImage(player);
+    release(player.scene);
+  };
+  const stopAllLive = () => {
+    for (const id of [...livePlayers.keys()]) stopLive(id, false);
+  };
+  addEventListener("beforeunload", stopAllLive);
+
+  let lastLiveScan = 0;
+  let lastLivePage = "";
+  const scanLiveAnimations = (figma) => {
+    const now = performance.now();
+    const pageId = figma.currentPage?.id ?? "";
+    if (pageId !== lastLivePage) {
+      stopAllLive();
+      lastLivePage = pageId;
+      lastLiveScan = 0;
+    }
+    if (now - lastLiveScan < 700) return;
+    lastLiveScan = now;
+    let nodes = [];
+    try {
+      nodes = figma.currentPage.findAll((node) => isModel(node));
+    } catch {
+      return;
+    }
+    const wanted = new Map();
+    for (const node of nodes) {
+      if (node.removed || node.visible === false || edit?.node === node) continue;
+      const settings = settingsOf(node);
+      if (!settings?.animPlay || settings.animation < 0) continue;
+      if (wanted.size >= MAX_LIVE) break;
+      wanted.set(node.id, { node, settings });
+    }
+    for (const id of [...livePlayers.keys()]) {
+      if (!wanted.has(id)) stopLive(id, edit?.node?.id === id);
+    }
+    const canvas = mainCanvas();
+    if (!canvas) return;
+    for (const [id, { node, settings }] of wanted) {
+      const existing = livePlayers.get(id);
+      if (existing) {
+        existing.node = node;
+        existing.settings = settings;
+        existing.hash = settings.hash;
+        continue;
+      }
+      const player = {
+        node,
+        settings,
+        scene: null,
+        overlay: null,
+        time: settings.animTime ?? 0,
+        lastDraw: 0,
+        lastTick: performance.now(),
+        hidden: false,
+        hash: settings.hash,
+        loading: true,
+      };
+      livePlayers.set(id, player);
+      sceneOf(node, settings)
+        .then((scene) => {
+          if (livePlayers.get(id) !== player || node.removed || edit?.node === node) {
+            release(scene);
+            return;
+          }
+          if (!scene.rig?.animations?.length) {
+            stopLive(id, false);
+            return;
+          }
+          const c = mainCanvas();
+          if (!c) {
+            stopLive(id, false);
+            return;
+          }
+          const layer = document.createElement("div");
+          layer.setAttribute(ROOT, "overlay");
+          const picture = layer.appendChild(document.createElement("canvas"));
+          picture.style.setProperty("background", "none", "important");
+          c.after(layer);
+          player.scene = scene;
+          player.overlay = { layer, picture, canvas: c, view: "" };
+          player.loading = false;
+          player.lastTick = performance.now();
+        })
+        .catch(() => stopLive(id, false));
+    }
+  };
+
   // Closes the editor once its layer isn't selected, takes in an undo or redo, and makes the image again once the
   // layer's resized
   const tick = () => {
     const figma = state.on && api();
     if (!figma) {
       close();
+      stopAllLive();
       return;
     }
     // An undo back to a step Figma ended while the editor had the image
@@ -5991,8 +6640,9 @@
     // with the next undo, which goes on past that step
     for (const node of hiddenOnce) {
       if (node.removed) hiddenOnce.delete(node);
-      else if (edit?.node !== node && closing?.node !== node) unhide(node);
+      else if (edit?.node !== node && closing?.node !== node && !livePlayers.has(node.id)) unhide(node);
     }
+    scanLiveAnimations(figma);
     const current = edit;
     if (current) {
       if (current.node.removed || selectedModel(figma) !== current.node) {
@@ -6072,24 +6722,76 @@
     if (document.visibilityState === "visible") tick();
   }, 250);
 
-  // Keeps the overlay over the layer as the canvas pans and zooms
-  const follow = () => {
+  // Keeps overlays synced as the canvas pans and zooms, and advances active
+  // 3D animations in both the editor panel and live canvas layers
+  const follow = (now = performance.now()) => {
+    const figma = state.on && !document.hidden ? api() : null;
     const current = edit;
-    if (current?.overlay) {
-      const figma = api();
-      try {
-        const { bounds } = figma.viewport;
-        const [[, , e], [, , f]] = current.node.absoluteTransform;
-        const grow = fitGrowth(current.settings);
-        const view = `${bounds.x},${bounds.y},${figma.viewport.zoom},${e},${f},${current.node.width * grow},${current.node.height * grow}`;
-        const overlay = current.overlay;
-        if (view !== overlay.view) {
-          const box = positionOverlay(current);
-          // Drawn again sharper once zooming in has settled, not every step
-          clearTimeout(overlay.sharpen);
-          if (box && box.pixels > (overlay.pixels ?? 0) * 1.25) overlay.sharpen = setTimeout(() => current.overlay === overlay && placeOverlay(current), 150);
+    if (current) {
+      if (current.previewPlaying && current.settings.animation >= 0 && !current.dragging) {
+        const anim = current.scene.rig?.animations?.[current.settings.animation];
+        if (anim && anim.duration > 0) {
+          const dt = current.lastAnimTick ? Math.min(0.1, (now - current.lastAnimTick) / 1000) : 0;
+          if (!current.lastAnimTick || now - current.lastAnimTick >= 30) {
+            current.lastAnimTick = now;
+            current.settings.animTime = ((current.settings.animTime ?? 0) + dt * (current.settings.animSpeed ?? 1)) % anim.duration;
+            current.syncAnimation?.();
+            drawPreview();
+            if (!current.overlay) showOverlay();
+            else placeOverlay(current);
+          }
         }
-      } catch {}
+      } else if (current.overlay && figma) {
+        try {
+          const { bounds } = figma.viewport;
+          const [[, , e], [, , f]] = current.node.absoluteTransform;
+          const grow = fitGrowth(current.settings);
+          const view = `${bounds.x},${bounds.y},${figma.viewport.zoom},${e},${f},${current.node.width * grow},${current.node.height * grow}`;
+          const overlay = current.overlay;
+          if (view !== overlay.view) {
+            const box = positionOverlay(current);
+            // Drawn again sharper once zooming in has settled, not every step
+            clearTimeout(overlay.sharpen);
+            if (box && box.pixels > (overlay.pixels ?? 0) * 1.25) overlay.sharpen = setTimeout(() => current.overlay === overlay && placeOverlay(current), 150);
+          }
+        } catch {}
+      }
+    }
+    if (figma && livePlayers.size > 0) {
+      const bounds = figma.viewport?.bounds;
+      for (const [id, player] of livePlayers) {
+        if (player.loading || !player.scene || !player.overlay) continue;
+        if (player.node.removed || player.node.visible === false || edit?.node === player.node) {
+          stopLive(id, edit?.node === player.node);
+          continue;
+        }
+        const box = positionOverlay(player);
+        if (!box) continue;
+        // Skip WebGL render when off-screen
+        try {
+          const ab = player.node.absoluteBoundingBox;
+          if (ab && bounds && (ab.x + ab.width < bounds.x || ab.x > bounds.x + bounds.width || ab.y + ab.height < bounds.y || ab.y > bounds.y + bounds.height)) {
+            continue;
+          }
+        } catch {}
+        if (now - player.lastDraw < 33) continue;
+        const anim = player.scene.rig?.animations?.[player.settings.animation];
+        if (!anim) continue;
+        const dt = Math.min(0.1, (now - player.lastTick) / 1000);
+        player.lastTick = now;
+        player.lastDraw = now;
+        if (anim.duration > 0) {
+          player.time = (player.time + dt * (player.settings.animSpeed ?? 1)) % anim.duration;
+        }
+        const scale = Math.min(1, 768 / Math.max(1, box.pixels)) * (box.pixels / Math.max(box.boxWidth, box.boxHeight));
+        const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
+        const drawn = renderer.draw(player.scene, { ...player.settings, animTime: player.time }, width, height, 1, { quick: true });
+        if (!drawn) continue;
+        const { picture } = player.overlay;
+        if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
+        picture.getContext("2d").putImageData(drawn, 0, 0);
+        if (!player.hidden) hideImage(player);
+      }
     }
     requestAnimationFrame(follow);
   };
@@ -6206,6 +6908,12 @@
     [${ROOT}="panel"] .readout { grid-column: 2; color: var(--color-text-tertiary, #8a8a8a); white-space: nowrap; }
     [${ROOT}="panel"] .row.toggle { display: flex; gap: 8px; color: var(--color-text-secondary, #b3b3b3); cursor: pointer; }
     [${ROOT}="panel"] .row.toggle input { margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
+    [${ROOT}="panel"] .animation-box { margin-bottom: 4px; }
+    [${ROOT}="panel"] .anim-play-row { display: flex; align-items: center; gap: 6px; height: 28px; }
+    [${ROOT}="panel"] .anim-play-btn { flex: none; width: 24px; height: 24px; border-radius: 5px; background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); }
+    [${ROOT}="panel"] .anim-play-btn:hover { background: var(--color-bg-hover, #444); }
+    [${ROOT}="panel"] .anim-range { flex: 1; min-width: 0; margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
+    [${ROOT}="panel"] .anim-time { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, #b3b3b3); }
     [${ROOT}="panel"] .preview {
       display: block; width: 100%; height: 168px; border-radius: 5px; cursor: grab; touch-action: none;
       background: repeating-conic-gradient(var(--color-bg-secondary, #383838) 0 25%, var(--color-bg, #2c2c2c) 0 50%) 0 0 / 12px 12px;
