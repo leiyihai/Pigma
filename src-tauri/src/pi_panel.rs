@@ -73,6 +73,8 @@ pub fn init(window: &Window) -> tauri::Result<()> {
         builder
     };
     let panel = window.add_child(builder)?;
+    #[cfg(target_os = "windows")]
+    crate::webview2::add_tab_shortcuts(&panel);
     chat::attach(&panel);
     #[cfg(feature = "pi-insert-acceptance")]
     if insert::enabled(app) {
@@ -155,6 +157,13 @@ pub fn check_owner(app: &AppHandle) {
     }
 }
 
+pub fn toggle_active(app: &AppHandle) {
+    let Some((_, webview)) = crate::tabs::active_pi_tab(app) else {
+        return;
+    };
+    let _ = webview.eval("window.__pigmaPiToggle?.()");
+}
+
 pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -166,6 +175,11 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     }
     if url.path() == "/hide" && url.query().is_none() {
         hide(app, id);
+        if crate::tabs::pi_panel_source(app, id) {
+            if let Some(tab) = crate::tabs::scriptable(app, id) {
+                let _ = tab.set_focus();
+            }
+        }
         return;
     }
     if url.path() == "/status" && url.query().is_none() {
@@ -176,7 +190,7 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     if !(open || url.path() == "/place") || !crate::tabs::pi_panel_source(app, id) {
         return;
     }
-    let Some(query) = url.query().filter(|q| q.len() <= 21) else {
+    let Some(query) = url.query().filter(|q| q.len() <= 24) else {
         return;
     };
     let Some(values) = query
@@ -189,8 +203,8 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     let [x, y, width, height] = values[..] else {
         return;
     };
-    // Keep the child under the tab bar and in the left half of the editor
-    if !(20..=128).contains(&x) || y > 160 || !(180..=580).contains(&width) || height < 140 {
+    // Keep the child inside the editor viewport with bounded width
+    if y > 160 || !(180..=640).contains(&width) || height < 140 {
         return;
     }
     let Some(panel) = app.get_webview(LABEL) else {
@@ -205,7 +219,7 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     };
     let (left, top) = (f64::from(x) * scale, f64::from(y) * scale);
     let (w, h) = (f64::from(width) * scale, f64::from(height) * scale);
-    if left + w > size.width * 0.5 || top + h > size.height + 3.0 {
+    if w > size.width * 0.65 || left + w > size.width + 3.0 || top + h > size.height + 3.0 {
         hide(app, id);
         return;
     }
@@ -213,9 +227,11 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     if !open && owner.tab != Some(id) {
         return;
     }
+    let clamped_w = w.min(size.width);
+    let clamped_left = left.min((size.width - clamped_w).max(0.0));
     let bounds = Rect {
-        position: LogicalPosition::new(left, crate::tabs::bar_height(app) + top).into(),
-        size: LogicalSize::new(w, h.min(size.height - top)).into(),
+        position: LogicalPosition::new(clamped_left, crate::tabs::bar_height(app) + top).into(),
+        size: LogicalSize::new(clamped_w, h.min(size.height - top)).into(),
     };
     if panel
         .set_zoom(scale)
@@ -252,6 +268,8 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
             owner.set(Some(id));
             drop(owner);
             chat::set_panel_open(app, true);
+            let _ = panel.set_focus();
+            let _ = panel.eval("document.querySelector('textarea')?.focus()");
         }
     }
 }

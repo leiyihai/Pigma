@@ -19,7 +19,7 @@ use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_CUR, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_SHIFT, VK_T, VK_TAB, VK_W,
+    GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_OEM_3, VK_SHIFT, VK_T, VK_TAB, VK_W,
 };
 use windows_core::{w, Interface};
 
@@ -55,12 +55,16 @@ pub fn add_tab_shortcuts(webview: &Webview) {
                 },
                 VK_TAB if shift => |app| crate::tabs::cycle(app, -1),
                 VK_TAB => |app| crate::tabs::cycle(app, 1),
+                VK_OEM_3 if !shift => |app| {
+                    crate::pi_panel::toggle_active(app);
+                    Ok(())
+                },
                 _ => return Ok(()),
             };
             args.SetHandled(true)?;
             // Held keys repeat, as menu shortcuts do on macOS, except
-            // closing, which would take every tab with it
-            if status.WasKeyDown.as_bool() && key as u16 == VK_W.0 {
+            // closing and panel toggles, which should fire once per press
+            if status.WasKeyDown.as_bool() && (key as u16 == VK_W.0 || key as u16 == VK_OEM_3.0) {
                 return Ok(());
             }
             // Off the main thread: opening or waking a tab creates a

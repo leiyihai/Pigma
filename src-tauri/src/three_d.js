@@ -3665,16 +3665,16 @@
   };
 
   const REASONS = {
-    compressed: "Compressed glTF files (Draco or meshopt) aren't supported yet",
-    fbx: "This FBX file couldn't be read",
-    fbxold: "Only FBX files from 2006 or later are supported",
-    buffer: "Drop the glTF's .bin file with it",
-    version: "Only glTF 2.0 files are supported",
-    empty: "The file has no meshes to show",
-    missing: "The model isn't on this layer anymore, drop the file again",
-    large: "The model is too large to keep on the layer",
-    webgl: "3D models need WebGL 2, which isn't available",
-    streams: "3D models need Safari 16.4 or later, update it in Software Update",
+    compressed: "暂不支持 Draco 或 meshopt 压缩的 glTF 文件",
+    fbx: "无法读取此 FBX 文件",
+    fbxold: "仅支持 2006 年及之后的 FBX 文件",
+    buffer: "请将 glTF 与对应的 .bin 文件一起拖入",
+    version: "仅支持 glTF 2.0 文件",
+    empty: "此文件中没有可显示的网格模型",
+    missing: "此图层上的模型已丢失，请重新拖入文件",
+    large: "模型过大，无法保存在图层中",
+    webgl: "3D 模型需要 WebGL 2，当前环境不可用",
+    streams: "3D 模型需要 Safari 16.4 或更高版本，请先更新系统",
   };
 
   // ---------- Dropping ----------
@@ -3702,7 +3702,7 @@
         const budget = { files: 2000, size: 512 << 20 };
         for (const zip of zips) {
           if (zip.size > 512 << 20) {
-            notify(figma, `${zip.name} is too large to read, unzip it and drop the model`);
+            notify(figma, `${zip.name} 体积过大，请解压后拖入模型文件`);
             continue;
           }
           if (budget.files <= 0 || budget.size <= 0) break;
@@ -3714,7 +3714,7 @@
         }
         const all = [...dropped.filter((file) => !/\.zip$/i.test(file.name)), ...inside];
         const found = all.filter((file) => MODEL.test(file.name));
-        if (!found.length) notify(figma, zips.length > 1 ? "There's no 3D model in these files" : `There's no 3D model in ${zips[0].name}`);
+        if (!found.length) notify(figma, zips.length > 1 ? "这些压缩包中没有 3D 模型" : `${zips[0].name} 中没有 3D 模型`);
         // Images dropped beside the .zip are still placed
         if (found.length || all.some((file) => !file.archive && COMPANION.test(file.name))) place(figma, found, all.filter((file) => COMPANION.test(file.name)), target);
       })();
@@ -3806,7 +3806,7 @@
   };
 
   const place = async (figma, models, companions, { page, origin, zoom }) => {
-    const toast = models.length ? notify(figma, models.length > 1 ? `Placing ${models.length} models` : `Placing ${models[0].name}`, 60000) : null;
+    const toast = models.length ? notify(figma, models.length > 1 ? `正在放置 ${models.length} 个模型` : `正在放置 ${models[0].name}`, 60000) : null;
     const made = [];
     const images = [];
     try {
@@ -3884,7 +3884,7 @@
           x += side + 40;
         } catch (error) {
           console.warn("Ligma 3D:", file.name, error);
-          notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? `Couldn't read ${file.name}`);
+          notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? `无法读取 ${file.name}`);
         } finally {
           // Drawn but not kept, so nothing else will let go of it
           if (scene && !kept) renderer.forget(scene);
@@ -3902,7 +3902,7 @@
           x += node.width + 40;
         } catch (error) {
           console.warn("Ligma 3D:", file.name, error);
-          notify(figma, `Couldn't place ${file.name}`);
+          notify(figma, `无法放置 ${file.name}`);
         }
       }
     } finally {
@@ -3950,111 +3950,111 @@
   });
   const LIGHT_CONTROLS = [
     lightControl("type", {
-      label: "Type",
+      label: "类型",
       choices: [
-        { value: "sun", label: "Sun", title: "Parallel light from one side, as the sun's" },
-        { value: "point", label: "Point", title: "Light from a point, fading with distance" },
+        { value: "sun", label: "平行光", title: "类似太阳光的单向平行光线" },
+        { value: "point", label: "点光源", title: "从一点向四周发散并随距离衰减的光源" },
       ],
     }),
-    lightControl("intensity", { label: "Intensity", min: 0, max: 1000, unit: "%", colorLabel: "Light color", color: { get: (settings) => pickedLight(settings).color, patch: (value, settings) => patchLight(settings, { color: value }) } }),
-    lightControl("size", { label: "Size", min: 0, max: 100, unit: "%", hint: "Larger lights reach further round the model and soften its highlights and shadows" }),
-    lightControl("azimuth", { label: "Angle", min: -180, max: 180, unit: "°", wrap: true, visible: (settings) => pickedLight(settings).type === "sun" }),
-    lightControl("elevation", { label: "Elevation", min: -90, max: 90, unit: "°", visible: (settings) => pickedLight(settings).type === "sun" }),
+    lightControl("intensity", { label: "强度", min: 0, max: 1000, unit: "%", colorLabel: "光源颜色", color: { get: (settings) => pickedLight(settings).color, patch: (value, settings) => patchLight(settings, { color: value }) } }),
+    lightControl("size", { label: "大小", min: 0, max: 100, unit: "%", hint: "光源越大，照射范围越广，高光与阴影越柔和" }),
+    lightControl("azimuth", { label: "角度", min: -180, max: 180, unit: "°", wrap: true, visible: (settings) => pickedLight(settings).type === "sun" }),
+    lightControl("elevation", { label: "仰角", min: -90, max: 90, unit: "°", visible: (settings) => pickedLight(settings).type === "sun" }),
     axisControl(0, "X"),
     axisControl(1, "Y"),
     axisControl(2, "Z"),
-    { section: "Ambient light", mode: "lights" },
-    { key: "ambient", label: "Intensity", min: 0, max: 200, unit: "%", color: "ambientColor", colorLabel: "Ambient light color", mode: "lights" },
-    { section: "Rim light", mode: "lights" },
-    { key: "rim", label: "Intensity", min: 0, max: 400, unit: "%", color: "rimColor", colorLabel: "Rim light color", mode: "lights", hint: "Light round the model's edges, as from behind it" },
-    { key: "rimWidth", label: "Width", min: 0, max: 100, unit: "%", mode: "lights" },
-    { section: "Environment light", mode: "lights" },
-    { key: "env", label: "Intensity", min: 0, max: 400, unit: "%", color: "envColor", colorLabel: "Environment light color", mode: "lights", hint: "A bright backdrop round the model, seen in its surface: faces turned to the camera stay dark, and the rims and curves turned toward it light up" },
-    { key: "envAzimuth", label: "Angle", min: -180, max: 180, unit: "°", wrap: true, mode: "lights", hint: "Where the backdrop is. 180° is straight behind the model" },
-    { key: "envElevation", label: "Elevation", min: -90, max: 90, unit: "°", mode: "lights" },
-    { key: "envSize", label: "Size", min: 0, max: 100, unit: "%", mode: "lights", hint: "How far round the model the backdrop reaches" },
-    { key: "envSoftness", label: "Softness", min: 0, max: 100, unit: "%", mode: "lights", hint: "How softly the backdrop's reflection fades at its edge" },
-    { section: "Outline", mode: "lights" },
-    { key: "edge", label: "Intensity", min: 0, max: 400, unit: "%", color: "edgeColor", colorLabel: "Outline color", mode: "lights", hint: "A thin bright line along every ridge and round the outline, leaving the faces as they are" },
-    { key: "edgeWidth", label: "Width", min: 0, max: 100, unit: "%", mode: "lights" },
-    { section: "Glow", mode: "lights" },
-    { key: "glow", label: "Intensity", min: 0, max: 200, unit: "%", mode: "lights", hint: "Bright parts of the model bloom out past its edges" },
-    { key: "glowSize", label: "Size", min: 0, max: 100, unit: "%", mode: "lights" },
+    { section: "环境光", mode: "lights" },
+    { key: "ambient", label: "强度", min: 0, max: 200, unit: "%", color: "ambientColor", colorLabel: "环境光颜色", mode: "lights" },
+    { section: "轮廓光", mode: "lights" },
+    { key: "rim", label: "强度", min: 0, max: 400, unit: "%", color: "rimColor", colorLabel: "轮廓光颜色", mode: "lights", hint: "沿模型边缘勾勒的背光效果" },
+    { key: "rimWidth", label: "宽度", min: 0, max: 100, unit: "%", mode: "lights" },
+    { section: "环境反射", mode: "lights" },
+    { key: "env", label: "强度", min: 0, max: 400, unit: "%", color: "envColor", colorLabel: "环境反射颜色", mode: "lights", hint: "环绕模型的亮色环境反射，可提亮边缘与曲面反光" },
+    { key: "envAzimuth", label: "角度", min: -180, max: 180, unit: "°", wrap: true, mode: "lights", hint: "环境反射方位，180° 位于模型正后方" },
+    { key: "envElevation", label: "仰角", min: -90, max: 90, unit: "°", mode: "lights" },
+    { key: "envSize", label: "范围", min: 0, max: 100, unit: "%", mode: "lights", hint: "环境反射包裹模型的范围" },
+    { key: "envSoftness", label: "柔和度", min: 0, max: 100, unit: "%", mode: "lights", hint: "环境反射边缘过渡的柔和程度" },
+    { section: "描边", mode: "lights" },
+    { key: "edge", label: "强度", min: 0, max: 400, unit: "%", color: "edgeColor", colorLabel: "描边颜色", mode: "lights", hint: "沿轮廓与折线绘制细亮线，不影响原有表面着色" },
+    { key: "edgeWidth", label: "宽度", min: 0, max: 100, unit: "%", mode: "lights" },
+    { section: "辉光", mode: "lights" },
+    { key: "glow", label: "强度", min: 0, max: 200, unit: "%", mode: "lights", hint: "让模型高亮区域向外溢出辉光" },
+    { key: "glowSize", label: "范围", min: 0, max: 100, unit: "%", mode: "lights" },
   ];
   const CONTROLS = [
-    { section: "Transform" },
-    { key: "rx", label: "X Rotation", min: -180, max: 180, unit: "°", wrap: true },
-    { key: "ry", label: "Y Rotation", min: -180, max: 180, unit: "°", wrap: true },
-    { key: "rz", label: "Z Rotation", min: -180, max: 180, unit: "°", wrap: true },
-    { key: "scale", label: "Scale", min: 10, max: 400, unit: "%" },
-    { key: "fit", label: "Keep in frame", toggle: true, hint: "Scaling resizes the layer, so the model is never cropped" },
-    { section: "Camera" },
-    { key: "fov", label: "Angle of View", min: 5, max: 120, unit: "°" },
-    { section: "Material" },
-    { key: "specular", label: "Specular", min: 0, max: 100, unit: "%" },
-    { key: "shininess", label: "Shininess", min: 0, max: 100, unit: "%" },
-    { key: "plain", label: "Plain", min: 0, max: 100, unit: "%", color: "plainColor", colorLabel: "Plain color", hint: "Gives the model's own colors and textures way to one color, for a clean clay look" },
+    { section: "变换" },
+    { key: "rx", label: "X 旋转", min: -180, max: 180, unit: "°", wrap: true },
+    { key: "ry", label: "Y 旋转", min: -180, max: 180, unit: "°", wrap: true },
+    { key: "rz", label: "Z 旋转", min: -180, max: 180, unit: "°", wrap: true },
+    { key: "scale", label: "缩放", min: 10, max: 400, unit: "%" },
+    { key: "fit", label: "保持完整显示", toggle: true, hint: "缩放时自动调整图层尺寸，避免裁切模型" },
+    { section: "相机" },
+    { key: "fov", label: "视角", min: 5, max: 120, unit: "°" },
+    { section: "材质" },
+    { key: "specular", label: "高光", min: 0, max: 100, unit: "%" },
+    { key: "shininess", label: "光泽度", min: 0, max: 100, unit: "%" },
+    { key: "plain", label: "素模", min: 0, max: 100, unit: "%", color: "plainColor", colorLabel: "素模颜色", hint: "将模型原有颜色与贴图统一为纯色，呈现白模质感" },
     {
       key: "highlights",
-      label: "Highlights",
+      label: "高光模式",
       choices: [
-        { value: "realistic", label: "Realistic", title: "As light really reflects: wider highlights are dimmer, and surfaces reflect more at grazing angles" },
-        { value: "stylized", label: "Stylized", title: "As bright as Specular says however wide Shininess makes them, for a glossy, illustrated look" },
+        { value: "realistic", label: "真实", title: "物理反射效果：高光越散越柔和，掠射角反光更强" },
+        { value: "stylized", label: "风格化", title: "保持固定亮度的高光表现，适合插画或卡通质感" },
       ],
     },
-    { key: "smooth", label: "Smooth faces", toggle: true, visible: (settings, current) => !!current?.scene?.meshes.some((each) => each.smoothed), hint: "Smooths a model saved with flat faces, keeping edges sharper than 60°" },
+    { key: "smooth", label: "平滑面", toggle: true, visible: (settings, current) => !!current?.scene?.meshes.some((each) => each.smoothed), hint: "平滑硬面着色，保留大于 60° 的锐利边缘" },
     {
       key: "shading",
-      label: "Shading",
+      label: "着色模式",
       menu: true,
       choices: [
-        { value: "smooth", label: "Smooth", title: "Light falling off smoothly, as it really does" },
-        { value: "cel", label: "Cel", title: "Light in a few flat bands with hard edges, as a cartoon is painted" },
-        { value: "halftone", label: "Halftone", title: "Shade drawn in dots, as a comic is printed" },
-        { value: "sketch", label: "Sketch", title: "Shade drawn in hatched pencil lines, more layers the darker" },
-        { value: "clay", label: "Clay", title: "Plasticine, as stop-motion models are made of: soft light into its shade, lumps and fingerprints" },
-        { value: "gooch", label: "Warm & cool", title: "The lit side warm and the side turned away cool, as technical illustrations shade" },
-        { value: "unlit", label: "Unlit", title: "The colors and textures as they were painted, whatever the lights" },
+        { value: "smooth", label: "平滑", title: "自然平滑的光影过渡" },
+        { value: "cel", label: "赛璐璐", title: "分层硬边卡通着色" },
+        { value: "halftone", label: "半调网点", title: "漫画印刷风格的网点阴影" },
+        { value: "sketch", label: "素描", title: "铅笔排线风格的阴影" },
+        { value: "clay", label: "黏土", title: "定格动画黏土质感，带柔和光影与表面肌理" },
+        { value: "gooch", label: "冷暖着色", title: "受光面偏暖、背光面偏冷的技术插画风格" },
+        { value: "unlit", label: "无光照", title: "忽略光照，直接展示原始贴图与颜色" },
       ],
     },
-    { key: "bands", label: "Bands", min: 1, max: 6, unit: "", visible: (settings) => settings.shading === "cel", hint: "How many flat steps the light falls off in" },
-    { key: "pattern", label: "Size", min: 0, max: 100, unit: "%", visible: (settings) => ["halftone", "sketch"].includes(settings.shading), hint: "How large the dots or how far apart the lines are, the same at any size of image" },
-    { key: "shadowTint", label: "Shadow", min: 0, max: 100, unit: "%", color: "shadowColor", colorLabel: "Shadow color", visible: (settings) => ["cel", "halftone", "sketch"].includes(settings.shading), hint: "Gives the shade a color of its own, as anime shading does, rather than only darker" },
-    { key: "clayGloss", label: "Sheen", min: 0, max: 100, unit: "%", visible: (settings) => settings.shading === "clay", hint: "From dry, matte clay to soft, handled plasticine" },
-    { key: "clayLumps", label: "Lumps", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "How unevenly the clay was pressed and rolled" },
-    { key: "clayDetail", label: "Detail", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "Fingerprints and fine grain pressed into the surface" },
-    { key: "warm", label: "Warm", min: 0, max: 200, unit: "%", color: "warmColor", colorLabel: "Warm color", visible: (settings) => settings.shading === "gooch", hint: "The color the lit side turns toward" },
-    { key: "cool", label: "Cool", min: 0, max: 200, unit: "%", color: "coolColor", colorLabel: "Cool color", visible: (settings) => settings.shading === "gooch", hint: "The color the side turned away from the light turns toward" },
-    { key: "ink", label: "Ink", min: 0, max: 100, unit: "%", color: "inkColor", colorLabel: "Ink color", hint: "A dark line round the outline and along the creases, as drawn in ink" },
-    { key: "inkWidth", label: "Ink width", min: 0, max: 100, unit: "%", visible: (settings) => settings.ink > 0 },
-    { key: "glass", label: "Glass", min: 0, max: 100, unit: "%", hint: "Clear, smooth glass: what's behind shows through, tinted deeper where it's thicker, with sharp reflections. Made for closed models" },
-    { key: "frost", label: "Frost", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "From clear glass to milky glass whose shape reads clearly. Its reflections stay sharp either way" },
-    { key: "glassDensity", label: "Depth", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "How quickly the glass's color deepens with its thickness" },
-    { key: "refraction", label: "Refraction", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "How much the glass bends what's seen through it" },
-    { key: "metalness", label: "Metalness", min: 0, max: 100, unit: "%", hint: "How much reflections take the surface's color, as metal's do. The model's own metal parts stay metal" },
+    { key: "bands", label: "色阶数", min: 1, max: 6, unit: "", visible: (settings) => settings.shading === "cel", hint: "明暗过渡的分层数量" },
+    { key: "pattern", label: "纹理大小", min: 0, max: 100, unit: "%", visible: (settings) => ["halftone", "sketch"].includes(settings.shading), hint: "网点大小或排线间距" },
+    { key: "shadowTint", label: "阴影着色", min: 0, max: 100, unit: "%", color: "shadowColor", colorLabel: "阴影颜色", visible: (settings) => ["cel", "halftone", "sketch"].includes(settings.shading), hint: "为暗部赋予指定色调，而非单纯变暗" },
+    { key: "clayGloss", label: "微光", min: 0, max: 100, unit: "%", visible: (settings) => settings.shading === "clay", hint: "从哑光干黏土过渡到柔润塑形泥" },
+    { key: "clayLumps", label: "起伏", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "表面手工捏制的不平整程度" },
+    { key: "clayDetail", label: "细节", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "表面指纹与细微颗粒质感" },
+    { key: "warm", label: "暖色", min: 0, max: 200, unit: "%", color: "warmColor", colorLabel: "暖色", visible: (settings) => settings.shading === "gooch", hint: "受光面偏向的颜色" },
+    { key: "cool", label: "冷色", min: 0, max: 200, unit: "%", color: "coolColor", colorLabel: "冷色", visible: (settings) => settings.shading === "gooch", hint: "背光面偏向的颜色" },
+    { key: "ink", label: "墨线", min: 0, max: 100, unit: "%", color: "inkColor", colorLabel: "墨线颜色", hint: "沿轮廓与结构折线勾勒深色线条" },
+    { key: "inkWidth", label: "线宽", min: 0, max: 100, unit: "%", visible: (settings) => settings.ink > 0 },
+    { key: "glass", label: "玻璃", min: 0, max: 100, unit: "%", hint: "通透玻璃质感，厚度越大颜色越深，适合封闭模型" },
+    { key: "frost", label: "磨砂", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "从通透玻璃过渡到磨砂玻璃" },
+    { key: "glassDensity", label: "厚度", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "颜色随玻璃厚度加深的速度" },
+    { key: "refraction", label: "折射", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "透过玻璃时的光线折射程度" },
+    { key: "metalness", label: "金属度", min: 0, max: 100, unit: "%", hint: "金属反射强度，模型本身的金属部分会自动保留" },
     {
       key: "alpha",
-      label: "Transparency",
+      label: "透明模式",
       choices: [
-        { value: "off", label: "Off", title: "Solid throughout, whatever the textures' alpha" },
-        { value: "cutout", label: "Cut out", title: "Clear only where a texture is mostly clear, so its edges stay solid" },
-        { value: "blend", label: "Blend", title: "Partly see-through as the textures say, which can show their seams" },
+        { value: "off", label: "关闭", title: "忽略贴图透明通道，完全不透明" },
+        { value: "cutout", label: "镂空", title: "仅在贴图接近完全透明处裁切，边缘保持实心" },
+        { value: "blend", label: "混合", title: "按贴图透明度半透明混合，可能出现叠面缝隙" },
       ],
     },
-    { section: "Render" },
+    { section: "渲染" },
     {
       key: "quality",
-      label: "Renderer",
+      label: "渲染器",
       choices: [
-        { value: "standard", label: "Standard", title: "Quick to draw, lit without shadows" },
-        { value: "enhanced", label: "Enhanced", title: "Soft shadows from each light, contact shadows where parts touch and shade in the creases, as Blender's Eevee draws them" },
+        { value: "standard", label: "标准", title: "快速渲染，不含投影" },
+        { value: "enhanced", label: "增强", title: "开启柔和投影、接触阴影与环境光遮蔽" },
       ],
     },
-    { key: "softness", label: "Softness", min: 0, max: 100, unit: "%", visible: (settings) => settings.quality === "enhanced", hint: "How soft the shadows are. They're sharpest where they meet what casts them, as real ones are" },
+    { key: "softness", label: "阴影柔和", min: 0, max: 100, unit: "%", visible: (settings) => settings.quality === "enhanced", hint: "阴影边缘的柔和程度，接触处保持清晰" },
     {
       key: "resolution",
-      label: "Resolution",
-      choices: RESOLUTIONS.map((value) => ({ value, label: `${value}×`, title: `${value} times the layer's size` })),
+      label: "分辨率",
+      choices: RESOLUTIONS.map((value) => ({ value, label: `${value}×`, title: `图层尺寸的 ${value} 倍` })),
       readout: (settings, node) => {
         const grow = fitGrowth(settings);
         const [width, height] = imageSize(node.width * grow, node.height * grow, settings.resolution);
@@ -4083,15 +4083,15 @@
   // which reads as a cartoon
   const softbox = (azimuth, elevation, strength, size = 50, color = "#ffffff") => ({ env: strength, envColor: color, envAzimuth: azimuth, envElevation: elevation, envSize: size, envSoftness: 70 });
   const PRESETS = [
-    { name: "Default", title: "A soft key light from the front left, as a new model has", settings: lighting({ lights: [KEY_LIGHT], ambient: 35, ...softbox(-30, 55, 20) }) },
-    { name: "Studio", title: "A key light, a soft fill from the other side and a light from behind to pick out the edges", settings: lighting({ lights: [sun(-40, 30, 110, 35, "#fff6ec"), sun(50, 15, 35, 80, "#eef3ff"), sun(160, 35, 120, 15)], ambient: 18, softness: 45, ...softbox(-20, 45, 35, 45) }) },
-    { name: "Soft", title: "Even, shadowless light from a large window above, for icons and product shots", settings: lighting({ lights: [sun(-20, 60, 60, 100)], ambient: 60, softness: 90, ...softbox(0, 80, 40, 80) }) },
-    { name: "Bright", title: "High key: bright and even, the colors shown as they are", settings: lighting({ lights: [sun(-25, 35, 70, 60), sun(40, 20, 40, 80)], ambient: 70, softness: 70, ...softbox(0, 40, 30, 70) }) },
-    { name: "Top light", title: "From straight above, as in a lightbox", settings: lighting({ lights: [sun(0, 82, 120, 35)], ambient: 32, softness: 40, ...softbox(0, 85, 45, 35) }) },
-    { name: "Warm & cool", title: "A warm key light, a cool fill and a warm light from behind, as on a film set", settings: lighting({ lights: [sun(-45, 30, 110, 30, "#ffd2a6"), sun(60, 15, 45, 60, "#a8c2ff"), sun(170, 30, 70, 15, "#ffe2bf")], ambient: 20, ambientColor: "#cfd9ff", softness: 40, ...softbox(-40, 40, 20, 45, "#ffe9d6") }) },
-    { name: "Sunset", title: "A low orange sun from the side and the blue sky's light in the shadows", settings: lighting({ lights: [sun(-75, 8, 160, 8, "#ff9a52")], ambient: 35, ambientColor: "#7f8fc4", softness: 20, ...softbox(-75, 10, 30, 40, "#ffb07a") }) },
-    { name: "Night", title: "Dim blue moonlight with a cool light from behind", settings: lighting({ lights: [sun(-30, 45, 60, 10, "#9db8ff"), sun(160, 25, 90, 10, "#7fa6ff")], ambient: 10, ambientColor: "#24345e", softness: 25 }) },
-    { name: "Dramatic", title: "One close light from the side, deep shadows", settings: lighting({ lights: [lightOf({ type: "point", position: [-1.5, 0.9, 0.6], intensity: 170, size: 10 }), sun(150, 20, 40, 5)], ambient: 4, softness: 20 }) },
+    { name: "默认", title: "左前方柔和主光，与新拖入模型的默认光照一致", settings: lighting({ lights: [KEY_LIGHT], ambient: 35, ...softbox(-30, 55, 20) }) },
+    { name: "影棚", title: "主光配合侧方柔光补光与背光勾边", settings: lighting({ lights: [sun(-40, 30, 110, 35, "#fff6ec"), sun(50, 15, 35, 80, "#eef3ff"), sun(160, 35, 120, 15)], ambient: 18, softness: 45, ...softbox(-20, 45, 35, 45) }) },
+    { name: "柔和", title: "上方大面积均匀柔光，适合图标与产品展示", settings: lighting({ lights: [sun(-20, 60, 60, 100)], ambient: 60, softness: 90, ...softbox(0, 80, 40, 80) }) },
+    { name: "明亮", title: "高调均匀照明，还原模型本色", settings: lighting({ lights: [sun(-25, 35, 70, 60), sun(40, 20, 40, 80)], ambient: 70, softness: 70, ...softbox(0, 40, 30, 70) }) },
+    { name: "顶光", title: "正上方垂直打光，类似灯箱效果", settings: lighting({ lights: [sun(0, 82, 120, 35)], ambient: 32, softness: 40, ...softbox(0, 85, 45, 35) }) },
+    { name: "冷暖", title: "暖色主光、冷色补光与暖色背光，呈现电影感", settings: lighting({ lights: [sun(-45, 30, 110, 30, "#ffd2a6"), sun(60, 15, 45, 60, "#a8c2ff"), sun(170, 30, 70, 15, "#ffe2bf")], ambient: 20, ambientColor: "#cfd9ff", softness: 40, ...softbox(-40, 40, 20, 45, "#ffe9d6") }) },
+    { name: "日落", title: "侧面低角度橙色夕阳与冷蓝色阴影", settings: lighting({ lights: [sun(-75, 8, 160, 8, "#ff9a52")], ambient: 35, ambientColor: "#7f8fc4", softness: 20, ...softbox(-75, 10, 30, 40, "#ffb07a") }) },
+    { name: "夜景", title: "柔和冷蓝月光与背光勾勒", settings: lighting({ lights: [sun(-30, 45, 60, 10, "#9db8ff"), sun(160, 25, 90, 10, "#7fa6ff")], ambient: 10, ambientColor: "#24345e", softness: 25 }) },
+    { name: "戏剧", title: "单侧近距强光与深邃阴影", settings: lighting({ lights: [lightOf({ type: "point", position: [-1.5, 0.9, 0.6], intensity: 170, size: 10 }), sun(150, 20, 40, 5)], ambient: 4, softness: 20 }) },
   ];
   // What Copy lighting takes: every setting a preset sets, and shadow
   // softness. Kept for every tab and file
@@ -4148,7 +4148,7 @@
       scene = await sceneOf(node, settings);
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "Couldn't read the model");
+      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "无法读取该模型");
       return;
     } finally {
       opening = null;
@@ -4322,7 +4322,7 @@
       current.failed = false;
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(figma, error instanceof ModelError ? REASONS[error.message] : "Couldn't update the model's image");
+      notify(figma, error instanceof ModelError ? REASONS[error.message] : "无法更新模型图像");
       // Still to be made while its editor's open, so the panel doesn't
       // claim it was and closing tries again. Not made again on its own
       // until something changes
@@ -4548,7 +4548,7 @@
       return { main, files, checked, packed: repacked };
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "Couldn't keep the files with the model");
+      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "无法将这些文件随模型一起保存");
       return null;
     }
   };
@@ -4566,7 +4566,7 @@
         image = await bitmap(bytes, file.type);
       } catch {}
       if (!image) {
-        notify(api(), "Couldn't read the image");
+        notify(api(), "无法读取该图片");
         return;
       }
     }
@@ -4608,7 +4608,7 @@
       }
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(api(), "Couldn't read those files");
+      notify(api(), "无法读取这些文件");
       return;
     }
     if (!added.length) return;
@@ -4623,7 +4623,7 @@
             return (await parse(main, files)).scene;
           } catch (error) {
             console.warn("Ligma 3D:", error);
-            notify(api(), "Couldn't read the model with those files");
+            notify(api(), "无法使用这些文件读取模型");
             return null;
           }
         },
@@ -4639,7 +4639,7 @@
       release(before);
       buildMaterials(current);
       change({});
-      notify(api(), `Added ${added.length} ${added.length === 1 ? "file" : "files"}`, 2000);
+      notify(api(), `已添加 ${added.length} 个文件`, 2000);
     });
   };
 
@@ -4727,7 +4727,7 @@
       else if (isImage(files[0])) setTexture(current, key, files[0]);
     });
     let shown = "";
-    const label = whole ? "" : look.name || "Default";
+    const label = whole ? "" : look.name || "默认";
     const sync = () => {
       const chosen = current.scene.picked.get(key);
       const off = (current.settings.bare ?? []).includes(key);
@@ -4748,19 +4748,19 @@
         remove.dataset.restoring = String(restoring);
         remove.innerHTML = restoring ? ICONS.add : ICONS.remove;
       }
-      const source = current.scene.kind === "obj" ? "From .mtl" : "In the file";
+      const source = current.scene.kind === "obj" ? "来自 .mtl" : "内置于文件";
       if (whole) {
-        name.textContent = chosen ? file : own ? source : restoring ? "Texture removed" : "Add texture";
-        meta.textContent = image ? size : "PNG, JPG or WebP";
+        name.textContent = chosen ? file : own ? source : restoring ? "已移除贴图" : "添加贴图";
+        meta.textContent = image ? size : "PNG、JPG 或 WebP";
       } else {
         name.textContent = label;
-        meta.textContent = chosen ? `${file} · ${size}` : own ? `${source} · ${size}` : restoring ? "Texture removed" : "No texture";
+        meta.textContent = chosen ? `${file} · ${size}` : own ? `${source} · ${size}` : restoring ? "已移除贴图" : "无贴图";
       }
-      const subject = whole ? "the model" : label;
-      pick.title = image ? `Replace the texture for ${subject}` : `Choose a texture for ${subject}`;
+      const subject = whole ? "模型" : label;
+      pick.title = image ? `替换${subject}的贴图` : `为${subject}选择贴图`;
       pick.setAttribute("aria-label", pick.title);
-      replace.title = `Replace the texture for ${subject}`;
-      remove.title = restoring ? `Use ${subject}'s own texture again` : chosen && look.texture && !off ? `Use ${subject}'s own texture` : `Remove the texture for ${subject}`;
+      replace.title = `替换${subject}的贴图`;
+      remove.title = restoring ? `恢复${subject}自带贴图` : chosen && look.texture && !off ? `改回${subject}自带贴图` : `移除${subject}的贴图`;
       replace.setAttribute("aria-label", replace.title);
       remove.setAttribute("aria-label", remove.title);
       // Drawn again only once what it shows changes
@@ -4785,7 +4785,7 @@
     // Folded away, for a model of many materials, and kept so for every
     // model until it's opened again
     const toggle = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "fold" }));
-    toggle.append(looks.length > 1 ? "Materials" : "Texture");
+    toggle.append(looks.length > 1 ? "材质列表" : "贴图");
     toggle.insertAdjacentHTML("beforeend", ICONS.chevron);
     const list = document.createElement("div");
     list.className = "rows";
@@ -4794,7 +4794,7 @@
     const fold = (folded) => {
       list.hidden = folded;
       toggle.setAttribute("aria-expanded", String(!folded));
-      toggle.title = folded ? "Show materials" : "Hide materials";
+      toggle.title = folded ? "展开材质" : "收起材质";
     };
     let folded = false;
     try {
@@ -4812,7 +4812,7 @@
     if (["obj", "gltf", "fbx"].includes(scene.kind) || (scene.kind === "glb" && scene.missing.length)) {
       const input = box.appendChild(Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: `.mtl,.bin,${IMAGE_TYPES}`, hidden: true }));
       const add = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", innerHTML: ICONS.add }));
-      add.title = { obj: "Add the model's .mtl and textures", gltf: "Add the model's .bin and images", glb: "Add the model's .bin and images", fbx: "Add the model's textures" }[scene.kind];
+      add.title = { obj: "添加模型的 .mtl 与贴图文件", gltf: "添加模型的 .bin 与图片文件", glb: "添加模型的 .bin 与图片文件", fbx: "添加模型的贴图文件" }[scene.kind];
       add.setAttribute("aria-label", add.title);
       add.addEventListener("click", () => input.click());
       input.addEventListener("change", () => {
@@ -4834,7 +4834,7 @@
     const panel = document.createElement("div");
     panel.setAttribute(ROOT, "panel");
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "3D model");
+    panel.setAttribute("aria-label", "3D 模型");
     const head = panel.appendChild(document.createElement("div"));
     head.className = "head";
     const title = head.appendChild(document.createElement("div"));
@@ -4844,8 +4844,8 @@
     file.className = "file";
     file.textContent = current.settings.file ?? "";
     file.title = current.settings.file ?? "";
-    const closeButton = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "Close", innerHTML: ICONS.close }));
-    closeButton.setAttribute("aria-label", "Close");
+    const closeButton = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "关闭", innerHTML: ICONS.close }));
+    closeButton.setAttribute("aria-label", "关闭");
     closeButton.addEventListener("click", () => close());
 
     const stage = panel.appendChild(document.createElement("div"));
@@ -4864,12 +4864,12 @@
     const modes = stage.appendChild(document.createElement("div"));
     modes.className = "modes";
     modes.setAttribute("role", "radiogroup");
-    modes.setAttribute("aria-label", "Edit");
+    modes.setAttribute("aria-label", "编辑模式");
     current.modeButtons = {};
     gizmo.addEventListener("pointerdown", (event) => event.button === 0 && dragGizmo(current, event));
     for (const [mode, label, icon] of [
-      ["object", "Object: turn and scale the model", ICONS.cube],
-      ["lights", "Lights: add and move lights", ICONS.sun],
+      ["object", "模型：旋转与缩放模型", ICONS.cube],
+      ["lights", "灯光：添加与移动光源", ICONS.sun],
     ]) {
       const button = modes.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: label, innerHTML: icon }));
       button.setAttribute("role", "radio");
@@ -4889,7 +4889,7 @@
     const expand = stage.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon expand" }));
     expand.addEventListener("click", () => setExpanded(current, !current.expanded));
     current.expandButton = expand;
-    preview.title = "Drag to rotate, Alt-drag to roll, scroll to scale, double-click to reset the rotation";
+    preview.title = "拖动旋转，按住 Alt 拖动滚转，滚轮缩放，双击重置旋转";
     current.preview = preview;
     // The light, dragged around the model on a sphere facing the camera,
     // or behind it with Alt (Option). It stays where it's put as the model
@@ -4898,7 +4898,7 @@
     ring.className = "ring";
     const lamp = stage.appendChild(document.createElement("div"));
     lamp.className = "lamp";
-    lamp.title = "Drag to move the light, Alt-drag to put it behind the model";
+    lamp.title = "拖动调整主光位置，按住 Alt 拖动可移到模型背面";
     current.lamp = lamp;
     current.ring = ring;
     lamp.addEventListener("pointerdown", (event) => {
@@ -4982,7 +4982,7 @@
     // - scale it and 0 resets its rotation
     preview.tabIndex = 0;
     preview.setAttribute("role", "img");
-    preview.setAttribute("aria-label", "Model preview. Arrow keys turn the model, Shift turns it further, plus and minus scale it, 0 resets its rotation");
+    preview.setAttribute("aria-label", "模型预览，方向键旋转，按住 Shift 步进更大，加减键缩放，按 0 重置旋转");
     preview.addEventListener("keydown", (event) => {
       if (current.mode === "lights" && ["+", "=", "-", "_", "0"].includes(event.key)) {
         event.preventDefault();
@@ -5152,7 +5152,7 @@
       current.fields.push({ control, range, number, row });
       if (control.color) {
         const swatch = row.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "swatch" }));
-        const name = control.colorLabel ?? `${control.label} color`;
+        const name = control.colorLabel ?? `${control.label}颜色`;
         swatch.title = name;
         swatch.setAttribute("aria-label", name);
         swatch.setAttribute("aria-haspopup", "dialog");
@@ -5164,7 +5164,7 @@
 
     const foot = panel.appendChild(document.createElement("div"));
     foot.className = "foot";
-    const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "Reset" }));
+    const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "重置" }));
     // Everything but the texture and how scaling frames the model
     reset.addEventListener("click", () => {
       const { fit, fitScale, textures, bare, resolution } = current.settings;
@@ -5247,7 +5247,7 @@
     const button = current.expandButton;
     if (button) {
       button.innerHTML = expanded ? ICONS.collapse : ICONS.expand;
-      button.title = expanded ? "Shrink the preview back into the panel" : "Enlarge the preview";
+      button.title = expanded ? "收起放大预览" : "放大预览";
       button.setAttribute("aria-label", button.title);
       button.setAttribute("aria-pressed", String(expanded));
     }
@@ -5298,16 +5298,16 @@
     element.setAttribute("aria-label", name);
     element.innerHTML = `<div class="square" role="slider" tabindex="0"><div class="knob"></div></div><div class="hue" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="360"><div class="knob"></div></div><div class="hex-row"><span class="dot"></span><input class="hex" spellcheck="false" maxlength="7"></div><div class="presets"></div>`;
     const [square, hue, hex, presets] = [".square", ".hue", ".hex", ".presets"].map((selector) => element.querySelector(selector));
-    square.setAttribute("aria-label", `${name}, saturation and brightness`);
-    hue.setAttribute("aria-label", `${name}, hue`);
-    hex.setAttribute("aria-label", `${name}, hex`);
+    square.setAttribute("aria-label", `${name}，饱和度与明度`);
+    hue.setAttribute("aria-label", `${name}，色相`);
+    hex.setAttribute("aria-label", `${name}，十六进制色值`);
     let hsv = hexToHsv(get());
     const show = () => {
       const value = hsvToHex(hsv);
       square.style.background = `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hsv[0]} 100% 50%))`;
       Object.assign(square.firstChild.style, { left: `${hsv[1] * 100}%`, top: `${(1 - hsv[2]) * 100}%`, background: value });
       Object.assign(hue.firstChild.style, { left: `${(hsv[0] / 360) * 100}%`, background: `hsl(${hsv[0]} 100% 50%)` });
-      square.setAttribute("aria-valuetext", `Saturation ${Math.round(hsv[1] * 100)}%, brightness ${Math.round(hsv[2] * 100)}%`);
+      square.setAttribute("aria-valuetext", `饱和度 ${Math.round(hsv[1] * 100)}%，明度 ${Math.round(hsv[2] * 100)}%`);
       hue.setAttribute("aria-valuenow", String(Math.round(hsv[0])));
       element.querySelector(".dot").style.background = value;
       if (document.activeElement !== hex) hex.value = value.slice(1).toUpperCase();
@@ -5406,12 +5406,12 @@
   const buildPresets = (current, box) => {
     const head = box.appendChild(document.createElement("div"));
     head.className = "section with-action";
-    head.append("Presets");
+    head.append("光照预设");
     const actions = head.appendChild(document.createElement("span"));
     actions.className = "adds";
-    const copy = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "Copy lighting", innerHTML: ICONS.copy }));
+    const copy = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "复制光照", innerHTML: ICONS.copy }));
     copy.setAttribute("aria-label", copy.title);
-    const paste = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "Paste lighting", innerHTML: ICONS.paste }));
+    const paste = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "粘贴光照", innerHTML: ICONS.paste }));
     paste.setAttribute("aria-label", paste.title);
     current.syncPaste = () => (paste.disabled = !copiedLighting());
     current.syncPaste();
@@ -5420,11 +5420,11 @@
       try {
         localStorage.setItem(COPIED, JSON.stringify(taken));
       } catch {
-        notify(api(), "Couldn't copy the lighting", 2000);
+        notify(api(), "无法复制光照设置", 2000);
         return;
       }
       current.syncPaste();
-      notify(api(), "Lighting copied", 1500);
+      notify(api(), "已复制光照设置", 1500);
     });
     paste.addEventListener("click", () => {
       const saved = copiedLighting();
@@ -5493,31 +5493,31 @@
       current.boxes.lights.hidden = mode !== "lights";
     }
     current.stage?.classList.toggle("lighting-mode", mode === "lights");
-    if (current.hint) current.hint.textContent = mode === "object" ? "Drag to rotate, scroll to scale, drag the light to move it" : "Drag a light to move it, or an arrow to move it along one axis. Alt puts a sun behind. Scroll to zoom, double-click to see every light";
+    if (current.hint) current.hint.textContent = mode === "object" ? "拖动旋转模型，滚轮缩放，拖动光点调整主光" : "拖动光源移动，或拖动坐标轴沿单轴移动，按住 Alt 可移到背面，滚轮缩放，双击查看全部光源";
     syncControls();
     drawPreview();
   };
 
   // The lights, a row each: picked to edit below, shown or hidden, or
   // removed. Suns and points are added from the heading
-  const lightName = (light, i) => `${light.type === "sun" ? "Sun" : "Point"} ${i + 1}`;
+  const lightName = (light, i) => `${light.type === "sun" ? "平行光" : "点光源"} ${i + 1}`;
   const buildLightList = (current, box) => {
     buildPresets(current, box);
     const head = box.appendChild(document.createElement("div"));
     head.className = "section with-action";
-    head.append("Lights");
+    head.append("光源列表");
     const adds = head.appendChild(document.createElement("span"));
     adds.className = "adds";
     for (const [type, label, icon] of [
-      ["sun", "Add a sun", ICONS.sun],
-      ["point", "Add a point light", ICONS.point],
+      ["sun", "添加平行光", ICONS.sun],
+      ["point", "添加点光源", ICONS.point],
     ]) {
       const button = adds.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: label, innerHTML: icon }));
       button.setAttribute("aria-label", label);
       button.addEventListener("click", () => {
         const lights = current.settings.lights;
         if (lights.length >= MAX_LIGHTS) {
-          notify(api(), `Up to ${MAX_LIGHTS} lights`, 2000);
+          notify(api(), `最多添加 ${MAX_LIGHTS} 个光源`, 2000);
           return;
         }
         // Across from the first, so it shows as it's added
@@ -5571,14 +5571,14 @@
         pick.querySelector(".dot").style.background = light.color;
         pick.querySelector(".name").textContent = name;
         pick.setAttribute("aria-pressed", String(i === current.light));
-        pick.title = `Edit ${name}`;
+        pick.title = `编辑 ${name}`;
         if (eye.dataset.on !== String(light.on)) {
           eye.dataset.on = String(light.on);
           eye.innerHTML = light.on ? ICONS.eye : ICONS.eyeOff;
         }
-        eye.title = light.on ? `Hide ${name}` : `Show ${name}`;
+        eye.title = light.on ? `隐藏 ${name}` : `显示 ${name}`;
         eye.setAttribute("aria-label", eye.title);
-        remove.title = `Remove ${name}`;
+        remove.title = `移除 ${name}`;
         remove.setAttribute("aria-label", remove.title);
         remove.disabled = lights.length < 2;
       });
@@ -5825,7 +5825,7 @@
       button = Object.assign(document.createElement("button"), { type: "button", className: crop.className });
       button.setAttribute("data-ligma-3d-bar", "");
       const label = crop.querySelector("span")?.cloneNode(false) ?? document.createElement("span");
-      label.textContent = "Edit 3D";
+      label.textContent = "编辑 3D";
       button.innerHTML = ICONS.cube;
       button.append(label);
       // Pressed here, not handed to Figma's bar first, which may take the
@@ -6059,7 +6059,7 @@
     [${ROOT}="panel"] .row.menu select:hover { border-color: var(--color-border, #444); }
     [${ROOT}="panel"] .row.menu select:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .segments { display: flex; gap: 2px; padding: 2px; border-radius: 5px; background: var(--color-bg-secondary, #383838); }
-    [${ROOT}="panel"] .segments button { min-width: 28px; height: 20px; padding: 0 4px; border: 0; border-radius: 4px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; }
+    [${ROOT}="panel"] .segments button { min-width: 28px; height: 20px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; white-space: nowrap; }
     [${ROOT}="panel"] .segments button:hover { color: var(--color-text, #fff); }
     [${ROOT}="panel"] .segments button[aria-checked="true"] { background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff); box-shadow: 0 0 0 1px var(--color-border, #444); }
     [${ROOT}="panel"] .readout { grid-column: 2; color: var(--color-text-tertiary, #8a8a8a); white-space: nowrap; }

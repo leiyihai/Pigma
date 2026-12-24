@@ -527,15 +527,19 @@ export class StatusBar {
     this.detailsToggle.replaceChildren(createInfoIcon());
     this.detailsToggle.addEventListener('click', () => this.toggleDetails());
 
+    const workspaceBtn = this.callbacks.workspaceButton || null;
+    const workspacePopover = this.callbacks.workspacePopover || null;
     if (this.callbacks.controlsSlot) {
       this.callbacks.controlsSlot.replaceChildren(this.modelTrigger, this.thinkingTrigger);
       this.footer.append(
+        ...(workspaceBtn ? [workspaceBtn] : []),
         this.contextSummaryEl,
         this.usageSummarySlot,
         this.detailsToggle,
       );
     } else {
       this.footer.append(
+        ...(workspaceBtn ? [workspaceBtn] : []),
         this.modelTrigger,
         this.thinkingTrigger,
         this.contextSummaryEl,
@@ -544,7 +548,12 @@ export class StatusBar {
       );
     }
 
-    this.root.replaceChildren(this.pickerPopover, this.detailsPopover, this.footer);
+    this.root.replaceChildren(
+      this.pickerPopover,
+      this.detailsPopover,
+      ...(workspacePopover ? [workspacePopover] : []),
+      this.footer,
+    );
   }
 
   isLocked() {
@@ -590,6 +599,7 @@ export class StatusBar {
 
   openPicker() {
     if (this.isLocked()) return;
+    this.callbacks.onBeforeOpen?.();
     this.detailsOpen = false;
     this.detailsPopover.hidden = true;
     this.pickerOpen = true;
@@ -615,6 +625,7 @@ export class StatusBar {
   }
 
   openDetails() {
+    this.callbacks.onBeforeOpen?.();
     this.pickerOpen = false;
     this.pickerPopover.hidden = true;
     this.detailsOpen = true;

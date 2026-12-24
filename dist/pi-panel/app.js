@@ -342,29 +342,39 @@ export function mountPiPanel({
     }
   };
 
+  const workspaceHost = statusRoot?.querySelector?.('[data-role="workspace-btn"]')
+    ? statusRoot
+    : headerRoot?.querySelector?.('[data-role="workspace-btn"]')
+      ? headerRoot
+      : null;
+  const workspaceButton = workspaceHost?.querySelector?.('[data-role="workspace-btn"]') || null;
+  const workspacePopover = workspaceHost?.querySelector?.('[data-role="workspace-popover"]') || null;
+  if (workspaceHost) {
+    workspaceBar = new WorkspaceBar(workspaceHost, {
+      doc,
+      onOpen: () => {
+        sessionBar?.closePopover();
+        statusBar?.closePicker();
+        statusBar?.closeDetails();
+        host?.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'list_workspaces' }));
+      },
+      onAction: (cmd, fields) => {
+        if (!host || isLocked()) return;
+        pendingWorkspace = nextId('workspace');
+        updateControls();
+        draftApi.setStatus('正在选择项目工作区…', false);
+        host.postMessage(JSON.stringify({ channel: CHANNEL, cmd, requestId: pendingWorkspace, ...fields }));
+      },
+    });
+  }
+
   if (headerRoot) {
-    if (headerRoot.querySelector('[data-role="workspace-btn"]')) {
-      workspaceBar = new WorkspaceBar(headerRoot, {
-        doc,
-        onOpen: () => {
-          sessionBar?.closePopover();
-          statusBar?.closePicker();
-          statusBar?.closeDetails();
-          host?.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'list_workspaces' }));
-        },
-        onAction: (cmd, fields) => {
-          if (!host || isLocked()) return;
-          pendingWorkspace = nextId('workspace');
-          updateControls();
-          draftApi.setStatus('正在选择项目工作区…', false);
-          host.postMessage(JSON.stringify({ channel: CHANNEL, cmd, requestId: pendingWorkspace, ...fields }));
-        },
-      });
-    }
     sessionBar = new SessionBar(headerRoot, {
       doc,
       onOpenHistory: () => {
         workspaceBar?.close();
+        statusBar?.closePicker();
+        statusBar?.closeDetails();
         if (!host) return;
         host.postMessage(JSON.stringify({
           channel: CHANNEL,
@@ -424,6 +434,12 @@ export function mountPiPanel({
   if (statusRoot) {
     statusBar = new StatusBar(statusRoot, {
       controlsSlot: composerControls,
+      workspaceButton: workspaceHost === statusRoot ? workspaceButton : null,
+      workspacePopover: workspaceHost === statusRoot ? workspacePopover : null,
+      onBeforeOpen: () => {
+        workspaceBar?.close();
+        sessionBar?.closePopover();
+      },
       onOpenPicker: () => {
         if (!host) return;
         host.postMessage(JSON.stringify({

@@ -729,6 +729,19 @@ pub fn pi_panel_source(app: &AppHandle, id: u32) -> bool {
         && state.tabs_in(MAIN).any(|tab| tab.id == id && tab.kind == "design")
 }
 
+#[cfg(windows)]
+pub fn active_pi_tab(app: &AppHandle) -> Option<(u32, Webview)> {
+    let id = {
+        let state = app.state::<Tabs>().inner().0.lock().unwrap();
+        let active = state.active_in(MAIN);
+        let eligible = active != HOME_ID
+            && !state.splits.contains_key(MAIN)
+            && state.tabs_in(MAIN).any(|tab| tab.id == active && tab.kind == "design");
+        eligible.then_some(active)?
+    };
+    Some((id, scriptable(app, id)?))
+}
+
 pub fn is_figma(url: &Url) -> bool {
     url.scheme() == "https"
         && url

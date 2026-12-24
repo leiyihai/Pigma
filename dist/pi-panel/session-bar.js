@@ -127,11 +127,13 @@ export class SessionBar {
     this.onInvalidRename = typeof options.onInvalidRename === 'function' ? options.onInvalidRename : null;
 
     this.titleBtn = headerRoot.querySelector('[data-role="session-title"]') || headerRoot.querySelector('.pi-session-title');
+    this.titleTextEl = this.titleBtn?.querySelector?.('[data-role="session-title-text"]') || null;
     this.renameBtn = headerRoot.querySelector('[data-role="session-rename-btn"]') || headerRoot.querySelector('.pi-session-rename-btn');
     this.renameInput = headerRoot.querySelector('[data-role="session-rename-input"]') || headerRoot.querySelector('.pi-session-rename-input');
     this.historyBtn = headerRoot.querySelector('[data-role="history-btn"]') || headerRoot.querySelector('.pi-history-btn');
     this.newSessionBtn = headerRoot.querySelector('.pi-new-session');
     this.popover = headerRoot.querySelector('[data-role="session-popover"]') || headerRoot.querySelector('.pi-session-popover');
+    this.popoverRenameBtn = null;
 
     this.sessionName = null;
     this.sessionId = null;
@@ -177,13 +179,24 @@ export class SessionBar {
     header.className = 'pi-popover-header';
     const title = doc.createElement('strong');
     title.textContent = '历史会话';
+    const actions = doc.createElement('div');
+    actions.className = 'pi-popover-actions';
+    const renameCurrentBtn = doc.createElement('button');
+    renameCurrentBtn.type = 'button';
+    renameCurrentBtn.className = 'pi-popover-close';
+    renameCurrentBtn.setAttribute('data-role', 'popover-rename');
+    renameCurrentBtn.setAttribute('aria-label', '重命名当前会话');
+    renameCurrentBtn.textContent = '重命名';
+    renameCurrentBtn.addEventListener('click', () => this.startRename());
+    this.popoverRenameBtn = renameCurrentBtn;
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'pi-popover-close';
     closeBtn.setAttribute('aria-label', '关闭历史会话');
     closeBtn.textContent = '关闭';
     closeBtn.addEventListener('click', () => this.closePopover());
-    header.append(title, closeBtn);
+    actions.append(renameCurrentBtn, closeBtn);
+    header.append(title, actions);
 
     const search = doc.createElement('input');
     search.type = 'search';
@@ -207,7 +220,28 @@ export class SessionBar {
   }
 
   _bindEvents() {
-    this.titleBtn?.addEventListener('click', () => this.startRename());
+    if (this.historyBtn) {
+      this.titleBtn?.addEventListener('click', () => this.startRename());
+      this.historyBtn.addEventListener('click', () => {
+        if (this.popoverOpen) {
+          this.closePopover();
+        } else {
+          this.openPopover();
+        }
+      });
+    } else {
+      this.titleBtn?.addEventListener('click', () => {
+        if (this.popoverOpen) {
+          this.closePopover();
+        } else {
+          this.openPopover();
+        }
+      });
+      this.titleBtn?.addEventListener('dblclick', event => {
+        event?.preventDefault?.();
+        this.startRename();
+      });
+    }
     this.renameBtn?.addEventListener('click', () => this.startRename());
 
     this.renameInput?.addEventListener('keydown', event => {
@@ -232,14 +266,6 @@ export class SessionBar {
       }
     });
 
-    this.historyBtn?.addEventListener('click', () => {
-      if (this.popoverOpen) {
-        this.closePopover();
-      } else {
-        this.openPopover();
-      }
-    });
-
     if (this.doc && typeof this.doc.addEventListener === 'function') {
       this.doc.addEventListener('pointerdown', event => {
         if (!this.popoverOpen) return;
@@ -259,8 +285,15 @@ export class SessionBar {
   _renderTitle() {
     if (!this.titleBtn) return;
     const label = this.getDisplayTitle();
-    this.titleBtn.textContent = label;
-    this.titleBtn.setAttribute('title', this.disabled ? label : `${label}（点击重命名会话）`);
+    if (this.titleTextEl) {
+      this.titleTextEl.textContent = label;
+    } else {
+      this.titleBtn.textContent = label;
+    }
+    const hint = this.historyBtn
+      ? `${label}（点击重命名会话）`
+      : `${label}（点击切换历史会话，双击重命名）`;
+    this.titleBtn.setAttribute('title', this.disabled ? label : hint);
   }
 
   setDisabled(disabled) {
@@ -268,8 +301,9 @@ export class SessionBar {
     if (this.disabled && this.renaming) {
       this.cancelRename();
     }
-    if (this.titleBtn) this.titleBtn.disabled = this.disabled;
+    if (this.titleBtn && this.historyBtn) this.titleBtn.disabled = this.disabled;
     if (this.renameBtn) this.renameBtn.disabled = this.disabled;
+    if (this.popoverRenameBtn) this.popoverRenameBtn.disabled = this.disabled;
     this._renderTitle();
     this._renderList();
   }
@@ -355,8 +389,9 @@ export class SessionBar {
     if (this.renaming) this.cancelRename();
     this.popoverOpen = true;
     this.popover.hidden = false;
-    this.historyBtn?.setAttribute('aria-expanded', 'true');
-    if (this.historyBtn) this.historyBtn.dataset.open = 'true';
+    const trigger = this.historyBtn || this.titleBtn;
+    trigger?.setAttribute('aria-expanded', 'true');
+    if (trigger) trigger.dataset.open = 'true';
     this.searchQuery = '';
     if (this.searchInput) this.searchInput.value = '';
     this._renderList();
@@ -367,8 +402,9 @@ export class SessionBar {
     if (!this.popover) return;
     this.popoverOpen = false;
     this.popover.hidden = true;
-    this.historyBtn?.setAttribute('aria-expanded', 'false');
-    if (this.historyBtn) this.historyBtn.dataset.open = 'false';
+    const trigger = this.historyBtn || this.titleBtn;
+    trigger?.setAttribute('aria-expanded', 'false');
+    if (trigger) trigger.dataset.open = 'false';
   }
 
   updateSessions(sessions) {

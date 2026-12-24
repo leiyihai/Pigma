@@ -33,6 +33,8 @@
     'Paragraph spacing': '段间距', Left: '左对齐', Right: '右对齐', Top: '顶对齐', Bottom: '底对齐',
     Scale: '缩放', 'Left and right': '左右固定', 'Top and bottom': '上下固定',
     Suffix: '后缀', Page: '页面', Background: '背景', Styles: '样式',
+    'Click + to replace mixed content': '点击 + 以替换混合内容',
+    'Return to instance': '返回实例',
 
     // Tools & node types
     Move: '移动', Frame: '框架', Group: '编组', Component: '组件', Instance: '实例',
@@ -67,9 +69,19 @@
     'Group selection': '编组所选内容', Ungroup: '取消编组',
     'Frame selection': '用框架包裹所选内容', 'Remove frame': '移除框架',
     Flatten: '拼合', 'Outline stroke': '轮廓化描边', 'Use as mask': '用作蒙版',
+    Union: '并集', 'Union selection': '联合所选内容',
+    Subtract: '减去顶层', 'Subtract selection': '减去顶层所选内容',
+    Intersect: '交集', 'Intersect selection': '相交所选内容',
+    Exclude: '排除重叠', 'Exclude selection': '排除重叠所选内容',
     'Set as thumbnail': '设为缩略图',
     'Add auto layout': '添加自动布局', 'Remove auto layout': '移除自动布局',
-    'Create component': '创建组件', 'Detach instance': '分离实例',
+    'Create component': '创建组件', 'Create multiple components': '创建多个组件',
+    'Create component set': '创建组件集', 'Detach instance': '分离实例',
+    'Change variant': '切换变体', 'Reset instance': '重置实例',
+    'Main component': '主组件', 'Restore main component': '恢复主组件',
+    'Push changes to main component': '将更改推送至主组件',
+    'Edit object': '编辑对象', 'Edit objects': '编辑对象',
+    'Wrap in new section': '用新分区包裹',
     'Reset all changes': '重置所有更改', 'Go to main component': '前往主组件',
     'Show/Hide': '显示/隐藏', 'Lock/Unlock': '锁定/解锁',
     'Flip horizontal': '水平翻转', 'Flip vertical': '垂直翻转', 'Rotate 90°': '旋转 90°',
@@ -89,12 +101,18 @@
     'Save to version history...': '保存到历史版本…', 'Publish library...': '发布组件库…',
     'Export frames to PDF...': '将框架导出为 PDF…', 'Place image...': '置入图片…',
 
-    // Share & export dialogs
+    // Share, export, rename & insert dialogs
     'Invite people': '邀请成员', 'Export settings': '导出设置', 'Add export setting': '添加导出设置',
     'Share this file': '分享此文件', 'Link access': '链接访问权限',
     'Anyone with the link': '获得链接的任何人', 'Only invited people': '仅受邀人员',
     'Can view': '可查看', 'Can edit': '可编辑', Invite: '邀请', Close: '关闭',
     Cancel: '取消', Done: '完成', Apply: '应用', Save: '保存',
+    'Replace with': '替换为', 'Rename to': '重命名为', 'Match (optional)': '匹配内容（可选）',
+    'Current match': '当前匹配', 'Current name': '当前名称',
+    'Number ↑': '编号 ↑', 'Number ↓': '编号 ↓',
+    'Start ascending from': '递增起始值', 'Start descending from': '递减起始值',
+    'Learn more': '了解更多',
+    'All libraries': '全部组件库', 'Swap instance': '替换实例', Insert: '插入',
 
     // Native Agents panel
     'New chat': '新建对话', Shared: '共享', "What's next?": '接下来想做什么？',
@@ -221,13 +239,41 @@
     '.acct-name', '.acct-email', '.mem', '.team-name', '.row-name',
   ].join(',');
 
+  const patterns = [
+    [/^Rename ([\d,]+) layers?$/, (_, count) => `重命名 ${count} 个图层`],
+    [/^([\d,]+) selected$/, (_, count) => `已选 ${count} 项`],
+  ];
+
+  const placeholderSelector = 'input[placeholder], textarea[placeholder], [contenteditable][data-placeholder]';
+
+  function translateLabel(key) {
+    const normalized = key.replace(/\u00a0/g, ' ');
+    const exact = labels.get(normalized);
+    if (exact) return exact;
+    for (const [pattern, format] of patterns) {
+      const match = pattern.exec(normalized);
+      if (match) return format(...match);
+    }
+    return null;
+  }
+
+  function translateElementPlaceholders(el) {
+    for (const attr of ['placeholder', 'data-placeholder']) {
+      const cur = el.getAttribute(attr);
+      if (!cur) continue;
+      const key = cur.trim();
+      const value = key && translateLabel(key);
+      if (value && value !== key) el.setAttribute(attr, cur.replace(key, value));
+    }
+  }
+
   function translateTextNode(node, protectedSelector) {
     const parent = node.parentElement;
     if (!parent || parent.closest(protectedSelector)) return;
     const raw = node.data;
     const key = raw.trim();
     if (!key) return;
-    const value = labels.get(key);
+    const value = translateLabel(key);
     if (value && value !== key) {
       node.data = raw.replace(key, value);
     }
@@ -240,6 +286,7 @@
       return;
     }
     if (root.nodeType !== Node.ELEMENT_NODE) return;
+    if (root.matches(placeholderSelector)) translateElementPlaceholders(root);
     if (root.closest(protectedSelector)) return;
 
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
@@ -257,25 +304,23 @@
       const raw = current.data;
       const key = raw.trim();
       if (!key) continue;
-      const value = labels.get(key);
+      const value = translateLabel(key);
       if (value && value !== key) {
         current.data = raw.replace(key, value);
       }
     }
 
-    for (const el of root.querySelectorAll('input[placeholder], textarea[placeholder], [contenteditable][data-placeholder]')) {
-      for (const attr of ['placeholder', 'data-placeholder']) {
-        const cur = el.getAttribute(attr);
-        const value = cur && labels.get(cur);
-        if (value && value !== cur) el.setAttribute(attr, value);
-      }
+    for (const el of root.querySelectorAll(placeholderSelector)) {
+      translateElementPlaceholders(el);
     }
     if (translateAttrs) {
       const candidates = root.matches('[title]') ? [root, ...root.querySelectorAll('[title]')] : root.querySelectorAll('[title]');
       for (const el of candidates) {
         if (el.closest(protectedSelector)) continue;
-        const value = labels.get(el.title);
-        if (value && value !== el.title) el.title = value;
+        const raw = el.title;
+        const key = raw.trim();
+        const value = key && translateLabel(key);
+        if (value && value !== key) el.title = raw.replace(key, value);
       }
     }
   }
@@ -317,7 +362,7 @@
 
   new MutationObserver(records => {
     for (const r of records) {
-      if (r.type === 'characterData') {
+      if (r.type === 'characterData' || r.type === 'attributes') {
         dirty.add(r.target);
       } else {
         if (r.target === document || r.target === document.documentElement) {
@@ -331,7 +376,13 @@
       }
     }
     if (fullPass || dirty.size > 0) schedule();
-  }).observe(document, { subtree: true, childList: true, characterData: true });
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['placeholder', 'data-placeholder'],
+  });
 
   schedule();
 })();
