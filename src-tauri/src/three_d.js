@@ -479,6 +479,39 @@
     }
     return out;
   };
+  // `multiply` into `out`, which must be neither `a` nor `b`, for poses
+  // drawn every frame without making new arrays
+  const multiplyInto = (a, b, out) => {
+    for (let column = 0; column < 4; column++) {
+      const c4 = column * 4;
+      const [b0, b1, b2, b3] = [b[c4], b[c4 + 1], b[c4 + 2], b[c4 + 3]];
+      out[c4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+      out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+      out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+      out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+    }
+    return out;
+  };
+  const fromTRSInto = (t, q, s, out) => {
+    const [x, y, z, w] = [q[0], q[1], q[2], q[3]];
+    out[0] = (1 - 2 * (y * y + z * z)) * s[0];
+    out[1] = 2 * (x * y + z * w) * s[0];
+    out[2] = 2 * (x * z - y * w) * s[0];
+    out[3] = 0;
+    out[4] = 2 * (x * y - z * w) * s[1];
+    out[5] = (1 - 2 * (x * x + z * z)) * s[1];
+    out[6] = 2 * (y * z + x * w) * s[1];
+    out[7] = 0;
+    out[8] = 2 * (x * z + y * w) * s[2];
+    out[9] = 2 * (y * z - x * w) * s[2];
+    out[10] = (1 - 2 * (x * x + y * y)) * s[2];
+    out[11] = 0;
+    out[12] = t[0];
+    out[13] = t[1];
+    out[14] = t[2];
+    out[15] = 1;
+    return out;
+  };
   const rotation = (axis, degrees) => {
     const [c, s] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
     const m = identity();
@@ -660,9 +693,11 @@
       animated: new Uint8Array(nCount),
       visited: new Uint8Array(nCount),
       world: nodes.map(() => identity()),
+      local: nodes.map(() => identity()),
       joints: skins.map((skin) => skin.joints.map(() => identity())),
     };
-    const { t: lt, r: lr, s: ls, animated, visited, world, joints: skinJoints } = rig.scratch;
+    const { t: lt, r: lr, s: ls, animated, visited, world, local: locals, joints: skinJoints } = rig.scratch;
+    const IDENTITY = (rig.identity ??= identity());
     animated.fill(0);
     visited.fill(0);
     for (let i = 0; i < nCount; i++) {
@@ -684,8 +719,9 @@
       if (visited[index]) return;
       visited[index] = 1;
       const node = nodes[index];
-      const local = !animated[index] && node.matrix ? node.matrix : fromTRS(lt[index], lr[index], ls[index]);
-      world[index] = parentMat ? multiply(parentMat, local) : local;
+      const local = !animated[index] && node.matrix ? node.matrix : fromTRSInto(lt[index], lr[index], ls[index], locals[index]);
+      if (parentMat) multiplyInto(parentMat, local, world[index]);
+      else world[index].set(local);
       for (const child of node.children) computeWorld(child, world[index]);
     };
     for (const root of roots) computeWorld(root, null);
@@ -696,8 +732,7 @@
       const out = skinJoints[s];
       for (let j = 0; j < skin.joints.length; j++) {
         const jNode = skin.joints[j];
-        const wMat = world[jNode] ?? identity();
-        out[j] = multiply(wMat, skin.ibms[j]);
+        multiplyInto(world[jNode] ?? IDENTITY, skin.ibms[j], out[j]);
       }
     }
 
@@ -743,7 +778,7 @@
           on[i3 + 2] = rnz / len;
         }
       } else {
-        const m = world[src.nodeIndex] ?? identity();
+        const m = world[src.nodeIndex] ?? IDENTITY;
         const { n } = normalMatrix(m);
         for (let i = 0; i < bp.length; i += 3) {
           const [px, py, pz] = [bp[i], bp[i + 1], bp[i + 2]];
@@ -3002,10 +3037,13 @@
     uniform int factor;
     uniform float glow;
     uniform vec2 outSize;
+    uniform int direct;
     out vec4 outColor;
     void main() {
       ivec2 o = ivec2(gl_FragCoord.xy);
-      int top = o.y;
+      // Drawn to the page's canvas, bottom row first and premultiplied, as
+      // it's shown without being read back
+      int top = direct == 1 ? int(outSize.y) - 1 - o.y : o.y;
       int tall = textureSize(scene, 0).y;
       vec4 sum = vec4(0.0);
       for (int dy = 0; dy < 4; dy++) {
@@ -3021,7 +3059,7 @@
         sum = min(sum + texture(bloom, at) * glow, vec4(1.0));
         sum.rgb = min(sum.rgb, vec3(sum.a));
       }
-      outColor = sum.a > 0.0 ? vec4(sum.rgb / sum.a, sum.a) : vec4(0.0);
+      outColor = direct == 1 ? sum : sum.a > 0.0 ? vec4(sum.rgb / sum.a, sum.a) : vec4(0.0);
     }`;
 
   // How large the model is drawn in its layer, 1 filling it. With `fit`,
@@ -3092,6 +3130,7 @@
         gl = canvas.getContext("webgl2", options);
       }
       if (!gl) return false;
+      directOk = null;
       const shader = (type, source) => {
         const each = gl.createShader(type);
         gl.shaderSource(each, source);
@@ -3994,14 +4033,24 @@
         bloom = drawGlow(frame, lit, steps);
         steps = frame.levels.length;
       }
-      const out = outputOf(frame, width, height);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, out.framebuffer);
+      const direct = !!options.direct && factor === 1 && directWorks();
+      if (direct) {
+        // Grown in steps and never shrunk, so frames of other sizes, as the
+        // preview's and the canvas's, don't make its buffer again each time
+        const [grownWidth, grownHeight] = [Math.max(canvas.width, Math.ceil(width / 256) * 256), Math.max(canvas.height, Math.ceil(height / 256) * 256)];
+        if (canvas.width !== grownWidth || canvas.height !== grownHeight) Object.assign(canvas, { width: grownWidth, height: grownHeight });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      } else {
+        const out = outputOf(frame, width, height);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, out.framebuffer);
+      }
       gl.viewport(0, 0, width, height);
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       const [composite, compositeAt] = post.composite;
       gl.useProgram(composite);
       gl.uniform1i(compositeAt.factor, factor);
+      gl.uniform1i(compositeAt.direct, direct ? 1 : 0);
       gl.uniform1f(compositeAt.glow, bloom ? (strength * 2.2) / Math.sqrt(steps) : 0);
       gl.uniform2f(compositeAt.outSize, width, height);
       gl.activeTexture(gl.TEXTURE4);
@@ -4011,6 +4060,9 @@
       gl.bindVertexArray(empty);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindVertexArray(null);
+      // Shown from the canvas as it is, without waiting on the GPU to read
+      // it back. Only good until the next frame's drawn, so it's used at once
+      if (direct) return { surface: canvas, sx: 0, sy: canvas.height - height, width, height };
       const pixels = new Uint8ClampedArray(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -4026,6 +4078,28 @@
       // A supersampled one isn't kept: it's large
       if (factor > 1) dropTarget(frame);
       return new ImageData(pixels, width, height);
+    };
+
+    // Whether the page shows this canvas's alpha as it's drawn, so frames can
+    // go from it to the screen without being read back. Some GPUs give it
+    // none, and its empty pixels would come out black
+    let directOk = null;
+    const directWorks = () => {
+      if (directOk !== null) return directOk;
+      directOk = false;
+      try {
+        if (canvas.width < 2 || canvas.height < 2) Object.assign(canvas, { width: 2, height: 2 });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.clearColor(0.25, 0, 0, 0.5);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const probe = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+        const context = probe.getContext("2d", { willReadFrequently: true });
+        context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+        const [red, , , alpha] = context.getImageData(0, 0, 1, 1).data;
+        directOk = Math.abs(alpha - 128) < 8 && Math.abs(red - 128) < 12;
+      } catch {}
+      return directOk;
     };
 
     const png = async (scene, settings, width, height) => {
@@ -4864,6 +4938,23 @@
     }
     return overlayScratch;
   };
+  // Paints a frame from `renderer.draw` at `dx`, `dy`: pixels read back, or
+  // a part of the renderer's own canvas, copied on the GPU
+  const paintDrawn = (context, drawn, dx = 0, dy = 0) => {
+    if (drawn instanceof ImageData) {
+      const scratch = getOverlayScratch(drawn.width, drawn.height);
+      scratch.getContext("2d").putImageData(drawn, 0, 0);
+      context.drawImage(scratch, dx, dy);
+    } else context.drawImage(drawn.surface, drawn.sx, drawn.sy, drawn.width, drawn.height, dx, dy, drawn.width, drawn.height);
+  };
+  // The size a frame's drawn at for a layer `box.pixels` across on screen:
+  // no more than `cap`, in steps of `step`, so zooming a little doesn't
+  // make the renderer's buffers again at every step
+  const frameSize = (box, cap, step) => {
+    const long = Math.max(step, Math.min(cap, Math.ceil(box.pixels / step) * step));
+    const scale = long / Math.max(box.boxWidth, box.boxHeight, 1e-6);
+    return [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
+  };
   const rectsOverlap = (a, b) => a && b && a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
   const intersectRect = (a, b) => {
     if (!a) return b;
@@ -5156,22 +5247,29 @@
   };
   const paintOverlayFrame = (target, drawn, width, height, needBg = false) => {
     const overlay = target.overlay;
-    refreshOverlayLayers(target, width, height, needBg);
+    // While it plays, the layers around it are read again only now and
+    // then, as reading them through Figma's API every frame is slow
+    const size = `${width}x${height}`;
+    const now = performance.now();
+    const playing = needBg || !!target.previewPlaying;
+    if (!playing || overlay.layersSize !== size || now - (overlay.layersAt ?? 0) > 600) {
+      overlay.layersSize = size;
+      overlay.layersAt = now;
+      refreshOverlayLayers(target, width, height, needBg);
+    }
     // In non-mutating live canvas mode, wait for bgCanvas so the underlying static frame never ghosts
     if (needBg && !overlay.layersReady) return false;
     const { picture } = overlay;
     if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
-    const ctx = picture.getContext("2d");
-    const scratch = getOverlayScratch(width, height);
-    scratch.getContext("2d").putImageData(drawn, 0, 0);
+    const ctx = (overlay.context ??= picture.getContext("2d"));
     ctx.globalCompositeOperation = "source-over";
     ctx.clearRect(0, 0, width, height);
     if (needBg && overlay.bgCanvas) {
       ctx.drawImage(overlay.bgCanvas, 0, 0, width, height);
-      ctx.drawImage(scratch, 0, 0);
+      paintDrawn(ctx, drawn);
       if (overlay.fgCanvas) ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
     } else {
-      ctx.drawImage(scratch, 0, 0);
+      paintDrawn(ctx, drawn);
       if (overlay.fgCanvas) {
         ctx.globalCompositeOperation = "source-atop";
         ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
@@ -5198,12 +5296,25 @@
       const grow = fitGrowth(current.settings);
       const [boxWidth, boxHeight] = [node.width * grow, node.height * grow];
       const [ox, oy] = [(node.width - boxWidth) / 2, (node.height - boxHeight) / 2];
+      // The canvas's place and the frames clipping the layer, read again
+      // only now and then rather than every frame, as reading them makes
+      // the page lay itself out and walks the layer's parents
+      const now = performance.now();
+      if (!overlay.canvasBox || now - overlay.canvasBoxAt > 500) {
+        overlay.canvasBox = [canvas.offsetLeft, canvas.offsetTop, canvas.offsetWidth, canvas.offsetHeight];
+        overlay.canvasBoxAt = now;
+      }
+      if (overlay.clipAt === undefined || now - overlay.clipAt > 250) {
+        overlay.clipWorld = ancestorClipRect(node);
+        overlay.clipAt = now;
+      }
+      const [canvasLeft, canvasTop, canvasWidth, canvasHeight] = overlay.canvasBox;
       // Clip overlay strictly to the intersection of all `clipsContent` ancestor frames
       let clipLeft = 0;
       let clipTop = 0;
-      let clipRight = canvas.offsetWidth;
-      let clipBottom = canvas.offsetHeight;
-      const clipWorld = ancestorClipRect(node);
+      let clipRight = canvasWidth;
+      let clipBottom = canvasHeight;
+      const clipWorld = overlay.clipWorld;
       if (clipWorld) {
         clipLeft = Math.max(clipLeft, (clipWorld.x - bounds.x) * zoom);
         clipTop = Math.max(clipTop, (clipWorld.y - bounds.y) * zoom);
@@ -5212,21 +5323,35 @@
       }
       const clipW = Math.max(0, clipRight - clipLeft);
       const clipH = Math.max(0, clipBottom - clipTop);
-      const place = {
-        left: `${canvas.offsetLeft + clipLeft}px`,
-        top: `${canvas.offsetTop + clipTop}px`,
-        width: `${clipW}px`,
-        height: `${clipH}px`,
-      };
-      for (const [key, value] of Object.entries(place)) if (layer.style[key] !== value) layer.style[key] = value;
-      Object.assign(picture.style, {
-        width: `${boxWidth * zoom}px`,
-        height: `${boxHeight * zoom}px`,
-        opacity: String(node.opacity ?? 1),
-        transform: `matrix(${a}, ${b}, ${c}, ${d}, ${(e + a * ox + c * oy - bounds.x) * zoom - clipLeft}, ${(f + b * ox + d * oy - bounds.y) * zoom - clipTop})`,
-      });
+      const opacity = String(node.opacity ?? 1);
+      const tx = (e + a * ox + c * oy - bounds.x) * zoom - clipLeft;
+      const ty = (f + b * ox + d * oy - bounds.y) * zoom - clipTop;
       overlay.view = `${bounds.x},${bounds.y},${zoom},${e},${f},${boxWidth},${boxHeight}`;
-      return { pixels: Math.max(boxWidth, boxHeight) * zoom * (devicePixelRatio || 1), boxWidth, boxHeight, visible: clipW > 0.5 && clipH > 0.5 };
+      const placed = `${canvasLeft + clipLeft},${canvasTop + clipTop},${clipW},${clipH},${boxWidth * zoom},${boxHeight * zoom},${opacity},${a},${b},${c},${d},${tx},${ty}`;
+      // Nothing's written to the page when nothing moved
+      if (placed !== overlay.placed || !overlay.box) {
+        overlay.placed = placed;
+        const place = {
+          left: `${canvasLeft + clipLeft}px`,
+          top: `${canvasTop + clipTop}px`,
+          width: `${clipW}px`,
+          height: `${clipH}px`,
+        };
+        for (const [key, value] of Object.entries(place)) if (layer.style[key] !== value) layer.style[key] = value;
+        Object.assign(picture.style, {
+          width: `${boxWidth * zoom}px`,
+          height: `${boxHeight * zoom}px`,
+          opacity,
+          transform: `matrix(${a}, ${b}, ${c}, ${d}, ${tx}, ${ty})`,
+        });
+        // Whether any of the layer shows inside its clip, from its corners
+        const [w, h] = [boxWidth * zoom, boxHeight * zoom];
+        const xs = [tx, a * w + tx, c * h + tx, a * w + c * h + tx];
+        const ys = [ty, b * w + ty, d * h + ty, b * w + d * h + ty];
+        const inside = Math.max(...xs) > 0 && Math.min(...xs) < clipW && Math.max(...ys) > 0 && Math.min(...ys) < clipH;
+        overlay.box = { pixels: Math.max(boxWidth, boxHeight) * zoom * (devicePixelRatio || 1), boxWidth, boxHeight, visible: clipW > 0.5 && clipH > 0.5 && inside };
+      }
+      return overlay.box;
     } catch {
       return null;
     }
@@ -5236,11 +5361,10 @@
     const overlay = current.overlay;
     const box = positionOverlay(current);
     if (!box || !box.visible) return;
-    // Smaller while it's moving, as it's drawn every frame
+    // Smaller while it's moving or playing, as it's drawn every frame
     const moving = quick(current);
-    const scale = Math.min(1, (moving ? 1024 : 2048) / box.pixels) * (box.pixels / Math.max(box.boxWidth, box.boxHeight));
-    const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
-    const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving });
+    const [width, height] = frameSize(box, current.previewPlaying ? 768 : moving ? 1024 : 2048, 64);
+    const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving, direct: true });
     if (!drawn) return;
     // During live preview playback (when not dragging/committing), use non-mutating
     // 3-layer compositing so web/other viewers always keep seeing the static frame
@@ -5300,19 +5424,17 @@
       }
       const [pixelWidth, pixelHeight] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
       if (preview.width !== pixelWidth || preview.height !== pixelHeight) Object.assign(preview, { width: pixelWidth, height: pixelHeight });
-      const drawn = renderer.draw(current.scene, current.settings, width * ratio, height * ratio, 1, { quick: quick(current) });
+      const drawn = renderer.draw(current.scene, current.settings, width * ratio, height * ratio, 1, { quick: quick(current), direct: true });
       const context = preview.getContext("2d");
       // Without a new picture, the last one stays rather than a blank
       if (drawn) context.clearRect(0, 0, pixelWidth, pixelHeight);
       const [left, top] = [Math.round(((box.width - width) / 2) * ratio), Math.round(((box.height - height) / 2) * ratio)];
       if (drawn && current.mode === "lights") {
         // Greyed, as the model can't be moved here: the lights can
-        const flat = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(drawn.width, drawn.height) : Object.assign(document.createElement("canvas"), { width: drawn.width, height: drawn.height });
-        flat.getContext("2d").putImageData(drawn, 0, 0);
         context.filter = "grayscale(1) opacity(0.55)";
-        context.drawImage(flat, left, top);
+        paintDrawn(context, drawn, left, top);
         context.filter = "none";
-      } else if (drawn) context.putImageData(drawn, left, top);
+      } else if (drawn) paintDrawn(context, drawn, left, top);
       // How the camera sees the scene in the preview, for the light handles
       const fov = (clamp(current.settings.fov, 5, 120) * Math.PI) / 180;
       const frameAspect = width / height;
@@ -6897,7 +7019,19 @@
   addEventListener("beforeunload", stopAllLive);
 
   let lastLiveScan = 0;
+  let lastFullScan = 0;
   let lastLivePage = "";
+  let lastLiveEdit = null;
+  let knownModels = [];
+  // The page's 3D layers, found by Figma by their data where it can, as
+  // walking every layer of a large page through the API is slow
+  const findModels = (page) => {
+    try {
+      return page.findAllWithCriteria({ sharedPluginData: { namespace: PLUGIN, keys: [SETTINGS] } }).filter(isModel);
+    } catch {
+      return page.findAll((node) => isModel(node));
+    }
+  };
   const scanLiveAnimations = (figma) => {
     const now = performance.now();
     const pageId = figma.currentPage?.id ?? "";
@@ -6905,20 +7039,34 @@
       stopAllLive();
       lastLivePage = pageId;
       lastLiveScan = 0;
+      lastFullScan = 0;
+    }
+    // An editor opened or closed, as on a layer just placed, looks again at once
+    const editing = edit?.node ?? null;
+    if (editing !== lastLiveEdit) {
+      lastLiveEdit = editing;
+      lastLiveScan = 0;
+      lastFullScan = 0;
     }
     if (now - lastLiveScan < 700) return;
     lastLiveScan = now;
+    // The whole page now and then, else only the 3D layers already found
+    const full = now - lastFullScan > 4000;
     let nodes = [];
-    try {
-      nodes = figma.currentPage.findAll((node) => isModel(node));
-    } catch {
-      return;
-    }
+    if (full) {
+      try {
+        nodes = findModels(figma.currentPage);
+      } catch {
+        return;
+      }
+      knownModels = nodes;
+      lastFullScan = now;
+    } else nodes = knownModels;
     const wanted = new Map();
     for (const node of nodes) {
       if (node.removed) continue;
       // Recover any 3D layer left hidden in Figma by an earlier session or crash
-      if (edit?.node !== node && closing?.node !== node) {
+      if (full && edit?.node !== node && closing?.node !== node) {
         unhide(node);
         const saved = settingsOf(node);
         if (saved?.hash && Array.isArray(node.fills) && node.fills.some((p) => p.type === "IMAGE" && p.imageHash === saved.hash && p.visible === false)) {
@@ -7091,16 +7239,36 @@
   }, 250);
 
   // Keeps overlays synced as the canvas pans and zooms, and advances active
-  // 3D animations in both the editor panel and live canvas layers
+  // 3D animations in both the editor panel and live canvas layers. While
+  // the canvas pans or zooms, frames are only moved with it, and drawn
+  // again once it settles, so Figma's own drawing isn't held up
+  let liveView = "";
+  let liveViewAt = 0;
+  let liveTurn = 0;
+  let liveCost = 8;
+  const SETTLE = 140;
   const follow = (now = performance.now()) => {
     const figma = state.on && !document.hidden ? api() : null;
+    let settling = false;
+    if (figma) {
+      try {
+        const { bounds, zoom } = figma.viewport;
+        const view = `${bounds.x},${bounds.y},${zoom}`;
+        if (view !== liveView) {
+          liveView = view;
+          liveViewAt = now;
+        }
+        settling = now - liveViewAt < SETTLE;
+      } catch {}
+    }
     const current = edit;
     if (current) {
       if (current.previewPlaying && current.settings.animation >= 0 && !current.dragging) {
         const anim = current.scene.rig?.animations?.[current.settings.animation];
         if (anim && anim.duration > 0) {
           const dt = current.lastAnimTick ? Math.min(0.1, (now - current.lastAnimTick) / 1000) : 0;
-          if (!current.lastAnimTick || now - current.lastAnimTick >= 30) {
+          if (settling && current.overlay) positionOverlay(current);
+          else if (!current.lastAnimTick || now - current.lastAnimTick >= 33) {
             current.lastAnimTick = now;
             current.settings.animTime = ((current.settings.animTime ?? 0) + dt * (current.settings.animSpeed ?? 1)) % anim.duration;
             current.syncAnimation?.();
@@ -7126,23 +7294,22 @@
       }
     }
     if (figma && livePlayers.size > 0) {
-      const bounds = figma.viewport?.bounds;
-      for (const [id, player] of livePlayers) {
+      // One layer drawn a frame, in turn, each no more often than the
+      // drawing takes time for, so several playing never hold up the page
+      const interval = clamp(liveCost * 3, 33, 100);
+      const cap = livePlayers.size > 1 ? 512 : 640;
+      const players = [...livePlayers];
+      let drew = false;
+      for (let k = 0; k < players.length; k++) {
+        const [id, player] = players[(liveTurn + k) % players.length];
         if (player.loading || !player.scene || !player.overlay) continue;
         if (player.node.removed || player.node.visible === false || edit?.node === player.node) {
           stopLive(id);
           continue;
         }
         const box = positionOverlay(player);
-        if (!box || !box.visible) continue;
-        // Skip WebGL render when off-screen
-        try {
-          const ab = player.node.absoluteBoundingBox;
-          if (ab && bounds && (ab.x + ab.width < bounds.x || ab.x > bounds.x + bounds.width || ab.y + ab.height < bounds.y || ab.y > bounds.y + bounds.height)) {
-            continue;
-          }
-        } catch {}
-        if (now - player.lastDraw < 33) continue;
+        if (!box || !box.visible || settling || drew) continue;
+        if (now - player.lastDraw < interval) continue;
         const anim = player.scene.rig?.animations?.[player.settings.animation];
         if (!anim) continue;
         const dt = Math.min(0.1, (now - player.lastTick) / 1000);
@@ -7151,11 +7318,15 @@
         if (anim.duration > 0) {
           player.time = (player.time + dt * (player.settings.animSpeed ?? 1)) % anim.duration;
         }
-        const scale = Math.min(1, 768 / Math.max(1, box.pixels)) * (box.pixels / Math.max(box.boxWidth, box.boxHeight));
-        const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
-        const drawn = renderer.draw(player.scene, { ...player.settings, animTime: player.time }, width, height, 1, { quick: true });
+        const [width, height] = frameSize(box, cap, 32);
+        const started = performance.now();
+        player.drawSettings = Object.assign(player.drawSettings ?? {}, player.settings, { animTime: player.time });
+        const drawn = renderer.draw(player.scene, player.drawSettings, width, height, 1, { quick: true, direct: true });
         if (!drawn) continue;
         paintOverlayFrame(player, drawn, width, height, true);
+        liveCost = liveCost * 0.8 + (performance.now() - started) * 0.2;
+        liveTurn = (liveTurn + k + 1) % players.length;
+        drew = true;
       }
     }
     requestAnimationFrame(follow);
