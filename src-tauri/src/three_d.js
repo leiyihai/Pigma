@@ -25,7 +25,7 @@
     }
   };
   const mainCanvas = () =>
-    [...document.querySelectorAll("canvas")].reduce(
+    [...document.querySelectorAll('canvas:not([data-ligma-3d="live-picture"] canvas)')].reduce(
       (best, canvas) => (canvas.offsetWidth * canvas.offsetHeight > (best ? best.offsetWidth * best.offsetHeight : 0) ? canvas : best),
       null,
     );
@@ -7002,6 +7002,211 @@
     );
   }
 
+  const liveSolid = (paint) => paint.type === "SOLID" && paint.color && (paint.blendMode ?? "NORMAL") === "NORMAL";
+  const livePaints = (paints) => paints.filter((paint) => paint.visible !== false);
+  const liveRgb = ({ color: { r, g, b }, opacity = 1 }) => `rgba(${r * 255}, ${g * 255}, ${b * 255}, ${opacity})`;
+  const liveAxisAligned = ({ absoluteTransform: [[a, c], [b, d]] }) => a > 0 && d > 0 && b === 0 && c === 0;
+  const livePlain = (node) => !node.isMask && !node.effects?.some((effect) => effect.visible !== false)
+    && [undefined, "NORMAL", "PASS_THROUGH"].includes(node.blendMode);
+  const liveSquare = (node) => [node.cornerRadius, node.topLeftRadius, node.topRightRadius, node.bottomLeftRadius, node.bottomRightRadius]
+    .every((radius) => radius === undefined || radius === 0);
+  const liveVisible = (node) => !node.removed && node.visible !== false && node.opacity !== 0;
+  const liveExportable = (node) => {
+    if (!livePlain(node) || ["INSTANCE", "SECTION", "WIDGET", "EMBED", "VIDEO"].includes(node.type)) return false;
+    // A whole subtree can be exported, but not one depending on the live backdrop
+    for (const paints of [node.fills, node.strokes]) {
+      if (Array.isArray(paints) && livePaints(paints).some((paint) => paint.type === "VIDEO" || ![undefined, "NORMAL"].includes(paint.blendMode))) return false;
+    }
+    return !node.children?.some((child) => liveVisible(child) && !liveExportable(child));
+  };
+  // Keep the native frame if a full-density snapshot would exceed the raster budget
+  const liveSurfaceFits = (width, height) => width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 4_194_304;
+  const liveStack = (page, player) => {
+    const { node, settings } = player;
+    const fills = livePaints(node.fills);
+    if (node.type !== "RECTANGLE" || fitGrowth(settings) !== 1 || !liveAxisAligned(node) || !livePlain(node) || !liveSquare(node)
+      || (node.opacity ?? 1) !== 1 || livePaints(node.strokes ?? []).length || fills.length !== 1) return null;
+    const [fill] = fills;
+    if (fill.type !== "IMAGE" || fill.imageHash !== settings.hash || fill.scaleMode !== "FILL" || (fill.opacity ?? 1) !== 1
+      || (fill.blendMode ?? "NORMAL") !== "NORMAL" || Object.values(fill.filters ?? {}).some((value) => value !== 0)) return null;
+    const [base, ...extra] = livePaints(page.backgrounds);
+    if (!base || extra.length || !liveSolid(base) || (base.opacity ?? 1) !== 1) return null;
+    const target = node.absoluteBoundingBox;
+    if (!target || target.width <= 0 || target.height <= 0) return null;
+    for (const other of livePlayers.values()) {
+      // Two opaque replacements cannot overlap: either could erase the other's model
+      if (other !== player && liveVisible(other.node) && rectsOverlap(target, nodeWorldBounds(other.node, fitGrowth(other.settings)))) return null;
+    }
+    const chain = [];
+    for (let at = node; at?.type !== "PAGE"; at = at.parent) {
+      if (!at?.parent) return null;
+      chain.unshift(at);
+    }
+    if (chain[0]?.parent.id !== page.id) return null;
+    const below = [], above = [];
+    let clip = null;
+    const add = (list, siblings) => {
+      const area = clip ? intersectRect(target, clip) : target;
+      if (area.width <= 0 || area.height <= 0) return true;
+      for (const sib of siblings) {
+        if (!liveVisible(sib)) continue;
+        const box = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
+        if (!box) return false;
+        if (!rectsOverlap(box, area)) continue;
+        if (!liveAxisAligned(sib) || !liveExportable(sib)) return false;
+        list.push({ node: sib, box, clip });
+      }
+      return true;
+    };
+    for (const cur of chain) {
+      const parent = cur.parent;
+      if (parent.type !== "PAGE") {
+        const box = parent.absoluteBoundingBox;
+        if (!["FRAME", "GROUP"].includes(parent.type) || !box || !liveVisible(parent) || (parent.opacity ?? 1) !== 1
+          || !livePlain(parent) || !liveAxisAligned(parent) || !liveSquare(parent) || parent.itemReverseZIndex
+          || livePaints(parent.strokes ?? []).length) return null;
+        const paints = livePaints(parent.fills ?? []);
+        if (paints.length > 1 || !paints.every(liveSolid)) return null;
+        if (paints.length) below.push({ box, clip, paints });
+        if (parent.clipsContent) clip = intersectRect(clip, box);
+      }
+      const children = parent.children;
+      const index = children.findIndex((child) => child.id === cur.id);
+      // A sibling mask can affect the model even if the mask itself doesn't overlap it
+      if (index < 0 || children.some((child) => child.visible !== false && child.isMask)) return null;
+      const upper = [];
+      if (!add(below, children.slice(0, index)) || !add(upper, children.slice(index + 1))) return null;
+      above.unshift(...upper);
+    }
+    return { target, base, below, above };
+  };
+
+  // Page notifications invalidate decoded snapshots, not each animation frame
+  let livePage = null;
+  let liveApi = null;
+  let liveWatching = false;
+  let liveRevision = 0;
+  const invalidateLive = () => {
+    liveRevision++;
+    for (const { overlay } of livePlayers.values()) {
+      if (!overlay) continue;
+      overlay.layer.style.visibility = "hidden";
+      overlay.ready = null;
+      overlay.clipAt = undefined;
+    }
+  };
+  const watchLivePage = (figma) => {
+    const page = figma?.currentPage ?? null;
+    if (page?.id === livePage?.id && figma === liveApi) return;
+    try { livePage?.off("nodechange", invalidateLive); } catch {}
+    try { liveApi?.off("documentchange", invalidateLive); } catch {}
+    try { liveApi?.off("stylechange", invalidateLive); } catch {}
+    livePage = page;
+    liveApi = figma;
+    liveWatching = false;
+    invalidateLive();
+    if (!page) return;
+    try { page.on("nodechange", invalidateLive); liveWatching = true; } catch {}
+    try { figma.on("documentchange", invalidateLive); liveWatching = true; } catch {}
+    try { figma.on("stylechange", invalidateLive); } catch {}
+  };
+  const liveDemand = (figma, player) => {
+    const { node, overlay } = player;
+    const page = figma.currentPage;
+    if (!liveWatching || page.id !== livePage?.id || !state.on || document.hidden || !overlay.layer.isConnected
+      || !overlay.canvas.isConnected || node.removed || !liveVisible(node) || edit || closing?.node === node
+      || storedSettings(node) !== player.stored) return null;
+    const scale = figma.viewport.zoom * (devicePixelRatio || 1);
+    const rect = node.absoluteBoundingBox;
+    if (!rect) return null;
+    const { x, y, width, height } = rect;
+    const pixelWidth = Math.ceil(width * scale), pixelHeight = Math.ceil(height * scale);
+    if (!liveSurfaceFits(pixelWidth, pixelHeight)) return null;
+    const key = `${page.id}:${liveRevision}:${scale}:${x},${y},${width},${height}:${node.absoluteTransform}`;
+    return { page, key, scale, pixelWidth, pixelHeight };
+  };
+  const captureLiveStack = async ({ page, scale, pixelWidth, pixelHeight }, player, current) => {
+    const plan = liveStack(page, player);
+    if (!plan) return null;
+    const { target, base, below, above } = plan;
+    const sx = pixelWidth / target.width, sy = pixelHeight / target.height;
+    const raster = async (list, backdrop) => {
+      // Each raster is displayed directly; the model canvas never samples it
+      const canvas = document.createElement("canvas");
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      const ctx = canvas.getContext("2d", { alpha: !backdrop });
+      if (backdrop) {
+        ctx.fillStyle = liveRgb(base);
+        ctx.fillRect(0, 0, pixelWidth, pixelHeight);
+      }
+      ctx.setTransform(sx, 0, 0, sy, -target.x * sx, -target.y * sy);
+      for (const { node, box, clip, paints } of list) {
+        if (!current()) return null;
+        ctx.save();
+        if (clip) {
+          ctx.beginPath();
+          ctx.rect(clip.x, clip.y, clip.width, clip.height);
+          ctx.clip();
+        }
+        if (paints) {
+          for (const paint of paints) {
+            ctx.fillStyle = liveRgb(paint);
+            ctx.fillRect(box.x, box.y, box.width, box.height);
+          }
+        } else {
+          const value = Math.max(scale, sx, sy);
+          if (!liveSurfaceFits(Math.ceil(box.width * value), Math.ceil(box.height * value))) return null;
+          const bytes = await node.exportAsync({ format: "PNG", contentsOnly: true, constraint: { type: "SCALE", value } });
+          if (!current() || !bytes?.length) return null;
+          const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+          try {
+            if (!current() || Math.abs(image.width - box.width * value) > 1 || Math.abs(image.height - box.height * value) > 1) return null;
+            ctx.drawImage(image, box.x, box.y, box.width, box.height);
+          } finally {
+            image.close();
+          }
+        }
+        ctx.restore();
+      }
+      return canvas;
+    };
+    const bg = await raster(below, true);
+    if (!bg || !current()) return null;
+    const fg = above.length ? await raster(above, false) : null;
+    return current() && (fg || !above.length) ? { bg, fg } : null;
+  };
+  const prepareLiveOverlay = (figma, player, settling) => {
+    const { overlay } = player;
+    let demand;
+    try { demand = liveDemand(figma, player); } catch {}
+    if (demand && demand.key === overlay.ready?.key) return overlay.ready;
+    overlay.layer.style.visibility = "hidden";
+    if (overlay.picture.firstChild !== overlay.model) overlay.picture.replaceChildren(overlay.model);
+    if (!demand || settling || overlay.pending || overlay.failedKey === demand.key) return null;
+    const { key } = demand;
+    const current = () => {
+      try { return player.overlay === overlay && liveDemand(figma, player)?.key === key; } catch { return false; }
+    };
+    overlay.pending = captureLiveStack(demand, player, current).catch(() => null).then((layers) => {
+      if (!current()) return;
+      if (layers) overlay.ready = { ...layers, key };
+      else overlay.failedKey = key;
+    }).finally(() => { overlay.pending = null; });
+    return null;
+  };
+  const paintLiveOverlay = (overlay, drawn, width, height, layers) => {
+    const { layer, picture, model } = overlay;
+    if (model.width !== width || model.height !== height) Object.assign(model, { width, height });
+    const ctx = model.getContext("2d");
+    ctx.clearRect(0, 0, width, height);
+    paintDrawn(ctx, drawn);
+    if (picture.firstChild !== layers.bg) {
+      picture.replaceChildren(layers.bg, model, ...(layers.fg ? [layers.fg] : []));
+    }
+    layer.style.visibility = "visible";
+  };
+
   // Live canvas animation playback for 3D layers with `animPlay: true` even
   // when the 3D editor panel is closed. Never mutates `node.fills` so web
   // and other clients always see the baked static frame
@@ -7009,6 +7214,7 @@
     const player = livePlayers.get(id);
     if (!player) return;
     livePlayers.delete(id);
+    invalidateLive();
     player.overlay?.layer?.remove();
     player.overlay = null;
     release(player.scene);
@@ -7068,12 +7274,6 @@
       // Recover any 3D layer left hidden in Figma by an earlier session or crash
       if (full && edit?.node !== node && closing?.node !== node) {
         unhide(node);
-        const saved = settingsOf(node);
-        if (saved?.hash && Array.isArray(node.fills) && node.fills.some((p) => p.type === "IMAGE" && p.imageHash === saved.hash && p.visible === false)) {
-          try {
-            node.fills = node.fills.map((p) => (p.type === "IMAGE" && p.imageHash === saved.hash ? { ...p, visible: true } : p));
-          } catch {}
-        }
       }
       if (node.visible === false || edit?.node === node) continue;
       const settings = settingsOf(node);
@@ -7087,13 +7287,17 @@
     const canvas = mainCanvas();
     if (!canvas) return;
     for (const [id, { node, settings }] of wanted) {
+      const stored = storedSettings(node);
+      const source = JSON.stringify([settings.model, settings.textures]);
       const existing = livePlayers.get(id);
-      if (existing) {
+      if (existing?.source === source) {
+        if (existing.stored !== stored) invalidateLive();
         existing.node = node;
         existing.settings = settings;
-        existing.hash = settings.hash;
+        existing.stored = stored;
         continue;
       }
+      if (existing) stopLive(id);
       const player = {
         node,
         settings,
@@ -7102,10 +7306,12 @@
         time: settings.animTime ?? 0,
         lastDraw: 0,
         lastTick: performance.now(),
-        hash: settings.hash,
+        source,
+        stored,
         loading: true,
       };
       livePlayers.set(id, player);
+      invalidateLive();
       sceneOf(node, settings)
         .then((scene) => {
           if (livePlayers.get(id) !== player || node.removed || edit?.node === node) {
@@ -7123,15 +7329,17 @@
           }
           const layer = document.createElement("div");
           layer.setAttribute(ROOT, "overlay");
-          const picture = layer.appendChild(document.createElement("canvas"));
-          picture.style.setProperty("background", "none", "important");
+          layer.style.visibility = "hidden";
+          const picture = layer.appendChild(document.createElement("div"));
+          picture.setAttribute(ROOT, "live-picture");
+          const model = picture.appendChild(document.createElement("canvas"));
           c.after(layer);
           player.scene = scene;
-          player.overlay = { layer, picture, canvas: c, view: "", layersReady: false };
+          player.overlay = { layer, picture, model, canvas: c, view: "" };
           player.loading = false;
           player.lastTick = performance.now();
         })
-        .catch(() => stopLive(id));
+        .catch(() => { if (livePlayers.get(id) === player) stopLive(id); });
     }
   };
 
@@ -7142,6 +7350,7 @@
     if (!figma) {
       close();
       stopAllLive();
+      watchLivePage(null);
       return;
     }
     // An undo back to a step Figma ended while the editor had the image
@@ -7159,6 +7368,7 @@
       }
     } catch {}
     scanLiveAnimations(figma);
+    watchLivePage(livePlayers.size ? figma : null);
     const current = edit;
     if (current) {
       if (current.node.removed || selectedModel(figma) !== current.node) {
@@ -7303,16 +7513,22 @@
       for (let k = 0; k < players.length; k++) {
         const [id, player] = players[(liveTurn + k) % players.length];
         if (player.loading || !player.scene || !player.overlay) continue;
-        if (player.node.removed || player.node.visible === false || edit?.node === player.node) {
+        if (player.node.removed || player.node.visible === false || edit?.node === player.node || !player.overlay.canvas.isConnected) {
           stopLive(id);
           continue;
         }
+        const overlay = player.overlay;
         const box = positionOverlay(player);
-        if (!box || !box.visible || settling || drew) continue;
+        if (!box?.visible) {
+          overlay.layer.style.visibility = "hidden";
+          continue;
+        }
+        const layers = prepareLiveOverlay(figma, player, settling);
+        if (!layers || settling || drew) continue;
         if (now - player.lastDraw < interval) continue;
         const anim = player.scene.rig?.animations?.[player.settings.animation];
         if (!anim) continue;
-        const dt = Math.min(0.1, (now - player.lastTick) / 1000);
+        const dt = Math.max(0, (now - player.lastTick) / 1000);
         player.lastTick = now;
         player.lastDraw = now;
         if (anim.duration > 0) {
@@ -7322,8 +7538,11 @@
         const started = performance.now();
         player.drawSettings = Object.assign(player.drawSettings ?? {}, player.settings, { animTime: player.time });
         const drawn = renderer.draw(player.scene, player.drawSettings, width, height, 1, { quick: true, direct: true });
-        if (!drawn) continue;
-        paintOverlayFrame(player, drawn, width, height, true);
+        if (!drawn) {
+          overlay.layer.style.visibility = "hidden";
+          continue;
+        }
+        paintLiveOverlay(overlay, drawn, width, height, layers);
         liveCost = liveCost * 0.8 + (performance.now() - started) * 0.2;
         liveTurn = (liveTurn + k + 1) % players.length;
         drew = true;
@@ -7349,7 +7568,8 @@
     [${MARKED}] > :not([${ROOT}="layer-icon"]) { display: none !important; }
     [${ROOT}="layer-icon"] { display: grid; place-items: center; width: 100%; height: 100%; }
     [${ROOT}="overlay"] { background: none !important; }
-    [${ROOT}="overlay"] canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: none !important; }
+    [${ROOT}="overlay"] canvas, [${ROOT}="live-picture"] { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: none !important; }
+    [${ROOT}="live-picture"] canvas { width: 100%; height: 100%; }
     [${ROOT}="panel"] {
       position: fixed; z-index: 20; width: 256px; max-height: calc(100vh - 96px); display: flex; flex-direction: column; box-sizing: border-box;
       border-radius: 13px; background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff);
@@ -7619,7 +7839,11 @@
         localStorage.setItem(KEY, JSON.stringify(next));
       } catch {}
       state = next;
-      if (!state.on) close();
+      if (!state.on) {
+        close();
+        stopAllLive();
+        watchLivePage(null);
+      }
       addBarButton();
     },
   };
