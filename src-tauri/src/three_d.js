@@ -7006,19 +7006,44 @@
   const livePaints = (paints) => paints.filter((paint) => paint.visible !== false);
   const liveRgb = ({ color: { r, g, b }, opacity = 1 }) => `rgba(${r * 255}, ${g * 255}, ${b * 255}, ${opacity})`;
   const liveAxisAligned = ({ absoluteTransform: [[a, c], [b, d]] }) => a > 0 && d > 0 && b === 0 && c === 0;
-  const livePlain = (node) => !node.isMask && !node.effects?.some((effect) => effect.visible !== false)
-    && [undefined, "NORMAL", "PASS_THROUGH"].includes(node.blendMode);
+  const liveEffects = (node) => (node.effects ?? []).filter((effect) => effect.visible !== false);
+  const liveNormalBlend = (node) => !node.isMask && [undefined, "NORMAL", "PASS_THROUGH"].includes(node.blendMode);
+  const livePlain = (node) => liveNormalBlend(node) && !liveEffects(node).length;
   const liveSquare = (node) => [node.cornerRadius, node.topLeftRadius, node.topRightRadius, node.bottomLeftRadius, node.bottomRightRadius]
     .every((radius) => radius === undefined || radius === 0);
   const liveVisible = (node) => !node.removed && node.visible !== false && node.opacity !== 0;
-  const liveExportable = (node) => {
-    if (!livePlain(node) || ["INSTANCE", "SECTION", "WIDGET", "EMBED", "VIDEO"].includes(node.type)) return false;
+  const liveExportable = (node, hasRenderBounds) => {
+    if (!liveNormalBlend(node) || ["INSTANCE", "SECTION", "WIDGET", "EMBED", "VIDEO"].includes(node.type)) return false;
+    // Layer blur is baked into the isolated PNG, including pixels outside its geometry
+    if (liveEffects(node).some(({ type }) => type !== "LAYER_BLUR" || !hasRenderBounds)) return false;
     // A whole subtree can be exported, but not one depending on the live backdrop
     for (const paints of [node.fills, node.strokes]) {
       if (Array.isArray(paints) && livePaints(paints).some((paint) => paint.type === "VIDEO" || ![undefined, "NORMAL"].includes(paint.blendMode))) return false;
     }
-    return !node.children?.some((child) => liveVisible(child) && !liveExportable(child));
+    return !node.children?.some((child) => liveVisible(child) && !liveExportable(child, hasRenderBounds));
   };
+  // Foreground blur can read model pixels even when its output is outside the replacement
+  const liveReadsBackdrop = (node, area, clip) => {
+    for (const effect of liveEffects(node)) {
+      if (!["BACKGROUND_BLUR", "GLASS"].includes(effect.type)) continue;
+      const bounds = node.absoluteRenderBounds;
+      if (!bounds) return true;
+      const box = intersectRect(bounds, clip);
+      if (box.width <= 0 || box.height <= 0) continue;
+      // Allow for the blur kernel's halo, not just the bounds of the frosted shape
+      const [[a, c], [b, d]] = node.absoluteTransform;
+      const radius = Math.max(effect.radius, effect.startRadius ?? 0);
+      const pad = 3 * radius * Math.max(1, Math.abs(a) + Math.abs(c), Math.abs(b) + Math.abs(d));
+      if (effect.type === "GLASS" || !Number.isFinite(pad) || rectsOverlap(area, {
+        x: box.x - pad, y: box.y - pad, width: box.width + 2 * pad, height: box.height + 2 * pad,
+      })) return true;
+    }
+    const childClip = node.clipsContent ? intersectRect(clip, node.absoluteBoundingBox) : clip;
+    if (childClip && (childClip.width <= 0 || childClip.height <= 0)) return false;
+    return node.children?.some((child) => liveVisible(child) && liveReadsBackdrop(child, area, childClip));
+  };
+  const liveHasEffects = (node) => liveEffects(node).length
+    || node.children?.some((child) => liveVisible(child) && liveHasEffects(child));
   // Keep the native frame if a full-density snapshot would exceed the raster budget
   const liveSurfaceFits = (width, height) => width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 4_194_304;
   const liveStack = (page, player) => {
@@ -7044,16 +7069,24 @@
     }
     if (chain[0]?.parent.id !== page.id) return null;
     const below = [], above = [];
+    let area = target;
+    for (const ancestor of chain.slice(0, -1)) {
+      if (ancestor.clipsContent) area = intersectRect(area, ancestor.absoluteBoundingBox);
+    }
+    if (area.width <= 0 || area.height <= 0) return null;
     let clip = null;
-    const add = (list, siblings) => {
-      const area = clip ? intersectRect(target, clip) : target;
-      if (area.width <= 0 || area.height <= 0) return true;
+    const add = (list, siblings, foreground) => {
       for (const sib of siblings) {
         if (!liveVisible(sib)) continue;
-        const box = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
+        const renderBounds = sib.absoluteRenderBounds;
+        const box = renderBounds ?? sib.absoluteBoundingBox;
         if (!box) return false;
-        if (!rectsOverlap(box, area)) continue;
-        if (!liveAxisAligned(sib) || !liveExportable(sib)) return false;
+        if (!rectsOverlap(box, area)) {
+          // Geometry alone cannot rule out an effect extending into the replacement
+          if ((!renderBounds && liveHasEffects(sib)) || (foreground && liveReadsBackdrop(sib, area, clip))) return false;
+          continue;
+        }
+        if (!liveAxisAligned(sib) || !liveExportable(sib, !!renderBounds)) return false;
         list.push({ node: sib, box, clip });
       }
       return true;
@@ -7075,7 +7108,7 @@
       // A sibling mask can affect the model even if the mask itself doesn't overlap it
       if (index < 0 || children.some((child) => child.visible !== false && child.isMask)) return null;
       const upper = [];
-      if (!add(below, children.slice(0, index)) || !add(upper, children.slice(index + 1))) return null;
+      if (!add(below, children.slice(0, index), false) || !add(upper, children.slice(index + 1), true)) return null;
       above.unshift(...upper);
     }
     return { target, base, below, above };

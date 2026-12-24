@@ -52,6 +52,15 @@ function fixture(packed) {
   };
   const viewport = { bounds: { x: 0, y: 0 }, zoom: 2 };
   const solid = (r, g, b) => ({ type: 'SOLID', color: { r, g, b } });
+  const drawLayer = (ctx, layer, scale) => {
+    const blur = layer.effects.find(effect => effect.visible !== false && effect.type === 'LAYER_BLUR');
+    const { x, y, width, height } = layer.absoluteBoundingBox;
+    ctx.save();
+    if (blur) ctx.filter = `blur(${blur.radius * scale}px)`;
+    ctx.fillStyle = layer.color;
+    ctx.fillRect(x, y, width, height);
+    ctx.restore();
+  };
   const rect = (id, x, y, width, height, color, fills) => ({
     id, type: 'RECTANGLE', width, height, color, fills, opacity: 1, visible: true,
     blendMode: 'NORMAL', effects: [], strokes: [], cornerRadius: 0,
@@ -60,10 +69,11 @@ function fixture(packed) {
     async exportAsync({ constraint }) {
       this.exports = (this.exports || 0) + 1;
       const { value } = constraint;
+      const { x, y, width, height } = this.absoluteRenderBounds;
       const canvas = new OffscreenCanvas(Math.ceil(width * value), Math.ceil(height * value));
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = this.color;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(value, 0, 0, value, -x * value, -y * value);
+      drawLayer(ctx, this, value);
       const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
       const hold = this.hold;
       if (hold) {
@@ -76,12 +86,23 @@ function fixture(packed) {
     getSharedPluginData: () => '',
   });
   const frame = { ...rect('frame', 0, 0, 500, 110, '#fff', [solid(1, 1, 1)]), type: 'FRAME', clipsContent: true, parent: page };
+  const outer = { ...rect('outer', 0, 0, 500, 160, '#fff', []), type: 'FRAME', parent: page, children: [frame] };
+  frame.parent = outer;
   const model = rect('model', 0, 0, 500, 160, '#f00', [{ type: 'IMAGE', imageHash: 'saved', scaleMode: 'FILL' }]);
   const data = { '3d': JSON.stringify({ model: 'triangle', animPlay: true, animation: 0, hash: 'saved', size: [500, 160], shading: 'unlit', rx: 0, ry: 0 }), '3d-model': '1', '3d-model-0': packed };
   model.getSharedPluginData = (_, key) => data[key] || '';
   const front = rect('front', 240, 0, 0.5, 80, '#000', [solid(0, 0, 0)]);
   const back = rect('back', 16, 0, 0.5, 80, '#000', [solid(0, 0, 0)]);
-  page.children = [frame];
+  const frost = rect('frost', 0, 152, 500, 8, '#ff0', [solid(1, 1, 0)]);
+  frost.visible = false;
+  frost.effects = [{ type: 'BACKGROUND_BLUR', radius: 4, visible: true }];
+  window.placeFrost = (y) => {
+    frost.absoluteBoundingBox.y = frost.absoluteRenderBounds.y = frost.absoluteTransform[1][2] = y;
+    frost.visible = true;
+    change(frost, 'y');
+  };
+  frost.parent = page;
+  page.children = [outer, frost];
   frame.children = [back, model, front];
   for (const node of frame.children) node.parent = frame;
   window.figma = { editorType: 'figma', get currentPage() { return page; }, viewport, on() {}, off() {} };
@@ -96,18 +117,33 @@ function fixture(packed) {
       ctx.fillStyle = n.color;
       const { x, y, width, height } = n.absoluteBoundingBox;
       if (n === model) ctx.fillRect(x, y, width, frame.height);
-      else ctx.fillRect(x, y, width, height);
+      else drawLayer(ctx, n, z);
+    }
+    if (frost.visible) {
+      const { x, y, width, height } = frost.absoluteBoundingBox;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, width, height);
+      ctx.clip();
+      ctx.resetTransform();
+      ctx.filter = `blur(${frost.effects[0].radius * z}px)`;
+      ctx.drawImage(native, 0, 0);
+      ctx.filter = 'none';
+      ctx.fillStyle = 'rgba(255,255,0,0.4)';
+      ctx.fillRect(x * z, y * z, width * z, height * z);
+      ctx.restore();
     }
   };
-  window.change = () => {
+  window.nativePixels = (points) => points.map(([x, y]) => [...native.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3));
+  window.change = (node = front, property = 'fills') => {
     drawNative();
-    for (const listener of listeners) listener({ nodeChanges: [{ type: 'PROPERTY_CHANGE', node: front, properties: ['fills'] }] });
+    for (const listener of listeners) listener({ nodeChanges: [{ type: 'PROPERTY_CHANGE', node, properties: [property] }] });
   };
   window.pauseFront = () => {
     front.started = false;
     front.hold = new Promise(resolve => window.releaseFront = () => { front.hold = null; resolve(); });
   };
-  Object.assign(window, { front, back, model, viewport });
+  Object.assign(window, { front, back, model, outer, viewport });
   drawNative();
 }
 
@@ -211,11 +247,43 @@ try {
   assert.deepEqual(await pixel([10, 20], [960, 20]), [red, cyan], 'export failure must not expose a partial composite');
   await run(`front.fail = false; change()`);
   await waitFor(() => shows([10, 20], white), 'a fresh complete snapshot must resume playback');
-  await run(`front.effects = [{ type: 'BACKGROUND_BLUR', visible: true }]; change()`);
+  await run(`front.color = '#000'; front.effects = [{ type: 'LAYER_BLUR', radius: 2, visible: true }];
+    front.absoluteRenderBounds = { x: 234, y: -6, width: 12.5, height: 92 }; change(front, 'effects')`);
+  await waitFor(() => shows([10, 20], white), 'an independently exported layer blur must not stop animation');
+  const [blurHalo, blurOutside, crispBack] = await pixel([954, 20], [928, 20], [64, 20]);
+  const [[nativeHalo]] = await run('nativePixels([[954,20]])');
+  assert.ok(nativeHalo > 220 && nativeHalo < 250, 'the mock Figma export has a visible blur halo');
+  assert.ok(blurHalo.every(c => Math.abs(c - nativeHalo) <= 1), 'the blur halo has the same strength over the new white backdrop as over the baked red frame');
+  assert.deepEqual([blurOutside, crispBack], [white, black], 'the layer blur does not soften unrelated pixels');
+
+  await run(`pauseFront(); change(front, 'effects')`);
+  await waitFor(() => run('front.started'), 'the replacement layer-blur snapshot did not start');
+  await run(`front.color = '#0ff'; front.absoluteRenderBounds = front.absoluteBoundingBox;
+    front.effects = [{ type: 'BACKGROUND_BLUR', radius: 4, visible: true }]; change(front, 'effects'); releaseFront()`);
   await sleep(350);
-  assert.deepEqual(await pixel([10, 20], [960, 20]), [red, cyan], 'unsupported stacking preserves the native frame');
+  assert.deepEqual(await pixel([10, 20], [960, 20]), [red, cyan], 'an in-flight layer-blur PNG cannot replace the native frame after switching to background blur');
+  await run(`front.effects = []; change(front, 'effects'); viewport.zoom = 2; placeFrost(152)`);
+  await waitFor(() => shows([10, 20], white), 'page-level blur well outside the clipped replacement must not stop playback');
+  await run('placeFrost(113)');
+  await waitFor(() => shows([10, 20], red), 'a nearby background blur above the clipped frame must not sample the baked model during playback');
+  const frostPixels = [[10, 20], [480, 20], [800, 140], [800, 230], [800, 250]];
+  const nativeFrost = await run(`nativePixels(${JSON.stringify(frostPixels)})`);
+  assert.notDeepEqual(nativeFrost[3], white, 'the native fixture draws visible frosted glass beyond the clip');
+  await sleep(350);
+  assert.deepEqual(await pixel(...frostPixels), nativeFrost, 'fallback preserves native frost, occlusion and clipping without a dynamic ghost');
+  await run('placeFrost(50)');
+  await sleep(350);
+  assert.deepEqual(await pixel([10, 20], [800, 102]), await run('nativePixels([[10,20],[800,102]])'), 'overlapping background blur on a higher stacking level also falls back');
+  await run('placeFrost(152)');
+  await waitFor(() => shows([10, 20], white), 'playback resumes when the background blur leaves the affected area');
+  await run(`outer.effects = [{ type: 'LAYER_BLUR', radius: 2, visible: true }]; change(outer, 'effects')`);
+  await waitFor(() => shows([10, 20], red), 'layer blur on an ancestor containing the live model cannot be baked independently');
+  await sleep(350);
+  assert.ok(await shows([10, 20], red), 'the ancestor effect keeps playback static after snapshots settle');
+  await run(`outer.effects = [{ ...outer.effects[0], visible: false }]; change(outer, 'effects')`);
+  await waitFor(() => shows([10, 20], white), 'a hidden ancestor effect does not block playback');
   assert.deepEqual(await run('model.fills'), [{ type: 'IMAGE', imageHash: 'saved', scaleMode: 'FILL' }]);
-  console.log('Closed-panel playback: sharp detail, animation, clipping, cache reuse and native fallback passed');
+  console.log('Closed-panel playback: sharp detail, animation, clipping, cache reuse, layer blur and native fallback passed');
 } finally {
   socket?.close();
   if (browser.pid) {
