@@ -140,6 +140,8 @@ pub fn on_signal(app: &AppHandle, id: u32, url: &Url) {
     crate::web_auth::start(app, url);
     #[cfg(not(target_os = "macos"))]
     {
+        #[cfg(windows)]
+        crate::figma_scheme::borrow();
         #[cfg(target_os = "linux")]
         crate::desktop_entry::borrow();
         use tauri_plugin_opener::OpenerExt;
@@ -153,6 +155,8 @@ pub fn on_signal(app: &AppHandle, id: u32, url: &Url) {
         let mut pending = pending.0.lock().unwrap();
         if pending.is_some_and(|(_, started)| started == since) {
             *pending = None;
+            #[cfg(windows)]
+            crate::figma_scheme::restore();
             #[cfg(target_os = "linux")]
             crate::desktop_entry::restore();
         }
@@ -166,6 +170,8 @@ const REDEEM_FAILED: &str = "Figma didn't accept the sign-in. Try Continue with 
 /// cancelled
 pub fn cancel(app: &AppHandle, error: Option<&str>) {
     app.state::<Pending>().0.lock().unwrap().take();
+    #[cfg(windows)]
+    crate::figma_scheme::restore();
     #[cfg(target_os = "linux")]
     crate::desktop_entry::restore();
     if let Some(error) = error {
@@ -210,6 +216,8 @@ pub fn on_figma_link(app: &AppHandle, url: &Url) {
 
 fn redeem(app: &AppHandle, secret: &str) {
     let pending = app.state::<Pending>().0.lock().unwrap().take();
+    #[cfg(windows)]
+    crate::figma_scheme::restore();
     #[cfg(target_os = "linux")]
     crate::desktop_entry::restore();
     let Some((id, _)) = pending.filter(|(_, since)| since.elapsed() < WAIT) else {

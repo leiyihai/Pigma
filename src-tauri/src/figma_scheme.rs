@@ -18,8 +18,8 @@ const SCHEME_KEY: &str = r"Software\Classes\figma";
 const COMMAND_KEY: &str = r"Software\Classes\figma\shell\open\command";
 
 /// Where a borrowed scheme's own command is kept. Empty: there was no
-/// per-user entry, so restoring deletes Ligma's
-const BACKUP_KEY: &str = r"Software\dev.ligma.client";
+/// per-user entry, so restoring deletes Pigma's
+const BACKUP_KEY: &str = r"Software\io.github.leiyihai.myfigma.ligma-pi";
 const BACKUP_VALUE: &str = "BorrowedFigmaCommand";
 
 fn our_command() -> Option<String> {
@@ -41,11 +41,22 @@ fn program(command: &str) -> &str {
     }
 }
 
-/// True if `command` starts a Ligma, this copy or another
-fn is_ligma(command: &str) -> bool {
+/// True if `command` starts this executable (`pigma.exe` in packaged builds,
+/// or the current binary name in dev), this copy or another
+fn is_ours_for(command: &str, exe_name: &std::ffi::OsStr) -> bool {
     std::path::Path::new(program(command))
         .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("ligma.exe"))
+        .is_some_and(|name| name.eq_ignore_ascii_case(exe_name))
+}
+
+fn is_ours(command: &str) -> bool {
+    let Some(exe_name) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|name| name.to_os_string()))
+    else {
+        return false;
+    };
+    is_ours_for(command, &exe_name)
 }
 
 /// Points `figma://` at this Ligma for this user
@@ -65,7 +76,7 @@ pub fn claim_if_free() {
     };
     match current_command() {
         Some(command) if command == ours => {}
-        Some(command) if !is_ligma(&command) && std::path::Path::new(program(&command)).is_file() => {}
+        Some(command) if !is_ours(&command) && std::path::Path::new(program(&command)).is_file() => {}
         _ => {
             let _ = register(&ours);
         }
@@ -79,8 +90,8 @@ pub fn borrow() {
     };
     match current_command() {
         Some(command) if command == ours => return,
-        // Another copy of Ligma: nothing to give back
-        Some(command) if is_ligma(&command) => {
+        // Another copy of this app: nothing to give back
+        Some(command) if is_ours(&command) => {
             let _ = register(&ours);
             return;
         }
@@ -110,7 +121,7 @@ pub fn restore() {
     if CURRENT_USER
         .open(COMMAND_KEY)
         .and_then(|key| key.get_string(""))
-        .is_ok_and(|command| is_ligma(&command))
+        .is_ok_and(|command| is_ours(&command))
     {
         let _ = if saved.is_empty() {
             CURRENT_USER.remove_tree(SCHEME_KEY)
@@ -123,4 +134,18 @@ pub fn restore() {
         .write()
         .open(BACKUP_KEY)
         .and_then(|key| key.remove_value(BACKUP_VALUE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn matches_own_executable_and_preserves_other_apps() {
+        assert_eq!(program(r#""C:\Program Files\Pigma\pigma.exe" "%1""#), r"C:\Program Files\Pigma\pigma.exe");
+        assert!(is_ours_for(r#""C:\Users\me\AppData\Local\Pigma\pigma.exe" "%1""#, OsStr::new("pigma.exe")));
+        assert!(!is_ours_for(r#""C:\Users\me\AppData\Local\Figma\Figma.exe" "%1""#, OsStr::new("pigma.exe")));
+        assert!(!is_ours_for(r#""C:\Users\me\AppData\Local\Ligma\ligma.exe" "%1""#, OsStr::new("pigma.exe")));
+    }
 }

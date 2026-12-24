@@ -1030,12 +1030,12 @@ Function LigmaUiStart
   Push $R8
   Push $R9
   ; In temp rather than $PLUGINSDIR, which the installer deletes on exit while the window is still open
-  CreateDirectory "$TEMP\LigmaSetup"
+  CreateDirectory "$TEMP\PigmaSetup"
   SetOverwrite try
-  File "/oname=$TEMP\LigmaSetup\ligma-setup-ui.exe" "${LIGMAUI}"
+  File "/oname=$TEMP\PigmaSetup\ligma-setup-ui.exe" "${LIGMAUI}"
   SetOverwrite on
   StrCpy $R9 1
-  ${If} ${FileExists} "$TEMP\LigmaSetup\ligma-setup-ui.exe"
+  ${If} ${FileExists} "$TEMP\PigmaSetup\ligma-setup-ui.exe"
     ReadRegStr $R8 SHCTX "${UNINSTKEY}" "DisplayVersion"
     ${If} $R8 == ""
       StrCpy $R8 "first"
@@ -1048,7 +1048,7 @@ Function LigmaUiStart
     System::Call 'kernel32::CreateEventW(p 0, i 1, i 0, w "Local\LigmaSetupGoBare$HWNDPARENT") p .r4'
     System::Call 'kernel32::CreateEventW(p 0, i 1, i 0, w "Local\LigmaSetupQuit$HWNDPARENT") p .r5'
     ; CreateProcessW rather than Exec, for a handle that tells if the window exits early
-    StrCpy $7 '"$TEMP\LigmaSetup\ligma-setup-ui.exe" $HWNDPARENT ${VERSION} $R8 ${BUNDLEID} "$INSTDIR"'
+    StrCpy $7 '"$TEMP\PigmaSetup\ligma-setup-ui.exe" $HWNDPARENT ${VERSION} $R8 ${BUNDLEID} "$INSTDIR"'
     System::Alloc 104
     Pop $0
     System::Call '*$0(i 104)'

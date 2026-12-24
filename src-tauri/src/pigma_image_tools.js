@@ -8,7 +8,18 @@
   const TOOLBELT_SELECTOR = '[data-testid="design-toolbelt-wrapper"]';
 
   const TRIGGER_ATTR = "data-pigma-image-tools-trigger";
+  const BAR_ITEM_ATTR = "data-pigma-image-tools-bar";
+  const SWAPPED_BAR_ATTR = "data-pigma-swapped-bar";
   const PANEL_ATTR = "data-pigma-image-tools";
+  const LIGMA_TOOL_SELECTORS = [
+    '[data-ligma-adjustments-bar="copy"]',
+    '[data-ligma-adjustments-bar="paste"]',
+    "[data-ligma-select-object]",
+    "[data-ligma-background]",
+    "[data-ligma-vectorize]",
+    "[data-ligma-heal-image]",
+    "[data-ligma-upscale-image]",
+  ];
 
   const RESULT_GAP = 40;
   const COLUMN_ALIGN_TOLERANCE = 0.5;
@@ -736,8 +747,131 @@
     back: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14.5 6.5L9 12l5.5 5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   };
 
-  const ensureTriggerButton = (bar, crop) => {
-    let trigger = bar.querySelector(`[${TRIGGER_ATTR}]`);
+  const BAR_TOOL_ICONS = {
+    "white-bg": `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-dasharray="2.2 2.2"/><path d="M12 8l3.5 4-3.5 4-3.5-4L12 8z" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linejoin="round"/></svg>`,
+    effect: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4.5l1.6 4.9 4.9 1.6-4.9 1.6L12 17.5l-1.6-4.9-4.9-1.6 4.9-1.6L12 4.5z" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linejoin="round"/><path d="M18.5 5v2.5M17.25 6.25h2.5M5.5 16.5v2M4.5 17.5h2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linecap="round"/></svg>`,
+    split: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="13.5" y="4.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="4.5" y="13.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="13.5" y="13.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/></svg>`,
+    invert: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M12 5a7 7 0 0 1 0 14V5z" fill="var(--fpl-icon-color, var(--color-icon))"/></svg>`,
+    outline: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.45"/><rect x="8" y="8" width="8" height="8" rx="1.2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.15" stroke-dasharray="1.8 1.5"/></svg>`,
+    hollow: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><circle cx="12" cy="12" r="3.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-dasharray="2 1.6"/><circle cx="12" cy="12" r="1" fill="var(--fpl-icon-color, var(--color-icon))"/></svg>`,
+    "nine-slice": `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M9.5 4.5v15M14.5 4.5v15M4.5 9.5h15M4.5 14.5h15" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.1"/></svg>`,
+  };
+
+  const pigmaToolDefs = (sel) => {
+    const hollowDisabled = !!busyJob || sel.count !== 1;
+    return [
+      {
+        tool: "white-bg",
+        label: "白底抠图",
+        title: "泛洪保洞白底抠图（自动裁边，非破坏性输出到右侧）",
+        onClick: () => void runNativeJob("white-bg"),
+      },
+      {
+        tool: "effect",
+        label: "特效抠图",
+        title: "UnMult 特效抠图（自动/黑底/白底 + 裁边）",
+        subbar: "effect",
+        onClick: () => {
+          drawerOpen = false;
+          activeSubbar = activeSubbar === "effect" ? null : "effect";
+          renderPanel();
+        },
+      },
+      {
+        tool: "split",
+        label: "图标拆分",
+        title: "拆分透明底或均匀白底图标合图（可选统一尺寸副本）",
+        subbar: "split",
+        onClick: () => {
+          drawerOpen = false;
+          activeSubbar = activeSubbar === "split" ? null : "split";
+          renderPanel();
+        },
+      },
+      {
+        tool: "invert",
+        label: "反相",
+        title: "颜色通道反相（保留 Alpha 与原尺寸）",
+        onClick: () => void runNativeJob("invert"),
+      },
+      {
+        tool: "outline",
+        label: "描边",
+        title: "外描边（线宽/颜色/不透明度）",
+        subbar: "outline",
+        onClick: () => {
+          drawerOpen = false;
+          activeSubbar = activeSubbar === "outline" ? null : "outline";
+          renderPanel();
+        },
+      },
+      { divider: true },
+      {
+        tool: "hollow",
+        label: "镂空",
+        disabled: hollowDisabled,
+        title: sel.count !== 1 ? "点选去镂空一次只支持单张图片" : "打开点选去镂空大图编辑器",
+        onClick: () => launchBuiltinPlugin("hollow"),
+      },
+      {
+        tool: "nine-slice",
+        label: "九宫格",
+        title: "打开 Power-Slice 九宫格插件",
+        onClick: () => launchBuiltinPlugin("nine-slice"),
+      },
+    ];
+  };
+
+  const collectLigmaBarButtons = (bar) => {
+    if (!bar) return [];
+    const found = [];
+    for (const selector of LIGMA_TOOL_SELECTORS) {
+      const btn = bar.querySelector(`:scope > ${selector}`);
+      if (btn && btn instanceof HTMLButtonElement) found.push(btn);
+    }
+    return found;
+  };
+
+  const syncNativeImageBar = (bar, crop, sel) => {
+    bar.setAttribute(SWAPPED_BAR_ATTR, "");
+    const ligmaButtons = collectLigmaBarButtons(bar);
+    // Anchor after the hidden Ligma buttons (0px via display:none) so
+    // adjustments.rs and ai_actions.rs keep their expected sibling positions
+    let anchor = ligmaButtons[ligmaButtons.length - 1] ?? crop;
+    for (const item of pigmaToolDefs(sel)) {
+      if (item.divider) continue;
+      let btn = bar.querySelector(`:scope > [${BAR_ITEM_ATTR}="${item.tool}"]`);
+      if (!btn) {
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = crop.className;
+        btn.setAttribute(BAR_ITEM_ATTR, item.tool);
+        btn.setAttribute("data-no-translate", "");
+        btn.innerHTML = BAR_TOOL_ICONS[item.tool] || TOOL_ICONS[item.tool];
+        const label = crop.querySelector("span")?.cloneNode(false) ?? document.createElement("span");
+        label.textContent = item.label;
+        btn.append(label);
+        btn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          item.onClick();
+        });
+      }
+      btn.title = item.title;
+      btn.disabled = item.disabled ?? !!busyJob;
+      const isSubbarOpen = !!item.subbar && activeSubbar === item.subbar;
+      btn.classList.toggle("pigma-it-trigger-open", isSubbarOpen);
+      if (item.subbar) btn.setAttribute("aria-expanded", String(isSubbarOpen));
+      if (anchor.nextElementSibling !== btn) anchor.after(btn);
+      anchor = btn;
+    }
+
+    let trigger = bar.querySelector(`:scope > [${TRIGGER_ATTR}]`);
+    if (ligmaButtons.length === 0) {
+      trigger?.remove();
+      drawerOpen = false;
+      return ligmaButtons;
+    }
     if (!trigger) {
       trigger = document.createElement("button");
       trigger.type = "button";
@@ -753,17 +887,15 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         drawerOpen = !drawerOpen;
-        if (!drawerOpen) activeSubbar = null;
+        if (drawerOpen) activeSubbar = null;
         renderPanel();
       });
-      bar.append(trigger);
-    } else if (trigger.parentElement === bar && bar.lastElementChild !== trigger) {
-      bar.append(trigger);
     }
+    if (anchor.nextElementSibling !== trigger) anchor.after(trigger);
     trigger.setAttribute("aria-expanded", String(drawerOpen));
     trigger.classList.toggle("pigma-it-trigger-open", drawerOpen);
     trigger.disabled = !!busyJob;
-    return trigger;
+    return ligmaButtons;
   };
 
   const ensurePanelElement = () => {
@@ -1054,23 +1186,28 @@
     const sel = currentSelectionInfo();
     const nativeFound = sel.editable ? findNativeImageBar() : null;
     const modalBusy = isLigmaModalToolActive();
+    let ligmaButtons = [];
 
-    // Update or remove trigger on native image bar.
+    // Mount Pigma's primary tools directly on the native image bar, and move
+    // Ligma's less-frequent tools into the toolbox drawer
     if (sel.editable && nativeFound && !modalBusy) {
       lastNativeBar = nativeFound.bar;
-      ensureTriggerButton(nativeFound.bar, nativeFound.crop);
+      ligmaButtons = syncNativeImageBar(nativeFound.bar, nativeFound.crop, sel);
       isFallbackMode = false;
     } else {
       lastNativeBar = null;
       if (!sel.editable) {
-        for (const el of document.querySelectorAll(`[${TRIGGER_ATTR}]`)) el.remove();
+        for (const el of document.querySelectorAll(`[${TRIGGER_ATTR}], [${BAR_ITEM_ATTR}]`)) el.remove();
+        for (const el of document.querySelectorAll(`[${SWAPPED_BAR_ATTR}]`)) el.removeAttribute(SWAPPED_BAR_ATTR);
       }
       isFallbackMode = sel.editable && !modalBusy && sel.count >= 2 && sel.allPureImages;
       if (isFallbackMode) drawerOpen = false;
     }
 
     const panel = ensurePanelElement();
-    const shouldShow = !modalBusy && sel.editable && ((nativeFound && drawerOpen) || isFallbackMode);
+    const showSubbar = !modalBusy && sel.editable && !!activeSubbar && (!!nativeFound || isFallbackMode);
+    const showLigmaDrawer = !modalBusy && sel.editable && !!nativeFound && drawerOpen && !activeSubbar && ligmaButtons.length > 0;
+    const shouldShow = showSubbar || showLigmaDrawer || isFallbackMode;
     if (!shouldShow) {
       panel.hidden = true;
       lastRenderKey = "";
@@ -1081,12 +1218,20 @@
       return;
     }
 
-    const modeKey = isFallbackMode ? "fallback" : "drawer";
+    const modeKey = showSubbar ? "subbar" : showLigmaDrawer ? "ligma-drawer" : "fallback";
+    const ligmaKey = showLigmaDrawer
+      ? ligmaButtons.map((b) => [
+          b.dataset.ligmaAdjustmentsBar || [...b.attributes].find((a) => a.name.startsWith("data-ligma-"))?.name || "",
+          b.querySelector("span")?.textContent?.trim() || b.textContent.trim(),
+          b.disabled,
+        ])
+      : null;
     const renderKey = JSON.stringify({
       modeKey,
       activeSubbar,
       busy: !!busyJob,
       single: sel.count === 1,
+      ligmaKey,
       effect: activeSubbar === "effect" ? sessionState.effect : null,
       split: activeSubbar === "split" ? { mode: sessionState.split.mode, shape: sessionState.split.shape } : null,
     });
@@ -1099,69 +1244,41 @@
     lastRenderKey = renderKey;
     panel.textContent = "";
 
-    if (activeSubbar) {
+    if (showSubbar) {
       renderSubbar(panel);
+    } else if (showLigmaDrawer) {
+      const strip = document.createElement("div");
+      strip.className = "pigma-it-row";
+      for (const sourceBtn of ligmaButtons) {
+        const labelText = sourceBtn.querySelector("span")?.textContent?.trim() || sourceBtn.textContent.trim();
+        const svg = sourceBtn.querySelector(":scope > svg");
+        const proxyBtn = makeBtn(labelText, {
+          disabled: sourceBtn.disabled || !!busyJob,
+          title: sourceBtn.title || labelText,
+          onClick: () => {
+            drawerOpen = false;
+            activeSubbar = null;
+            renderPanel();
+            sourceBtn.click();
+          },
+        });
+        proxyBtn.addEventListener("pointerdown", () => {
+          sourceBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        });
+        if (svg) {
+          const clone = svg.cloneNode(true);
+          clone.setAttribute("width", "18");
+          clone.setAttribute("height", "18");
+          proxyBtn.classList.add("has-icon");
+          proxyBtn.prepend(clone);
+        }
+        strip.append(proxyBtn);
+      }
+      panel.append(strip);
     } else {
       const strip = document.createElement("div");
       strip.className = "pigma-it-row";
-      const hollowDisabled = !!busyJob || sel.count !== 1;
-      const items = [
-        {
-          tool: "white-bg",
-          label: "白底抠图",
-          title: "泛洪保洞白底抠图（自动裁边，非破坏性输出到右侧）",
-          onClick: () => void runNativeJob("white-bg"),
-        },
-        {
-          tool: "effect",
-          label: "特效抠图",
-          title: "UnMult 特效抠图（自动/黑底/白底 + 裁边）",
-          onClick: () => {
-            activeSubbar = "effect";
-            renderPanel();
-          },
-        },
-        {
-          tool: "split",
-          label: "图标拆分",
-          title: "拆分透明底或均匀白底图标合图（可选统一尺寸副本）",
-          onClick: () => {
-            activeSubbar = "split";
-            renderPanel();
-          },
-        },
-        {
-          tool: "invert",
-          label: "反相",
-          title: "颜色通道反相（保留 Alpha 与原尺寸）",
-          onClick: () => void runNativeJob("invert"),
-        },
-        {
-          tool: "outline",
-          label: "描边",
-          title: "外描边（线宽/颜色/不透明度）",
-          onClick: () => {
-            activeSubbar = "outline";
-            renderPanel();
-          },
-        },
-        { divider: true },
-        {
-          tool: "hollow",
-          label: "镂空",
-          disabled: hollowDisabled,
-          title: sel.count !== 1 ? "点选去镂空一次只支持单张图片" : "打开点选去镂空大图编辑器",
-          onClick: () => launchBuiltinPlugin("hollow"),
-        },
-        {
-          tool: "nine-slice",
-          label: "九宫格",
-          title: "打开 Power-Slice 九宫格插件",
-          onClick: () => launchBuiltinPlugin("nine-slice"),
-        },
-      ];
-
-      for (const item of items) {
+      for (const item of pigmaToolDefs(sel)) {
         if (item.divider) {
           const d = document.createElement("span");
           d.className = "pigma-it-sep";
@@ -1247,7 +1364,7 @@
       if (!drawerOpen && !activeSubbar) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest(`[${PANEL_ATTR}]`) || target.closest(`[${TRIGGER_ATTR}]`)) return;
+      if (target.closest(`[${PANEL_ATTR}]`) || target.closest(`[${TRIGGER_ATTR}]`) || target.closest(`[${BAR_ITEM_ATTR}]`)) return;
       if (isFallbackMode) {
         if (activeSubbar) {
           activeSubbar = null;
@@ -1266,7 +1383,10 @@
 
   const style = document.createElement("style");
   style.textContent = `
-    [${TRIGGER_ATTR}].pigma-it-trigger-open {
+    [${SWAPPED_BAR_ATTR}] > :is([data-ligma-adjustments-bar], [data-ligma-select-object], [data-ligma-background], [data-ligma-vectorize], [data-ligma-heal-image], [data-ligma-upscale-image]) {
+      display: none !important;
+    }
+    :is([${TRIGGER_ATTR}], [${BAR_ITEM_ATTR}]).pigma-it-trigger-open {
       background: var(--color-bg-selected, rgba(13, 153, 255, 0.16)) !important;
     }
     [${PANEL_ATTR}="panel"] {
@@ -1413,7 +1533,7 @@
     const relevant = records.some((record) => {
       const target = record.target;
       if (!(target instanceof Element)) return true;
-      return !target.closest(`[${PANEL_ATTR}]`) && !target.closest(`[${TRIGGER_ATTR}]`);
+      return !target.closest(`[${PANEL_ATTR}]`) && !target.closest(`[${TRIGGER_ATTR}]`) && !target.closest(`[${BAR_ITEM_ATTR}]`);
     });
     if (relevant) scheduleSync();
   }).observe(document, { childList: true, subtree: true });

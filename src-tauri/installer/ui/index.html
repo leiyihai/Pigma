@@ -4,10 +4,10 @@
      four steps: welcome, install, theme, done. Any other install shows only the
      install step and closes by itself. The progress is a selected frame being
      dragged wider by your cursor, its size pill reading the percentage -->
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>Install Ligma</title>
+<title>安装 Pigma</title>
 <script src="/themes.js"></script>
 <style>
   @font-face { font-family: "Inter"; src: url(/inter.woff2) format("woff2"); font-weight: 400 700; }
@@ -120,46 +120,46 @@
 </style>
 </head>
 <body>
-  <button class="close" id="close" aria-label="Close"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
+  <button class="close" id="close" aria-label="关闭"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
 
   <section class="step" id="welcome">
-    <div class="mark" role="img" aria-label="Ligma"></div>
-    <h1>Ligma</h1>
-    <p class="lead">A lightweight desktop app for Figma</p>
-    <label class="check"><input type="checkbox" id="desktop" checked><span class="box"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg></span>Add a desktop shortcut</label>
-    <button class="primary" id="go" autofocus>Install</button>
-    <p class="note">Installs for you only, no admin needed</p>
+    <div class="mark" role="img" aria-label="Pigma"></div>
+    <h1>Pigma</h1>
+    <p class="lead">轻量级 Figma 桌面客户端</p>
+    <label class="check"><input type="checkbox" id="desktop" checked><span class="box"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg></span>添加桌面快捷方式</label>
+    <button class="primary" id="go" autofocus>安装</button>
+    <p class="note">仅为当前用户安装，无需管理员权限</p>
   </section>
 
   <section class="step" id="install">
-    <div class="mark" role="img" aria-label="Ligma"></div>
+    <div class="mark" role="img" aria-label="Pigma"></div>
     <div class="track">
-      <span class="name" id="label">Installing</span>
+      <span class="name" id="label">正在安装</span>
       <div class="frame selected" id="frame">
         <i></i><i></i><i></i><i></i>
         <span class="size" id="size">0%</span>
-        <div class="you"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 2.2c-.7-.3-1.4.4-1.1 1.1l4.3 10.3c.3.7 1.3.7 1.6-.1l1.3-3.7c.1-.3.3-.5.6-.6l3.7-1.3c.8-.3.8-1.3.1-1.6z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><span>You</span></div>
+        <div class="you"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 2.2c-.7-.3-1.4.4-1.1 1.1l4.3 10.3c.3.7 1.3.7 1.6-.1l1.3-3.7c.1-.3.3-.5.6-.6l3.7-1.3c.8-.3.8-1.3.1-1.6z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><span>你</span></div>
       </div>
     </div>
-    <p class="note" id="status" aria-live="polite">Ligma opens when it's done</p>
+    <p class="note" id="status" aria-live="polite">安装完成后将自动打开 Pigma</p>
   </section>
 
   <section class="step" id="theme">
-    <h2>Pick a theme</h2>
-    <p class="lead">It recolors Figma's interface, never your designs. You can change it any time in Settings</p>
-    <div class="orbs" id="orbs" role="radiogroup" aria-label="Theme"></div>
-    <button class="primary" id="pick">Continue</button>
+    <h2>选择主题</h2>
+    <p class="lead">仅调整 Figma 界面配色，不影响设计稿，随时可在设置中更改</p>
+    <div class="orbs" id="orbs" role="radiogroup" aria-label="主题"></div>
+    <button class="primary" id="pick">继续</button>
   </section>
 
   <section class="step" id="done">
     <div class="ready selected">
-      <span class="name">Ligma</span>
+      <span class="name">Pigma</span>
       <i></i><i></i><i></i><i></i>
-      <div class="mark" role="img" aria-label="Ligma"></div>
+      <div class="mark" role="img" aria-label="Pigma"></div>
     </div>
-    <h2>Ligma is installed</h2>
-    <p class="lead">Sign in to Figma when it opens</p>
-    <button class="primary" id="open">Open Ligma</button>
+    <h2>Pigma 安装完成</h2>
+    <p class="lead">打开后登录 Figma 即可使用</p>
+    <button class="primary" id="open">打开 Pigma</button>
   </section>
 <script>
   const params = new URLSearchParams(location.search);
@@ -189,8 +189,8 @@
     requestAnimationFrame(draw);
   }
   function startInstall() {
-    if (version) $("label").textContent = `Installing ${version}`;
-    $("status").textContent = first ? "This takes a few seconds" : "Ligma opens when it's done";
+    if (version) $("label").textContent = `正在安装 ${version}`;
+    $("status").textContent = first ? "只需几秒钟" : "安装完成后将自动打开 Pigma";
     show("install");
     started = performance.now();
     requestAnimationFrame(draw);
@@ -201,9 +201,9 @@
   function done() { real = 1; finished = true; }
   function installed() {
     document.documentElement.classList.add("installed");
-    $("label").textContent = "Installed";
+    $("label").textContent = "安装完成";
     if (first) return setTimeout(() => show("theme"), 450);
-    $("status").textContent = "Opening Ligma";
+    $("status").textContent = "正在打开 Pigma";
     setTimeout(() => post("close"), 900);
   }
 

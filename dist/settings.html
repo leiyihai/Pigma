@@ -704,10 +704,6 @@
       Plugins<span class="count" aria-hidden="true"></span>
     </button>
     <div class="divider" aria-hidden="true"></div>
-    <button role="tab" id="tab-ai" aria-controls="ai-panel">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M8 2.5l1.4 3.6 3.6 1.4-3.6 1.4L8 12.5 6.6 8.9 3 7.5l3.6-1.4z"/></svg>
-      AI Tools<span class="count" aria-hidden="true"></span>
-    </button>
     <button role="tab" id="tab-discord" aria-controls="discord-panel">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M2.5 4.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H7.5L4.5 14v-2.5a2 2 0 0 1-2-2z"/></svg>
       Discord<span class="count" aria-hidden="true"></span>
@@ -1107,45 +1103,6 @@
     </section>
   </div>
 
-  <div role="tabpanel" id="ai-panel" aria-labelledby="tab-ai" hidden>
-    <div class="page-title">AI Tools</div>
-    <section id="ai-tools">
-      <h2>MCP server</h2>
-      <label class="row" data-keywords="mcp figwright claude code cursor codex agent">
-        <span class="label">Connect AI tools to your files<span class="tag">Editable files</span>
-          <div class="hint">Claude Code, Cursor, Codex and others read and edit open files, through Figwright's MCP server</div>
-        </span>
-        <input type="checkbox" class="switch" id="ligma-mcp">
-      </label>
-      <div class="row nested" id="mcp-status-row" aria-live="polite" data-keywords="status connected">
-        <span class="label"><span id="mcp-status">Off</span>
-          <div class="hint" id="mcp-status-hint"></div>
-        </span>
-      </div>
-    </section>
-    <section>
-      <h2 id="mcp-clients-head">Quick connect</h2>
-      <div id="mcp-clients"></div>
-      <div class="row empty" id="no-mcp-clients" hidden>
-        <span class="label">No AI tools found
-          <div class="hint">Add the MCP server to yours by hand, below</div>
-        </span>
-      </div>
-      <details class="manual" data-unit data-keywords="json npx node config command manual">
-        <summary><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5 10 8l-3.5 3.5"/></svg>Set up by hand</summary>
-        <div class="hint">For an AI tool not listed above, add this to its MCP settings. It starts the server with npx, which needs Node.js 20.19 or later.</div>
-        <div class="snippet">
-          <div class="snippet-head"><span>JSON</span><button class="icon-button" id="copy-mcp-json" title="Copy" aria-label="Copy JSON"></button></div>
-          <pre id="mcp-json"></pre>
-        </div>
-        <div class="snippet">
-          <div class="snippet-head"><span>Claude Code command</span><button class="icon-button" id="copy-mcp-claude" title="Copy" aria-label="Copy Claude Code command"></button></div>
-          <pre id="mcp-claude"></pre>
-        </div>
-      </details>
-    </section>
-  </div>
-
   <div role="tabpanel" id="discord-panel" aria-labelledby="tab-discord" hidden>
     <div class="page-title">Discord</div>
     <section>
@@ -1360,7 +1317,7 @@
     });
   }
   for (const el of document.querySelectorAll(".picker[data-options]")) picker(el);
-  const fields = ["restore", "system-title-bar", "previews", "split-view", "uniform-split", "sleep", "sleep-after", "limit", "max-hidden", "snapshots", "game-mode", "figma-notifications", "whats-new-after-updates", "discord", "discord-file", "discord-hide-files", "discord-tool", "discord-invites", "discord-join-requests", "rail-plugins", "rail-widgets", "actions-plugins-tab", "layer-previews", "frame-colors", "frame-palette", "frame-tint", "adjustments-clipboard", "adjustments-bar", "three-d", "hide-free-ai-actions", "local-remove-background", "use-background-model", "local-vectorize", "local-select-object", "local-heal", "local-upscale", "image-bar-icons", "copy-as-code", "lasso-fill", "effects-library", "classic-home", "new-home", "new-home-start", "new-home-tab-search", "ligma-mcp"];
+  const fields = ["restore", "system-title-bar", "previews", "split-view", "uniform-split", "sleep", "sleep-after", "limit", "max-hidden", "snapshots", "game-mode", "figma-notifications", "whats-new-after-updates", "discord", "discord-file", "discord-hide-files", "discord-tool", "discord-invites", "discord-join-requests", "rail-plugins", "rail-widgets", "actions-plugins-tab", "layer-previews", "frame-colors", "frame-palette", "frame-tint", "adjustments-clipboard", "adjustments-bar", "three-d", "hide-free-ai-actions", "local-remove-background", "use-background-model", "local-vectorize", "local-select-object", "local-heal", "local-upscale", "image-bar-icons", "copy-as-code", "lasso-fill", "effects-library", "classic-home", "new-home", "new-home-start", "new-home-tab-search"];
   // Where you are in the file, per product: switch and setting
   const whereFields = {
     "discord-page": "discordShowPage",
@@ -2128,7 +2085,6 @@
     $("new-home").checked = settings.ligmaHome;
     $("new-home-start").value = settings.ligmaHomeStart;
     $("new-home-tab-search").checked = settings.ligmaHomeNewTabSearch;
-    $("ligma-mcp").checked = settings.ligmaMcp;
     // Without sleep nothing is unloaded, so the other memory options do nothing
     for (const [id, enabled] of [
       ["sleep-after-row", sleeping],
@@ -2143,7 +2099,6 @@
       ["local-select-object-row", settings.hideFreeAiActions],
       ["local-heal-row", settings.hideFreeAiActions],
       ["local-upscale-row", settings.hideFreeAiActions],
-      ["mcp-status-row", settings.ligmaMcp],
       ["new-home-start-row", settings.ligmaHome],
       ["new-home-tab-search-row", settings.ligmaHome],
       ["frame-palette-row", settings.frameColors],
@@ -2159,7 +2114,6 @@
       $(id).classList.toggle("disabled", !enabled);
       for (const input of $(id).querySelectorAll("input, .picker")) input.disabled = !enabled;
     }
-    lockMcpClients();
     refreshSearch();
   }
 
@@ -2235,7 +2189,6 @@
       ligmaHome: $("new-home").checked,
       ligmaHomeStart: $("new-home-start").value,
       ligmaHomeNewTabSearch: $("new-home-tab-search").checked,
-      ligmaMcp: $("ligma-mcp").checked,
       ...changes,
     };
     show();
@@ -2457,138 +2410,6 @@
   // A plugin rebuilt meanwhile may have lost or gained a problem
   addEventListener("focus", showPlugins);
   showPlugins();
-
-  // AI tools (src-tauri/src/mcp_bridge.rs). Ligma sends the status again
-  // when it changes
-  window.showMcpStatus = (status) => {
-    if (!status) return;
-    const files = (n) => `${n} file${n === 1 ? "" : "s"}`;
-    let text = "Off";
-    let hint = "";
-    if (status.on && status.files === 0) {
-      text = "No files open";
-      hint = "Files connect once they're open in a tab";
-    } else if (status.on && status.refused) {
-      text = "The MCP server is another version";
-      hint = `Pigma 需要 Figwright ${status.version}。请更新 AI 工具配置后重新启动`;
-    } else if (status.on && status.connected === 0) {
-      text = "Waiting for the MCP server";
-      hint = "Your AI tool starts it once it's added there";
-    } else if (status.on) {
-      text = status.connected === status.files
-        ? `Connected: ${files(status.connected)}`
-        : `Connected: ${status.connected} of ${files(status.files)}`;
-      hint = `Figwright ${status.version}`;
-    }
-    $("mcp-status").textContent = text;
-    $("mcp-status-hint").textContent = hint;
-    $("mcp-status-hint").hidden = !hint;
-  };
-  invoke("get_mcp_status").then(window.showMcpStatus);
-
-  // Quick connect (src-tauri/src/mcp_clients.rs): a switch for each AI
-  // tool found, adding the MCP server to its settings. Claude Code adds it
-  // with its own command. What just changed stays said until Settings is
-  // focused again
-  const COPY_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><rect x="5.5" y="5.5" width="7" height="7" rx="1"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>';
-  const DONE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg>';
-  const clientNotes = {};
-  function lockMcpClients() {
-    const on = Boolean(settings?.ligmaMcp);
-    $("mcp-clients-head").classList.toggle("disabled", !on);
-    for (const row of $("mcp-clients").children) {
-      row.classList.toggle("disabled", !on);
-      for (const control of row.querySelectorAll("input, button")) control.disabled = !on || control.dataset.broken === "true";
-    }
-  }
-  function clientRow(client) {
-    const row = node("div", { className: "row client" });
-    row.dataset.id = client.id;
-    const label = node("span", { className: "label" });
-    label.append(node("div", { className: "name", textContent: client.name }));
-    const hint = (text, className = "") => {
-      const created = node("div", { className: `hint ${className}`, textContent: text });
-      label.append(created);
-      return created;
-    };
-    const note = clientNotes[client.id];
-    if (client.error) hint(client.error, "problem");
-    else if (note) hint(note, "done");
-    else if (client.state === "manual" && client.old) hint("Set up for Figma MCP Bridge. Run claude mcp remove figma-bridge, then this command");
-    else if (client.state === "manual") hint(client.added ? "Added. Run the command again to update it" : "Run this command in a terminal to add it");
-    else if (client.state === "outdated" && client.old) hint("Set up for Figma MCP Bridge, which Figwright replaces");
-    else if (client.state === "outdated") hint("Set up for another version of the server");
-    else hint(client.path, "path").title = client.path;
-    if (client.state === "manual") {
-      const copy = node("button", { className: "button", textContent: "Copy Command" });
-      copyButton(copy, "claude", "Copy Command");
-      row.append(label, copy);
-      return row;
-    }
-    row.append(label);
-    if (client.state === "outdated") {
-      const update = node("button", { className: "button", textContent: "Update" });
-      update.addEventListener("click", () => setClient(client, true, `Updated. Restart ${client.name} if it's open`));
-      row.append(update);
-    }
-    const toggle = node("input", { type: "checkbox", className: "switch", checked: client.state !== "off" });
-    toggle.setAttribute("aria-label", `Connect ${client.name}`);
-    toggle.dataset.broken = String(Boolean(client.error));
-    toggle.addEventListener("change", () => setClient(client, toggle.checked,
-      `${toggle.checked ? "Added" : "Removed"}. Restart ${client.name} if it's open`));
-    row.append(toggle);
-    return row;
-  }
-  async function setClient(client, on, note) {
-    let changed;
-    try {
-      changed = await invoke("set_mcp_client", { id: client.id, on });
-      clientNotes[client.id] = note;
-    } catch (error) {
-      changed = { ...client, error: String(error) };
-    }
-    $("mcp-clients").querySelector(`[data-id="${client.id}"]`)?.replaceWith(clientRow(changed));
-    lockMcpClients();
-    refreshSearch();
-  }
-  async function showMcpClients() {
-    const clients = await invoke("get_mcp_clients");
-    $("mcp-clients").replaceChildren(...clients.map(clientRow));
-    $("no-mcp-clients").hidden = clients.length > 0;
-    lockMcpClients();
-    refreshSearch();
-  }
-  // A tool installed or set up meanwhile
-  addEventListener("focus", () => {
-    for (const id of Object.keys(clientNotes)) delete clientNotes[id];
-    showMcpClients();
-  });
-  showMcpClients();
-
-  // Copies the server's settings (copy_mcp_config in mcp_bridge.rs). Icon
-  // buttons show a check, others say so
-  function copyButton(button, kind, label) {
-    const iconOnly = button.classList.contains("icon-button");
-    const showLabel = (done) => {
-      if (iconOnly) {
-        button.innerHTML = done ? DONE_ICON : COPY_ICON;
-        button.title = done === false ? "Couldn't copy" : done ? "Copied" : "Copy";
-      } else {
-        button.textContent = done === false ? "Couldn't Copy" : done ? "Copied" : label;
-      }
-    };
-    let reset;
-    showLabel(null);
-    button.addEventListener("click", async () => {
-      showLabel(await invoke("copy_mcp_config", { kind }).then(() => true, () => false));
-      clearTimeout(reset);
-      reset = setTimeout(() => showLabel(null), 1500);
-    });
-  }
-  for (const [kind, id] of [["json", "mcp-json"], ["claude", "mcp-claude"]]) {
-    copyButton($(`copy-${id}`), kind);
-    invoke("get_mcp_config", { kind }).then((text) => { $(id).textContent = text ?? ""; });
-  }
 
   invoke("get_theme").then(window.applyTheme);
   invoke("get_settings").then((loaded) => {
