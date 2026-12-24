@@ -4851,6 +4851,200 @@
     cancelAnimationFrame(overlay.frame);
     overlay.frame = requestAnimationFrame(() => placeOverlay(current));
   };
+  // Shared offscreen scratch canvas so `putImageData` output can be composited
+  // with `source-atop` against cached upper-layer occluders
+  let overlayScratch = null;
+  const getOverlayScratch = (width, height) => {
+    if (!overlayScratch) {
+      overlayScratch = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+    } else if (overlayScratch.width !== width || overlayScratch.height !== height) {
+      overlayScratch.width = width;
+      overlayScratch.height = height;
+    }
+    return overlayScratch;
+  };
+  const rectsOverlap = (a, b) => a && b && a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  const intersectRect = (a, b) => {
+    if (!a) return b;
+    if (!b) return a;
+    const x0 = Math.max(a.x, b.x);
+    const y0 = Math.max(a.y, b.y);
+    const x1 = Math.min(a.x + a.width, b.x + b.width);
+    const y1 = Math.min(a.y + a.height, b.y + b.height);
+    return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+  };
+  // World-space intersection of all `clipsContent` ancestor frames of `node`
+  const ancestorClipRect = (node) => {
+    let clip = null;
+    try {
+      for (let p = node?.parent; p && p.type !== "PAGE" && p.type !== "DOCUMENT"; p = p.parent) {
+        if (p.clipsContent && p.absoluteBoundingBox) {
+          clip = intersectRect(clip, p.absoluteBoundingBox);
+        }
+      }
+    } catch {}
+    return clip;
+  };
+  // Expanded world-space AABB covering `node` at `grow`
+  const nodeWorldBounds = (node, grow = 1) => {
+    try {
+      const ab = node.absoluteBoundingBox;
+      if (!ab) return null;
+      if (Math.abs(grow - 1) < 1e-4) return ab;
+      const dw = (ab.width * (grow - 1)) / 2;
+      const dh = (ab.height * (grow - 1)) / 2;
+      return { x: ab.x - dw, y: ab.y - dh, width: ab.width + dw * 2, height: ab.height + dh * 2 };
+    } catch {
+      return null;
+    }
+  };
+  // Collects all visible Figma layers painted ABOVE `node` whose bounds overlap `node`
+  // Returned in Figma's bottom-to-top paint order
+  const collectOccluders = (node, grow = 1) => {
+    const out = [];
+    const targetBox = nodeWorldBounds(node, grow);
+    if (!targetBox) return out;
+    try {
+      for (let cur = node; cur && cur.parent && cur.parent.type !== "DOCUMENT"; cur = cur.parent) {
+        const parent = cur.parent;
+        const children = parent.children;
+        if (!Array.isArray(children)) continue;
+        const idx = children.indexOf(cur);
+        if (idx < 0) continue;
+        const parentClip = parent.clipsContent && parent.absoluteBoundingBox ? intersectRect(ancestorClipRect(parent), parent.absoluteBoundingBox) : ancestorClipRect(parent);
+        for (let i = idx + 1; i < children.length; i++) {
+          const sib = children[i];
+          if (!sib || sib.removed || sib.visible === false || sib.opacity === 0) continue;
+          if (livePlayers.has(sib.id)) continue;
+          const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
+          if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
+          if (!rectsOverlap(rBox, targetBox)) continue;
+          out.push({ node: sib, rBox, clip: parentClip });
+        }
+        if (parent.type === "PAGE") break;
+      }
+    } catch {}
+    return out;
+  };
+  let selectionChangeRev = 0;
+  let lastSelectionKey = "";
+  const occluderSignature = (node, settings, occluders, width, height) => {
+    const [[a, c, e], [b, d, f]] = node.absoluteTransform;
+    const grow = fitGrowth(settings);
+    const parts = [
+      selectionChangeRev,
+      a.toFixed(3), b.toFixed(3), c.toFixed(3), d.toFixed(3), e.toFixed(1), f.toFixed(1),
+      node.width.toFixed(1), node.height.toFixed(1), grow.toFixed(3),
+      Math.max(1, Math.round(width / 64)), Math.max(1, Math.round(height / 64)),
+    ];
+    for (const { node: occ, rBox } of occluders) {
+      parts.push(`${occ.id}:${(occ.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
+    }
+    return parts.join("|");
+  };
+  // World-space -> overlay picture pixel-space 2x3 affine matrix for `fgCtx.setTransform`
+  const worldToOverlayMatrix = (node, grow, picW, picH) => {
+    const [[a, c, e], [b, d, f]] = node.absoluteTransform;
+    const det = a * d - b * c;
+    if (Math.abs(det) < 1e-8) return null;
+    const boxW = node.width * grow;
+    const boxH = node.height * grow;
+    if (boxW <= 0 || boxH <= 0) return null;
+    const ox = (node.width - boxW) / 2;
+    const oy = (node.height - boxH) / 2;
+    const sx = picW / (boxW * det);
+    const sy = picH / (boxH * det);
+    return [
+      d * sx,
+      -b * sy,
+      -c * sx,
+      a * sy,
+      ((-d * e + c * f) / det - ox) * (picW / boxW),
+      ((b * e - a * f) / det - oy) * (picH / boxH),
+    ];
+  };
+  const refreshOcclusion = (target, width, height) => {
+    const overlay = target?.overlay;
+    if (!overlay || !target.node || target.node.removed) return;
+    let occluders;
+    let sig;
+    try {
+      const grow = fitGrowth(target.settings);
+      occluders = collectOccluders(target.node, grow);
+      if (!occluders.length) {
+        overlay.fgCanvas = null;
+        overlay.fgSig = "";
+        return;
+      }
+      sig = occluderSignature(target.node, target.settings, occluders, width, height);
+    } catch {
+      return;
+    }
+    if (overlay.fgSig === sig || overlay.fgPending === sig) return;
+    overlay.fgPending = sig;
+    const grow = fitGrowth(target.settings);
+    const boxW = target.node.width * grow;
+    const boxH = target.node.height * grow;
+    const pxPerWorld = Math.max(width / Math.max(1, boxW), height / Math.max(1, boxH));
+    const gen = (overlay.fgGen = (overlay.fgGen ?? 0) + 1);
+    (async () => {
+      const rendered = [];
+      for (const occ of occluders) {
+        if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
+        const maxSide = Math.max(occ.rBox.width, occ.rBox.height, 1);
+        const exportScale = clamp(Math.min(pxPerWorld, 2048 / maxSide), 0.25, 2);
+        try {
+          const bytes = await occ.node.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: exportScale } });
+          if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
+          const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
+          if (img) rendered.push({ img, rBox: occ.rBox, clip: occ.clip });
+        } catch {}
+      }
+      if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
+      const mat = worldToOverlayMatrix(target.node, grow, width, height);
+      if (!mat) return;
+      const fg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+      const ctx = fg.getContext("2d");
+      ctx.setTransform(...mat);
+      for (const { img, rBox, clip } of rendered) {
+        ctx.save();
+        if (clip) {
+          ctx.beginPath();
+          ctx.rect(clip.x, clip.y, clip.width, clip.height);
+          ctx.clip();
+        }
+        ctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
+        ctx.restore();
+        try { img.close?.(); } catch {}
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      overlay.fgCanvas = fg;
+      overlay.fgSig = sig;
+      overlay.fgPending = "";
+      // Repaint once immediately when the layer isn't already repainting at 30fps
+      if (target === edit && !target.previewPlaying && target.overlay === overlay) placeOverlay(target);
+    })().catch(() => {
+      if (overlay.fgPending === sig) overlay.fgPending = "";
+    });
+  };
+  const paintOverlayFrame = (target, drawn, width, height) => {
+    const overlay = target.overlay;
+    const { picture } = overlay;
+    if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
+    const ctx = picture.getContext("2d");
+    const scratch = getOverlayScratch(width, height);
+    scratch.getContext("2d").putImageData(drawn, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(scratch, 0, 0);
+    if (overlay.fgCanvas) {
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
+      ctx.globalCompositeOperation = "source-over";
+    }
+    refreshOcclusion(target, width, height);
+  };
+
   // Where the layer is on screen, and so where the picture goes. Done
   // every frame the view moves, without drawing the model again, so the
   // picture stays on the layer as the canvas pans and zooms
@@ -4868,15 +5062,35 @@
       const grow = fitGrowth(current.settings);
       const [boxWidth, boxHeight] = [node.width * grow, node.height * grow];
       const [ox, oy] = [(node.width - boxWidth) / 2, (node.height - boxHeight) / 2];
-      const place = { left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` };
+      // Clip overlay strictly to the intersection of all `clipsContent` ancestor frames
+      let clipLeft = 0;
+      let clipTop = 0;
+      let clipRight = canvas.offsetWidth;
+      let clipBottom = canvas.offsetHeight;
+      const clipWorld = ancestorClipRect(node);
+      if (clipWorld) {
+        clipLeft = Math.max(clipLeft, (clipWorld.x - bounds.x) * zoom);
+        clipTop = Math.max(clipTop, (clipWorld.y - bounds.y) * zoom);
+        clipRight = Math.min(clipRight, (clipWorld.x + clipWorld.width - bounds.x) * zoom);
+        clipBottom = Math.min(clipBottom, (clipWorld.y + clipWorld.height - bounds.y) * zoom);
+      }
+      const clipW = Math.max(0, clipRight - clipLeft);
+      const clipH = Math.max(0, clipBottom - clipTop);
+      const place = {
+        left: `${canvas.offsetLeft + clipLeft}px`,
+        top: `${canvas.offsetTop + clipTop}px`,
+        width: `${clipW}px`,
+        height: `${clipH}px`,
+      };
       for (const [key, value] of Object.entries(place)) if (layer.style[key] !== value) layer.style[key] = value;
       Object.assign(picture.style, {
         width: `${boxWidth * zoom}px`,
         height: `${boxHeight * zoom}px`,
-        transform: `matrix(${a}, ${b}, ${c}, ${d}, ${(e + a * ox + c * oy - bounds.x) * zoom}, ${(f + b * ox + d * oy - bounds.y) * zoom})`,
+        opacity: String(node.opacity ?? 1),
+        transform: `matrix(${a}, ${b}, ${c}, ${d}, ${(e + a * ox + c * oy - bounds.x) * zoom - clipLeft}, ${(f + b * ox + d * oy - bounds.y) * zoom - clipTop})`,
       });
       overlay.view = `${bounds.x},${bounds.y},${zoom},${e},${f},${boxWidth},${boxHeight}`;
-      return { pixels: Math.max(boxWidth, boxHeight) * zoom * (devicePixelRatio || 1), boxWidth, boxHeight };
+      return { pixels: Math.max(boxWidth, boxHeight) * zoom * (devicePixelRatio || 1), boxWidth, boxHeight, visible: clipW > 0.5 && clipH > 0.5 };
     } catch {
       return null;
     }
@@ -4885,16 +5099,14 @@
   const placeOverlay = (current) => {
     const overlay = current.overlay;
     const box = positionOverlay(current);
-    if (!box) return;
-    const { picture } = overlay;
+    if (!box || !box.visible) return;
     // Smaller while it's moving, as it's drawn every frame
     const moving = quick(current);
     const scale = Math.min(1, (moving ? 1024 : 2048) / box.pixels) * (box.pixels / Math.max(box.boxWidth, box.boxHeight));
     const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
     const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving });
     if (!drawn) return;
-    if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
-    picture.getContext("2d").putImageData(drawn, 0, 0);
+    paintOverlayFrame(current, drawn, width, height);
     overlay.pixels = box.pixels;
     if (current.dirty || current.dragging || current.previewPlaying) hideImage(current);
   };
@@ -6642,6 +6854,13 @@
       if (node.removed) hiddenOnce.delete(node);
       else if (edit?.node !== node && closing?.node !== node && !livePlayers.has(node.id)) unhide(node);
     }
+    try {
+      const selKey = (figma.currentPage?.selection ?? []).map((n) => n.id).join(",");
+      if (selKey !== lastSelectionKey) {
+        lastSelectionKey = selKey;
+        selectionChangeRev++;
+      }
+    } catch {}
     scanLiveAnimations(figma);
     const current = edit;
     if (current) {
@@ -6766,7 +6985,7 @@
           continue;
         }
         const box = positionOverlay(player);
-        if (!box) continue;
+        if (!box || !box.visible) continue;
         // Skip WebGL render when off-screen
         try {
           const ab = player.node.absoluteBoundingBox;
@@ -6787,9 +7006,7 @@
         const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
         const drawn = renderer.draw(player.scene, { ...player.settings, animTime: player.time }, width, height, 1, { quick: true });
         if (!drawn) continue;
-        const { picture } = player.overlay;
-        if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
-        picture.getContext("2d").putImageData(drawn, 0, 0);
+        paintOverlayFrame(player, drawn, width, height);
         if (!player.hidden) hideImage(player);
       }
     }
