@@ -98,7 +98,7 @@ mod app {
         let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
         let proxy = event_loop.create_proxy();
         let window = match WindowBuilder::new()
-            .with_title("Install Ligma")
+            .with_title("安装 Pigma")
             .with_inner_size(LogicalSize::new(440.0, 340.0))
             .with_resizable(false)
             .with_maximizable(false)
@@ -206,7 +206,7 @@ mod app {
                     }
                 }
                 Event::UserEvent(Msg::Open) => {
-                    let _ = std::process::Command::new(setup.dir.join("ligma.exe")).current_dir(&setup.dir).spawn();
+                    let _ = std::process::Command::new(setup.dir.join("pigma.exe")).current_dir(&setup.dir).spawn();
                     *flow = ControlFlow::Exit;
                 }
                 Event::UserEvent(Msg::Close) => {
@@ -219,7 +219,7 @@ mod app {
     }
 
     fn temp() -> PathBuf {
-        std::env::temp_dir().join("LigmaSetup")
+        std::env::temp_dir().join("PigmaSetup")
     }
 
     // Sets the theme for light and dark mode in Ligma's settings.json. On a

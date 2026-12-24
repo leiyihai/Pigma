@@ -5,7 +5,8 @@
   "version": "0.48.0",
   "identifier": "io.github.leiyihai.myfigma.ligma-pi",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../dist",
+    "beforeBundleCommand": "node scripts/installer-ui.mjs"
   },
   "app": {
     "windows": [],
@@ -52,6 +53,6 @@
       }
     },
     "shortDescription": "Lightweight desktop app for Figma",
-    "homepage": "https://www.useligma.com"
+    "homepage": "https://github.com/leiyihai/Pigma"
   }
 }
