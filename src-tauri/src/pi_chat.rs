@@ -20,10 +20,11 @@ use webview2_com::{take_pwstr, CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
 use crate::pi_rpc::{
-    is_safe_session_file_name, list_sessions_in_dir, parse_usage_extension_record, read_git_branch,
-    resolve_workspace_root, save_last_session, ModelOption, NewSessionOutcome, PiEventHandler,
-    PiLaunch, PiRpcClient, PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot,
-    SubscriptionUsage, SwitchSessionOutcome,
+    is_safe_session_file_name, list_sessions_in_dir, migrate_legacy_sessions,
+    native_pi_session_dir, parse_usage_extension_record, read_git_branch, resolve_workspace_root,
+    save_last_session_in, ModelOption, NewSessionOutcome, PiEventHandler, PiLaunch, PiRpcClient,
+    PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot, SubscriptionUsage,
+    SwitchSessionOutcome,
 };
 
 use super::insert::{self, GeneratedImagePayload, InsertOutcome, InsertProposal};
@@ -158,12 +159,16 @@ trait PanelTransport: Send + Sync + 'static {
     fn workspace_root(&self) -> Option<PathBuf> {
         None
     }
+    fn session_dir_for_workspace(&self, support_dir: &Path, _workspace: &Path) -> PathBuf {
+        support_dir.to_path_buf()
+    }
     fn resolve_workspace_launch(
         &self,
-        dir: PathBuf,
+        session_dir: PathBuf,
+        _support_dir: PathBuf,
         workspace: PathBuf,
     ) -> Result<PiLaunch, String> {
-        PiLaunch::resolve(dir, None, Some(workspace))
+        PiLaunch::resolve(session_dir, None, Some(workspace))
     }
     fn pick_workspace_folder(&self, _initial: &Path, _create: bool) -> Option<PathBuf> {
         None
@@ -221,16 +226,30 @@ impl PanelTransport for TauriPanelTransport {
     }
 
     fn resolve_launch(&self) -> Result<PiLaunch, String> {
-        let session_dir = resolve_session_dir(&self.app)?;
-        PiLaunch::resolve_panel(session_dir, None)
+        let support_dir = resolve_session_dir(&self.app)?;
+        let workspace = resolve_workspace_root(None);
+        let session_dir = self.session_dir_for_workspace(&support_dir, &workspace);
+        PiLaunch::resolve_panel_with_support(session_dir, support_dir, Some(workspace))
+    }
+
+    fn session_dir_for_workspace(&self, support_dir: &Path, workspace: &Path) -> PathBuf {
+        if has_session_dir_override() {
+            return support_dir.to_path_buf();
+        }
+        if let Some(native) = native_pi_session_dir(workspace) {
+            migrate_legacy_sessions(support_dir, &native);
+            return native;
+        }
+        support_dir.to_path_buf()
     }
 
     fn resolve_workspace_launch(
         &self,
-        dir: PathBuf,
+        session_dir: PathBuf,
+        support_dir: PathBuf,
         workspace: PathBuf,
     ) -> Result<PiLaunch, String> {
-        PiLaunch::resolve_panel(dir, Some(workspace))
+        PiLaunch::resolve_panel_with_support(session_dir, support_dir, Some(workspace))
     }
 
     fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
@@ -1143,10 +1162,21 @@ impl PiChatSession {
         }
     }
 
-    fn active_session_dir(&self) -> Result<PathBuf, String> {
+    fn active_support_dir(&self) -> Result<PathBuf, String> {
         let state = self.state.lock().unwrap();
         if let (Some((root, book)), Some(path)) = (&state.workspaces, &state.workspace) {
             return Ok(book.session_dir(root, path));
+        }
+        self.transport.session_dir()
+    }
+
+    fn active_session_dir(&self) -> Result<PathBuf, String> {
+        let state = self.state.lock().unwrap();
+        if let (Some((root, book)), Some(path)) = (&state.workspaces, &state.workspace) {
+            let support_dir = book.session_dir(root, path);
+            return Ok(self
+                .transport
+                .session_dir_for_workspace(&support_dir, path));
         }
         self.transport.session_dir()
     }
@@ -1231,9 +1261,15 @@ impl PiChatSession {
             if self.state.lock().unwrap().shutting_down {
                 return Err("Pi 面板正在退出。".into());
             }
-            let launch = self
+            let support_dir = book.session_dir(&root, &target);
+            let session_dir = self
                 .transport
-                .resolve_workspace_launch(book.session_dir(&root, &target), target.clone())?;
+                .session_dir_for_workspace(&support_dir, &target);
+            let launch = self.transport.resolve_workspace_launch(
+                session_dir,
+                support_dir,
+                target.clone(),
+            )?;
             let sink = self.new_rpc_sink();
             let client = Arc::new(PiRpcClient::start(&launch, sink.clone())?);
             self.state.lock().unwrap().workspace_candidate = Some(client.clone());
@@ -1401,8 +1437,10 @@ impl PiChatSession {
         let Some(sf) = session_file.map(str::trim).filter(|s| !s.is_empty()) else {
             return;
         };
-        if let Ok(session_dir) = self.active_session_dir() {
-            let _ = save_last_session(&session_dir, Path::new(sf));
+        if let (Ok(session_dir), Ok(support_dir)) =
+            (self.active_session_dir(), self.active_support_dir())
+        {
+            let _ = save_last_session_in(&session_dir, &support_dir, Path::new(sf));
         }
     }
 
@@ -1643,8 +1681,10 @@ impl PiChatSession {
                         state.hydrated_once = true;
                     }
                     session.transport.invalidate_insert();
-                    if let Ok(session_dir) = session.active_session_dir() {
-                        let _ = save_last_session(&session_dir, &target_path);
+                    if let (Ok(session_dir), Ok(support_dir)) =
+                        (session.active_session_dir(), session.active_support_dir())
+                    {
+                        let _ = save_last_session_in(&session_dir, &support_dir, &target_path);
                     }
                     let status =
                         refresh_status_with_client(&session.state, &client, &workspace, false);
@@ -2268,10 +2308,19 @@ impl PiChatSession {
                 .workspaces
                 .as_ref()
                 .zip(state.workspace.as_ref())
-                .map(|((root, book), path)| (book.session_dir(root, path), path.clone()))
+                .map(|((root, book), path)| {
+                    let support_dir = book.session_dir(root, path);
+                    let session_dir = self
+                        .transport
+                        .session_dir_for_workspace(&support_dir, path);
+                    (session_dir, support_dir, path.clone())
+                })
         };
         let launch = match workspace_launch {
-            Some((dir, path)) => self.transport.resolve_workspace_launch(dir, path)?,
+            Some((session_dir, support_dir, path)) => {
+                self.transport
+                    .resolve_workspace_launch(session_dir, support_dir, path)?
+            }
             None => self.transport.resolve_launch()?,
         };
         let sink = self.new_rpc_sink();
@@ -3690,6 +3739,12 @@ fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
         hashes.push(sha256_bytes(&decoded));
     }
     Ok(hashes)
+}
+
+fn has_session_dir_override() -> bool {
+    std::env::var("MYFIGMA_PI_SESSION_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 fn resolve_session_dir(app: &AppHandle) -> Result<PathBuf, String> {

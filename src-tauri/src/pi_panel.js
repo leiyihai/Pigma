@@ -1,14 +1,32 @@
 (() => {
   if (self !== top || location.protocol !== 'https:' ||
       !/(^|\.)figma\.com$/.test(location.hostname) || !/^\/(design|file)\//.test(location.pathname)) return;
-  const railSelector = '[data-testid="navigation-bar"]';
-  const maxPanelTop = 160;
-  const railGap = 8;
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STYLE_ID = 'pigma-pi-indicator-style';
+  const WIDTH_KEY = 'pigma-pi-width';
+  const DEFAULT_WIDTH = 360;
+  const MIN_WIDTH = 260;
+  const MAX_WIDTH = 580;
+  const BTN_GAP = 8;
+  const BTN_DEFAULT_SIZE = 32;
+  const HELP_SELECTORS = [
+    'button[data-testid="help-widget-button"]',
+    'button[aria-label="Help and resources"]',
+    'button[aria-label="Help"]',
+    '[class*="help_widget"] button',
+  ];
   const signal = (action, bounds = []) => {
     window.open(`https://pi-panel.ligma.invalid/${action}${bounds.length ? '?' + bounds.join(',') : ''}`, '_blank', 'noopener');
   };
+
+  const clampWidth = value => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(value)));
+  let preferredWidth = DEFAULT_WIDTH;
+  try {
+    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_WIDTH && saved <= MAX_WIDTH) {
+      preferredWidth = Math.round(saved);
+    }
+  } catch {}
 
   const ensureStyle = () => {
     if (document.getElementById(STYLE_ID)) return;
@@ -20,31 +38,41 @@
         to { transform: rotate(360deg); }
       }
       button[data-pigma-pi-btn] {
-        position: relative;
+        position: fixed;
+        z-index: 2147483000;
         width: 32px;
         height: 32px;
-        flex: none;
-        margin: auto auto 4px;
         display: grid;
         place-items: center;
         border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--color-text, currentColor);
-        font: 600 17px system-ui;
+        border-radius: 9999px;
+        background: var(--color-bg, #ffffff);
+        color: var(--color-text, rgba(0, 0, 0, 0.9));
+        box-shadow: var(--elevation-300, 0 2px 7px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(0, 0, 0, 0.08));
+        font: 600 16px system-ui;
         cursor: pointer;
         padding: 0;
+        user-select: none;
+        transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+      }
+      button[data-pigma-pi-btn]:hover {
+        background: var(--color-bg-hover, #f5f5f5);
+      }
+      button[data-pigma-pi-btn][aria-pressed="true"] {
+        color: var(--color-text-brand, #0d99ff);
+        box-shadow: 0 0 0 1.5px var(--color-bg-brand, #0d99ff), var(--elevation-300, 0 2px 7px rgba(0, 0, 0, 0.15));
       }
       button[data-pigma-pi-btn] .pigma-pi-glyph {
         line-height: 1;
         position: relative;
         z-index: 1;
+        transform: translateY(-0.5px);
       }
       button[data-pigma-pi-btn] .pigma-pi-ring {
         position: absolute;
-        inset: 2px;
-        width: 28px;
-        height: 28px;
+        inset: 1px;
+        width: calc(100% - 2px);
+        height: calc(100% - 2px);
         pointer-events: none;
         opacity: 0;
         transition: opacity 160ms ease;
@@ -53,15 +81,15 @@
         opacity: 1;
       }
       button[data-pigma-pi-btn][data-pi-running="true"] .pigma-pi-arc {
-        transform-origin: 14px 14px;
+        transform-origin: 15px 15px;
         animation: pigma-pi-spin 1.1s linear infinite;
       }
       button[data-pigma-pi-btn] .pigma-pi-dot {
         position: absolute;
-        top: 4px;
-        right: 4px;
-        width: 6px;
-        height: 6px;
+        top: 0;
+        right: 0;
+        width: 8px;
+        height: 8px;
         border-radius: 999px;
         background: var(--color-bg-danger, #f24822);
         box-shadow: 0 0 0 1.5px var(--color-bg, #ffffff);
@@ -75,12 +103,36 @@
         opacity: 1;
         transform: scale(1);
       }
+      div[data-pigma-pi-resizer] {
+        position: fixed;
+        z-index: 2147483000;
+        width: 6px;
+        cursor: ew-resize;
+        display: none;
+        touch-action: none;
+      }
+      div[data-pigma-pi-resizer]::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 2px;
+        width: 2px;
+        background: transparent;
+        transition: background-color 120ms ease;
+      }
+      div[data-pigma-pi-resizer]:hover::after,
+      div[data-pigma-pi-resizer][data-dragging="true"]::after {
+        background: var(--color-bg-brand, #0d99ff);
+      }
       @media (prefers-reduced-motion: reduce) {
         button[data-pigma-pi-btn][data-pi-running="true"] .pigma-pi-arc {
           animation: none;
         }
         button[data-pigma-pi-btn] .pigma-pi-ring,
-        button[data-pigma-pi-btn] .pigma-pi-dot {
+        button[data-pigma-pi-btn] .pigma-pi-dot,
+        button[data-pigma-pi-btn],
+        div[data-pigma-pi-resizer]::after {
           transition: none;
         }
       }
@@ -96,7 +148,7 @@
   button.setAttribute('aria-busy', 'false');
   button.dataset.piRunning = 'false';
   button.dataset.piUnread = 'false';
-  button.title = 'Pi';
+  button.title = 'Pi（Ctrl+`）';
 
   const glyph = document.createElement('span');
   glyph.className = 'pigma-pi-glyph';
@@ -104,25 +156,25 @@
 
   const ring = document.createElementNS(SVG_NS, 'svg');
   ring.setAttribute('class', 'pigma-pi-ring');
-  ring.setAttribute('viewBox', '0 0 28 28');
+  ring.setAttribute('viewBox', '0 0 30 30');
   ring.setAttribute('fill', 'none');
   ring.setAttribute('aria-hidden', 'true');
   const track = document.createElementNS(SVG_NS, 'circle');
-  track.setAttribute('cx', '14');
-  track.setAttribute('cy', '14');
-  track.setAttribute('r', '12');
+  track.setAttribute('cx', '15');
+  track.setAttribute('cy', '15');
+  track.setAttribute('r', '13.5');
   track.setAttribute('stroke', 'var(--color-bg-brand, #0d99ff)');
   track.setAttribute('stroke-opacity', '0.18');
   track.setAttribute('stroke-width', '1.5');
   const arc = document.createElementNS(SVG_NS, 'circle');
   arc.setAttribute('class', 'pigma-pi-arc');
-  arc.setAttribute('cx', '14');
-  arc.setAttribute('cy', '14');
-  arc.setAttribute('r', '12');
+  arc.setAttribute('cx', '15');
+  arc.setAttribute('cy', '15');
+  arc.setAttribute('r', '13.5');
   arc.setAttribute('stroke', 'var(--color-bg-brand, #0d99ff)');
   arc.setAttribute('stroke-width', '1.5');
   arc.setAttribute('stroke-linecap', 'round');
-  arc.setAttribute('stroke-dasharray', '20 56');
+  arc.setAttribute('stroke-dasharray', '22 63');
   ring.append(track, arc);
 
   const dot = document.createElement('span');
@@ -131,13 +183,17 @@
 
   button.append(ring, glyph, dot);
 
+  const resizer = document.createElement('div');
+  resizer.setAttribute('data-pigma-pi-resizer', '');
+  resizer.setAttribute('aria-hidden', 'true');
+
   const applyIndicator = state => {
     const running = Boolean(state?.running);
     const unread = Boolean(state?.unread);
     button.dataset.piRunning = running ? 'true' : 'false';
     button.dataset.piUnread = unread ? 'true' : 'false';
     button.setAttribute('aria-busy', running ? 'true' : 'false');
-    button.title = running ? 'Pi（运行中）' : unread ? 'Pi（有未读结果）' : 'Pi';
+    button.title = running ? 'Pi（运行中，Ctrl+`）' : unread ? 'Pi（有未读结果，Ctrl+`）' : 'Pi（Ctrl+`）';
   };
   window.__pigmaPiStatus = applyIndicator;
 
@@ -146,189 +202,291 @@
   let frame = 0;
   let watched = [];
   let synced = false;
+  let dragging = false;
+  let dragAnchorRight = 0;
+
   const observeSize = new ResizeObserver(() => schedule());
-  const stop = () => {
-    if (!open) return;
-    open = false;
-    last = '';
-    observeSize.disconnect();
-    watched = [];
-    button.setAttribute('aria-pressed', 'false');
-    button.style.background = 'transparent';
-    signal('hide');
+
+  const visible = node => {
+    if (!node || !node.isConnected) return false;
+    if (typeof node.checkVisibility === 'function') {
+      if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    }
+    const r = node.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
   };
-  const visible = node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
-  const fileRegion = (body, nav) => {
-    let node = body;
+
+  const editorReady = () => {
+    for (const sel of ['[data-testid="properties-panel"]', '[data-testid="navigation-bar"]', 'canvas']) {
+      if (visible(document.querySelector(sel))) return true;
+    }
+    return false;
+  };
+
+  const findHelpButton = () => {
+    for (const selector of HELP_SELECTORS) {
+      for (const el of document.querySelectorAll(selector)) {
+        if (el !== button && visible(el)) return el;
+      }
+    }
+    let best = null;
+    let bestScore = Infinity;
+    for (const el of document.querySelectorAll('button')) {
+      if (el === button || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 24 || r.width > 44 || r.height < 24 || r.height > 44 || Math.abs(r.width - r.height) > 4) continue;
+      if (r.right < innerWidth - 48 || r.right > innerWidth + 2 || r.bottom < innerHeight - 48 || r.bottom > innerHeight + 2) continue;
+      const score = Math.abs(innerWidth - r.right) + Math.abs(innerHeight - r.bottom);
+      if (score < bestScore) {
+        best = el;
+        bestScore = score;
+      }
+    }
+    return best;
+  };
+
+  const findRightPanel = () => {
+    const isRightColumn = r =>
+      r.width >= 160 && r.width <= innerWidth * 0.45 && r.height >= 140 && r.right >= innerWidth - 8;
+    let panel = document.querySelector('[data-testid="properties-panel"]');
+    if (!panel || !visible(panel) || !isRightColumn(panel.getBoundingClientRect())) {
+      panel = null;
+      if (typeof document.elementsFromPoint === 'function') {
+        const hits = document.elementsFromPoint(Math.max(0, innerWidth - 10), Math.floor(innerHeight / 2));
+        for (const hit of hits) {
+          for (let cur = hit; cur && cur !== document.body; cur = cur.parentElement) {
+            if (!visible(cur)) continue;
+            const r = cur.getBoundingClientRect();
+            if (isRightColumn(r) && r.height >= innerHeight - 80) {
+              panel = cur;
+              break;
+            }
+          }
+          if (panel) break;
+        }
+      }
+    }
+    if (!panel) return null;
+    let node = panel;
     let rect = node.getBoundingClientRect();
-    if (Math.abs(rect.left - nav.right) > railGap || rect.width < 180 || rect.width > 580 || rect.height < 140) return;
-    // Include the File sidebar header if it stays within the same edges
     for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       const next = parent.getBoundingClientRect();
-      if (Math.abs(next.left - rect.left) > 1 || Math.abs(next.right - rect.right) > 1 ||
-          next.top < nav.top - 1 || next.bottom > nav.bottom + 1) break;
+      if (Math.abs(next.left - rect.left) > 2 || next.right < innerWidth - 8 || next.width > innerWidth * 0.45) break;
       node = parent;
       rect = next;
     }
     return node;
   };
-  const boundedRect = (rect, nav) => {
-    // Round inwards; never cover the rail or cross the measured right edge
-    const x = Math.ceil(Math.max(rect.left, nav.right));
-    const y = Math.ceil(Math.max(0, rect.top));
-    const width = Math.floor(rect.right) - x;
-    const height = Math.floor(Math.min(rect.bottom, nav.bottom, innerHeight)) - y;
-    if (x < 20 || x > 128 || y > maxPanelTop || width < 180 || width > 580 || height < 140 || x + width > innerWidth / 2) return;
+
+  const leftSidebarRight = () => {
+    let right = 0;
+    for (const sel of ['[data-testid="navigation-bar"]', '[data-testid="left-panel-body"]']) {
+      const el = document.querySelector(sel);
+      if (!el || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.left <= 160 && r.right <= innerWidth * 0.5) {
+        right = Math.max(right, Math.ceil(r.right));
+      }
+    }
+    return right;
+  };
+
+  const setStyle = (el, prop, value) => {
+    if (el.style[prop] !== value) el.style[prop] = value;
+  };
+
+  const positionButton = helpBtn => {
+    let size = BTN_DEFAULT_SIZE;
+    let left = Math.max(8, Math.round(innerWidth - 16 - size));
+    let top = Math.max(8, Math.round(innerHeight - 16 - size));
+    if (helpBtn) {
+      const hr = helpBtn.getBoundingClientRect();
+      size = Math.round(Math.min(Math.max(hr.height, 28), 40));
+      left = Math.max(8, Math.round(hr.left - size - BTN_GAP));
+      top = Math.max(8, Math.round(hr.top + (hr.height - size) / 2));
+    }
+    setStyle(button, 'width', `${size}px`);
+    setStyle(button, 'height', `${size}px`);
+    setStyle(button, 'left', `${left}px`);
+    setStyle(button, 'top', `${top}px`);
+    return { left, top, right: left + size, bottom: top + size, width: size, height: size };
+  };
+
+  const syncResizer = bounds => {
+    if (!open || !bounds) {
+      setStyle(resizer, 'display', 'none');
+      return;
+    }
+    const [x, y, , h] = bounds;
+    setStyle(resizer, 'display', 'block');
+    setStyle(resizer, 'left', `${Math.max(0, x - 3)}px`);
+    setStyle(resizer, 'top', `${y}px`);
+    setStyle(resizer, 'height', `${h}px`);
+  };
+
+  const stop = () => {
+    if (!open) return;
+    open = false;
+    last = '';
+    dragging = false;
+    resizer.dataset.dragging = 'false';
+    syncResizer(null);
+    observeSize.disconnect();
+    watched = [];
+    button.setAttribute('aria-pressed', 'false');
+    signal('hide');
+  };
+
+  const watchNodes = nodes => {
+    const next = nodes.filter(Boolean);
+    if (next.length === watched.length && next.every((n, i) => n === watched[i])) return;
+    observeSize.disconnect();
+    watched = next;
+    for (const node of watched) observeSize.observe(node);
+  };
+
+  const measure = (rightPanel, btnRect) => {
+    const hasRightPanel = Boolean(rightPanel);
+    const rpRect = hasRightPanel ? rightPanel.getBoundingClientRect() : null;
+    const anchorRight = hasRightPanel ? Math.floor(rpRect.left) : Math.floor(innerWidth);
+    const y = 0;
+    const leftBound = leftSidebarRight();
+    const maxWidth = Math.min(MAX_WIDTH, Math.floor(innerWidth * 0.6), Math.max(200, anchorRight - leftBound));
+    const width = Math.max(200, Math.min(preferredWidth, maxWidth));
+    const x = Math.max(0, anchorRight - width);
+    let bottom = Math.floor(innerHeight);
+    if (btnRect && btnRect.left < anchorRight && btnRect.right > x) {
+      bottom = Math.min(bottom, Math.floor(btnRect.top) - BTN_GAP);
+    }
+    const height = bottom - y;
+    if (width < 200 || width > 640 || height < 140 || x + width > innerWidth) return null;
+    dragAnchorRight = anchorRight;
     return [x, y, width, height];
   };
-  const adjacentRegion = (rail, nav, knownThread) => {
-    const bottom = Math.min(nav.bottom, innerHeight);
-    // Start just below the lowest allowed header and just beyond the allowed rail gap
-    const top = maxPanelTop + 1;
-    const nearX = nav.right + railGap + 2;
-    if (nearX < 0 || nearX >= innerWidth / 2 || bottom <= top + 2) return;
-    const rows = [top, (top + bottom) / 2, bottom - 2];
-    const hitsAt = (x, y) => document.elementsFromPoint(x, y).filter(visible);
-    const nearRail = rows.map(y => hitsAt(nearX, y));
-    if (nearRail.some(stack => !stack.length)) return;
-    const frames = new Map();
-    const columnBounds = node => {
-      if (frames.has(node)) return frames.get(node);
-      const r = node.getBoundingClientRect();
-      const bounds = !node.contains(rail) && r.left >= nav.right - 1 && r.left <= nav.right + railGap &&
-        r.top >= nav.top - 1 && Math.abs(r.bottom - bottom) <= 1 && visible(node) && boundedRect(r, nav);
-      frames.set(node, bounds);
-      return bounds;
-    };
-    let region = knownThread;
-    let bounds = region && columnBounds(region);
-    if (!region) {
-      for (let node = nearRail[0][0]; node && node !== document.body; node = node.parentElement) {
-        const next = columnBounds(node);
-        if (!next || nearRail.some(([hit]) => !node.contains(hit))) continue;
-        // Prefer the tightest frame; wider ancestors or conflicting edges are ambiguous
-        if (bounds && (next[0] !== bounds[0] || next[2] !== bounds[2])) return;
-        region ??= node;
-        bounds ??= next;
-      }
-    }
-    if (!region || !bounds) return;
-    const [x, , width] = bounds;
-    let rightInset = 0;
-    if (knownThread) {
-      // The live editor's native resize target covers a few pixels of the thread edge
-      // Keep it interactive; only this recognized target can clip the rightmost strip
-      for (const y of rows) {
-        let inset = 0;
-        for (; inset < 8; inset++) {
-          const [hit] = hitsAt(x + width - 1 - inset, y);
-          if (hit && region.contains(hit)) break;
-          if (hit?.getAttribute('data-testid') !== 'leftPanelContainer.resizablePanel') return;
-        }
-        if (inset === 8) return;
-        rightInset = Math.max(rightInset, inset);
-      }
-    }
-    const stacks = [...nearRail, ...rows.flatMap(y => [hitsAt(x + width / 2, y), hitsAt(x + width - 1 - rightInset, y)])];
-    for (const [hit, ...behind] of stacks) {
-      if (!hit || !region.contains(hit)) return;
-      // Reject another bounded region even when it is behind the visible one
-      for (let node of behind) {
-        while (node && !region.contains(node) && !node.contains(region)) {
-          if (columnBounds(node)) return;
-          node = node.parentElement;
-        }
-      }
-    }
-    return { node: region, rightInset };
-  };
-  const measure = rail => {
-    if (!rail || !visible(rail)) return;
-    const nav = rail.getBoundingClientRect();
-    if (nav.width <= 0 || nav.height < 140) return;
-    const body = document.querySelector('[data-testid="left-panel-body"]');
-    const threads = body && visible(body) ? [] : [...document.querySelectorAll('[data-testid="assistant-thread-view"]')].filter(visible);
-    if (threads.length > 1) return;
-    const [thread] = threads;
-    const measured = body && visible(body) ? { node: fileRegion(body, nav), rightInset: 0 } : adjacentRegion(rail, nav, thread);
-    if (!measured?.node) return;
-    const { node, rightInset } = measured;
-    const rect = node.getBoundingClientRect();
-    let bounds = boundedRect(rect, nav);
-    if (!bounds) return;
-    let header;
-    if (thread) {
-      // The real Agents editor has a 1px decorative wrapper around its thread
-      // Pair that measured thread with its own toolbar, not the file/plan heading above it
-      const matches = [...document.querySelectorAll('[data-testid="canvas-action-panel-header"]')].filter(el => {
-        if (!visible(el)) return false;
-        const r = el.getBoundingClientRect();
-        return Math.abs(r.left - rect.left) <= 1 && Math.abs(r.right - rect.right) <= 1 &&
-          Math.abs(r.bottom - rect.top) <= 1 && r.height > 0 && r.top >= nav.top - 1 &&
-          el.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
-      });
-      if (matches.length !== 1) return;
-      [header] = matches;
-      const r = header.getBoundingClientRect();
-      bounds = boundedRect({ left: Math.max(rect.left, r.left), right: Math.min(rect.right - rightInset, r.right),
-        top: r.top, bottom: rect.bottom }, nav);
-      if (!bounds) return;
-    }
-    if (watched[0] !== rail || watched[1] !== node || watched[2] !== header) {
-      observeSize.disconnect();
-      watched = [rail, node, header];
-      observeSize.observe(rail);
-      observeSize.observe(node);
-      if (header) observeSize.observe(header);
-    }
-    return bounds;
-  };
+
   const update = () => {
     frame = 0;
-    const rails = [...document.querySelectorAll(railSelector)].filter(visible);
-    if (rails.length !== 1) {
+    const helpBtn = findHelpButton();
+    if (!helpBtn && !editorReady()) {
       button.remove();
+      resizer.remove();
       stop();
       return;
     }
     ensureStyle();
-    const [rail] = rails;
-    const bottom = rail.querySelector('[data-testid="navigation-bar-bottom-section"]') ?? rail;
-    if (button.parentElement !== bottom) {
-      bottom.append(button);
+    if (document.body && button.parentElement !== document.body) {
+      document.body.append(button);
       if (!synced) {
         synced = true;
         signal('status');
       }
     }
-    if (!open) return;
-    const bounds = measure(rail);
+    if (document.body && resizer.parentElement !== document.body) {
+      document.body.append(resizer);
+    }
+    const btnRect = positionButton(helpBtn);
+    const rightPanel = findRightPanel();
+    watchNodes([helpBtn, rightPanel]);
+    if (!open) {
+      syncResizer(null);
+      return;
+    }
+    const bounds = measure(rightPanel, btnRect);
     if (!bounds) {
       stop();
       return;
     }
+    syncResizer(bounds);
     if (bounds.join(',') !== last) {
       last = bounds.join(',');
       signal('place', bounds);
     }
   };
+
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
   }
-  button.addEventListener('click', event => {
-    if (!event.isTrusted) return;
-    const bounds = measure(button.closest(railSelector));
+
+  const toggle = () => {
+    if (open) {
+      stop();
+      return;
+    }
+    const helpBtn = findHelpButton();
+    if (!helpBtn && !editorReady()) return;
+    ensureStyle();
+    if (document.body && button.parentElement !== document.body) document.body.append(button);
+    if (document.body && resizer.parentElement !== document.body) document.body.append(resizer);
+    const btnRect = positionButton(helpBtn);
+    const rightPanel = findRightPanel();
+    const bounds = measure(rightPanel, btnRect);
     if (!bounds) return;
     open = true;
     last = bounds.join(',');
     button.setAttribute('aria-pressed', 'true');
-    button.style.background = 'var(--color-bg-selected, rgba(127, 127, 127, .2))';
+    watchNodes([helpBtn, rightPanel]);
+    syncResizer(bounds);
     signal('open', bounds);
+  };
+  window.__pigmaPiToggle = toggle;
+
+  button.addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    toggle();
   });
-  document.addEventListener('click', event => {
-    if (event.target.closest?.(railSelector) && !button.contains(event.target)) stop();
+
+  document.addEventListener('keydown', event => {
+    if (event.repeat || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+    if (event.code !== 'Backquote' && event.key !== '`') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    toggle();
   }, true);
+
+  resizer.addEventListener('pointerdown', event => {
+    if (!open || event.button !== 0) return;
+    event.preventDefault();
+    dragging = true;
+    resizer.dataset.dragging = 'true';
+    resizer.setPointerCapture?.(event.pointerId);
+  });
+
+  resizer.addEventListener('pointermove', event => {
+    if (!dragging || !open) return;
+    const nextWidth = clampWidth(dragAnchorRight - event.clientX);
+    if (nextWidth === preferredWidth) return;
+    preferredWidth = nextWidth;
+    const helpBtn = findHelpButton();
+    const btnRect = positionButton(helpBtn);
+    const bounds = measure(findRightPanel(), btnRect);
+    if (!bounds) return;
+    syncResizer(bounds);
+    if (bounds.join(',') !== last) {
+      last = bounds.join(',');
+      signal('place', bounds);
+    }
+  });
+
+  const endDrag = event => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.dataset.dragging = 'false';
+    if (event?.pointerId != null) {
+      try { resizer.releasePointerCapture?.(event.pointerId); } catch {}
+    }
+    try { localStorage.setItem(WIDTH_KEY, String(preferredWidth)); } catch {}
+  };
+  resizer.addEventListener('pointerup', endDrag);
+  resizer.addEventListener('pointercancel', endDrag);
+
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
   window.addEventListener('resize', schedule);
-  new MutationObserver(schedule).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+  new MutationObserver(records => {
+    for (const r of records) {
+      if (r.target === button || r.target === resizer || button.contains(r.target)) continue;
+      schedule();
+      return;
+    }
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+  schedule();
 })();

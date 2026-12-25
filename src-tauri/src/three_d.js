@@ -479,6 +479,39 @@
     }
     return out;
   };
+  // `multiply` into `out`, which must be neither `a` nor `b`, for poses
+  // drawn every frame without making new arrays
+  const multiplyInto = (a, b, out) => {
+    for (let column = 0; column < 4; column++) {
+      const c4 = column * 4;
+      const [b0, b1, b2, b3] = [b[c4], b[c4 + 1], b[c4 + 2], b[c4 + 3]];
+      out[c4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+      out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+      out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+      out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+    }
+    return out;
+  };
+  const fromTRSInto = (t, q, s, out) => {
+    const [x, y, z, w] = [q[0], q[1], q[2], q[3]];
+    out[0] = (1 - 2 * (y * y + z * z)) * s[0];
+    out[1] = 2 * (x * y + z * w) * s[0];
+    out[2] = 2 * (x * z - y * w) * s[0];
+    out[3] = 0;
+    out[4] = 2 * (x * y - z * w) * s[1];
+    out[5] = (1 - 2 * (x * x + z * z)) * s[1];
+    out[6] = 2 * (y * z + x * w) * s[1];
+    out[7] = 0;
+    out[8] = 2 * (x * z + y * w) * s[2];
+    out[9] = 2 * (y * z - x * w) * s[2];
+    out[10] = (1 - 2 * (x * x + y * y)) * s[2];
+    out[11] = 0;
+    out[12] = t[0];
+    out[13] = t[1];
+    out[14] = t[2];
+    out[15] = 1;
+    return out;
+  };
   const rotation = (axis, degrees) => {
     const [c, s] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
     const m = identity();
@@ -516,6 +549,254 @@
     const n = new Float32Array([e * i - f * h, g * f - d * i, d * h - g * e, h * c - b * i, a * i - g * c, g * b - a * h, b * f - e * c, d * c - a * f, a * e - d * b]);
     if (det < 0) for (let k = 0; k < 9; k++) n[k] = -n[k];
     return { n, mirrored: det < 0 };
+  };
+  const decomposeTRS = (m) => {
+    const t = new Float32Array([m[12], m[13], m[14]]);
+    let sx = Math.hypot(m[0], m[1], m[2]) || 1;
+    let sy = Math.hypot(m[4], m[5], m[6]) || 1;
+    let sz = Math.hypot(m[8], m[9], m[10]) || 1;
+    const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+    if (det < 0) sx = -sx;
+    const [m00, m10, m20] = [m[0] / sx, m[1] / sx, m[2] / sx];
+    const [m01, m11, m21] = [m[4] / sy, m[5] / sy, m[6] / sy];
+    const [m02, m12, m22] = [m[8] / sz, m[9] / sz, m[10] / sz];
+    const trace = m00 + m11 + m22;
+    let qx, qy, qz, qw;
+    if (trace > 0) {
+      const k = 0.5 / Math.sqrt(trace + 1);
+      qw = 0.25 / k;
+      qx = (m21 - m12) * k;
+      qy = (m02 - m20) * k;
+      qz = (m10 - m01) * k;
+    } else if (m00 > m11 && m00 > m22) {
+      const k = 2 * Math.sqrt(1 + m00 - m11 - m22);
+      qw = (m21 - m12) / k;
+      qx = 0.25 * k;
+      qy = (m01 + m10) / k;
+      qz = (m02 + m20) / k;
+    } else if (m11 > m22) {
+      const k = 2 * Math.sqrt(1 + m11 - m00 - m22);
+      qw = (m02 - m20) / k;
+      qx = (m01 + m10) / k;
+      qy = 0.25 * k;
+      qz = (m12 + m21) / k;
+    } else {
+      const k = 2 * Math.sqrt(1 + m22 - m00 - m11);
+      qw = (m10 - m01) / k;
+      qx = (m02 + m20) / k;
+      qy = (m12 + m21) / k;
+      qz = 0.25 * k;
+    }
+    const len = Math.hypot(qx, qy, qz, qw) || 1;
+    return { t, r: new Float32Array([qx / len, qy / len, qz / len, qw / len]), s: new Float32Array([sx, sy, sz]) };
+  };
+  const slerpInto = (a0, a1, a2, a3, b0, b1, b2, b3, u, out) => {
+    let dot = a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3;
+    if (dot < 0) {
+      dot = -dot;
+      b0 = -b0;
+      b1 = -b1;
+      b2 = -b2;
+      b3 = -b3;
+    }
+    let s0, s1;
+    if (dot > 0.9995) {
+      s0 = 1 - u;
+      s1 = u;
+    } else {
+      const theta = Math.acos(clamp(dot, -1, 1));
+      const sinT = Math.sin(theta);
+      s0 = Math.sin((1 - u) * theta) / sinT;
+      s1 = Math.sin(u * theta) / sinT;
+    }
+    const [x, y, z, w] = [s0 * a0 + s1 * b0, s0 * a1 + s1 * b1, s0 * a2 + s1 * b2, s0 * a3 + s1 * b3];
+    const len = Math.hypot(x, y, z, w) || 1;
+    [out[0], out[1], out[2], out[3]] = [x / len, y / len, z / len, w / len];
+  };
+  const sampleChannel = (ch, t, out) => {
+    const { times, values, stride, interpolation, path } = ch;
+    const count = times.length;
+    if (!count) return;
+    const isCubic = interpolation === "CUBICSPLINE";
+    const block = isCubic ? stride * 3 : stride;
+    const valOff = isCubic ? stride : 0;
+    if (count === 1 || t <= times[0]) {
+      for (let c = 0; c < stride; c++) out[c] = values[valOff + c];
+    } else if (t >= times[count - 1]) {
+      const base = (count - 1) * block + valOff;
+      for (let c = 0; c < stride; c++) out[c] = values[base + c];
+    } else {
+      let lo = 0;
+      let hi = count - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (times[mid] <= t) lo = mid;
+        else hi = mid;
+      }
+      const t0 = times[lo];
+      const t1 = times[hi];
+      const dt = t1 - t0;
+      const u = dt > 1e-9 ? (t - t0) / dt : 0;
+      if (interpolation === "STEP") {
+        const base = lo * block + valOff;
+        for (let c = 0; c < stride; c++) out[c] = values[base + c];
+      } else if (isCubic) {
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1;
+        const h10 = (u3 - 2 * u2 + u) * dt;
+        const h01 = -2 * u3 + 3 * u2;
+        const h11 = (u3 - u2) * dt;
+        const v0 = lo * block + stride;
+        const b0 = lo * block + stride * 2;
+        const a1 = hi * block;
+        const v1 = hi * block + stride;
+        for (let c = 0; c < stride; c++) {
+          out[c] = h00 * values[v0 + c] + h10 * values[b0 + c] + h01 * values[v1 + c] + h11 * values[a1 + c];
+        }
+      } else if (path === "rotation") {
+        const a = lo * stride;
+        const b = hi * stride;
+        slerpInto(values[a], values[a + 1], values[a + 2], values[a + 3], values[b], values[b + 1], values[b + 2], values[b + 3], u, out);
+        return;
+      } else {
+        const a = lo * stride;
+        const b = hi * stride;
+        const w0 = 1 - u;
+        for (let c = 0; c < stride; c++) out[c] = w0 * values[a + c] + u * values[b + c];
+      }
+    }
+    if (path === "rotation") {
+      const len = Math.hypot(out[0], out[1], out[2], out[3]) || 1;
+      for (let c = 0; c < 4; c++) out[c] /= len;
+    }
+  };
+  const poseScene = (scene, animIndex, time) => {
+    const rig = scene?.rig;
+    if (!rig?.animations?.length) return false;
+    const idx = Number.isInteger(animIndex) && animIndex >= 0 && animIndex < rig.animations.length ? animIndex : -1;
+    const anim = idx >= 0 ? rig.animations[idx] : null;
+    const dur = anim?.duration ?? 0;
+    let wrapped = 0;
+    if (anim && dur > 0) {
+      wrapped = time >= dur && time <= dur + 1e-4 ? dur : ((time % dur) + dur) % dur;
+    }
+    const key = idx < 0 ? "rest" : `${idx}|${wrapped.toFixed(4)}`;
+    if (scene.poseKey === key) return false;
+
+    const { nodes, roots, skins } = rig;
+    const nCount = nodes.length;
+    rig.scratch ??= {
+      t: nodes.map(() => new Float32Array(3)),
+      r: nodes.map(() => new Float32Array(4)),
+      s: nodes.map(() => new Float32Array(3)),
+      animated: new Uint8Array(nCount),
+      visited: new Uint8Array(nCount),
+      world: nodes.map(() => identity()),
+      local: nodes.map(() => identity()),
+      joints: skins.map((skin) => skin.joints.map(() => identity())),
+    };
+    const { t: lt, r: lr, s: ls, animated, visited, world, local: locals, joints: skinJoints } = rig.scratch;
+    const IDENTITY = (rig.identity ??= identity());
+    animated.fill(0);
+    visited.fill(0);
+    for (let i = 0; i < nCount; i++) {
+      lt[i].set(nodes[i].t);
+      lr[i].set(nodes[i].r);
+      ls[i].set(nodes[i].s);
+    }
+    if (anim) {
+      for (const ch of anim.channels) {
+        const target = ch.node;
+        if (target < 0 || target >= nCount) continue;
+        animated[target] = 1;
+        if (ch.path === "translation") sampleChannel(ch, wrapped, lt[target]);
+        else if (ch.path === "rotation") sampleChannel(ch, wrapped, lr[target]);
+        else if (ch.path === "scale") sampleChannel(ch, wrapped, ls[target]);
+      }
+    }
+    const computeWorld = (index, parentMat) => {
+      if (visited[index]) return;
+      visited[index] = 1;
+      const node = nodes[index];
+      const local = !animated[index] && node.matrix ? node.matrix : fromTRSInto(lt[index], lr[index], ls[index], locals[index]);
+      if (parentMat) multiplyInto(parentMat, local, world[index]);
+      else world[index].set(local);
+      for (const child of node.children) computeWorld(child, world[index]);
+    };
+    for (const root of roots) computeWorld(root, null);
+    for (let i = 0; i < nCount; i++) if (!visited[i]) computeWorld(i, null);
+
+    for (let s = 0; s < skins.length; s++) {
+      const skin = skins[s];
+      const out = skinJoints[s];
+      for (let j = 0; j < skin.joints.length; j++) {
+        const jNode = skin.joints[j];
+        multiplyInto(world[jNode] ?? IDENTITY, skin.ibms[j], out[j]);
+      }
+    }
+
+    for (const each of scene.meshes) {
+      const src = each.anim;
+      if (!src) continue;
+      const bp = src.basePositions;
+      const bn = src.baseNormals;
+      const op = each.positions;
+      const on = each.normals;
+      if (src.skinIndex >= 0 && src.joints && src.weights && skinJoints[src.skinIndex]) {
+        const jMats = skinJoints[src.skinIndex];
+        const jLen = jMats.length;
+        const jArr = src.joints;
+        const wArr = src.weights;
+        const vCount = bp.length / 3;
+        for (let v = 0; v < vCount; v++) {
+          const i3 = v * 3;
+          const i4 = v * 4;
+          const [px, py, pz] = [bp[i3], bp[i3 + 1], bp[i3 + 2]];
+          const [nx, ny, nz] = [bn[i3], bn[i3 + 1], bn[i3 + 2]];
+          let m0 = 0, m1 = 0, m2 = 0, m4 = 0, m5 = 0, m6 = 0, m8 = 0, m9 = 0, m10 = 0, m12 = 0, m13 = 0, m14 = 0;
+          for (let k = 0; k < 4; k++) {
+            const w = wArr[i4 + k];
+            if (!w) continue;
+            const ji = jArr[i4 + k];
+            if (ji >= jLen) continue;
+            const m = jMats[ji];
+            m0 += m[0] * w; m1 += m[1] * w; m2 += m[2] * w;
+            m4 += m[4] * w; m5 += m[5] * w; m6 += m[6] * w;
+            m8 += m[8] * w; m9 += m[9] * w; m10 += m[10] * w;
+            m12 += m[12] * w; m13 += m[13] * w; m14 += m[14] * w;
+          }
+          op[i3] = m0 * px + m4 * py + m8 * pz + m12;
+          op[i3 + 1] = m1 * px + m5 * py + m9 * pz + m13;
+          op[i3 + 2] = m2 * px + m6 * py + m10 * pz + m14;
+          const rnx = m0 * nx + m4 * ny + m8 * nz;
+          const rny = m1 * nx + m5 * ny + m9 * nz;
+          const rnz = m2 * nx + m6 * ny + m10 * nz;
+          const len = Math.hypot(rnx, rny, rnz) || 1;
+          on[i3] = rnx / len;
+          on[i3 + 1] = rny / len;
+          on[i3 + 2] = rnz / len;
+        }
+      } else {
+        const m = world[src.nodeIndex] ?? IDENTITY;
+        const { n } = normalMatrix(m);
+        for (let i = 0; i < bp.length; i += 3) {
+          const [px, py, pz] = [bp[i], bp[i + 1], bp[i + 2]];
+          op[i] = m[0] * px + m[4] * py + m[8] * pz + m[12];
+          op[i + 1] = m[1] * px + m[5] * py + m[9] * pz + m[13];
+          op[i + 2] = m[2] * px + m[6] * py + m[10] * pz + m[14];
+          const [nx, ny, nz] = [bn[i], bn[i + 1], bn[i + 2]];
+          const [rnx, rny, rnz] = [n[0] * nx + n[3] * ny + n[6] * nz, n[1] * nx + n[4] * ny + n[7] * nz, n[2] * nx + n[5] * ny + n[8] * nz];
+          const len = Math.hypot(rnx, rny, rnz) || 1;
+          on[i] = rnx / len;
+          on[i + 1] = rny / len;
+          on[i + 2] = rnz / len;
+        }
+      }
+    }
+    scene.poseKey = key;
+    scene.poseRevision = (scene.poseRevision ?? 0) + 1;
+    return true;
   };
   const perspective = (fov, aspect, near, far) => {
     const f = 1 / Math.tan(fov / 2);
@@ -668,6 +949,73 @@
       return materials.get(index);
     };
 
+    // Parse glTF animations and skins when present so animated models can play and switch clips
+    const animations = [];
+    for (let a = 0; a < (json.animations?.length ?? 0); a++) {
+      const anim = json.animations[a];
+      const channels = [];
+      let duration = 0;
+      for (const ch of anim.channels ?? []) {
+        const target = ch.target;
+        if (target?.node === undefined || !["translation", "rotation", "scale"].includes(target.path)) continue;
+        const sampler = anim.samplers?.[ch.sampler];
+        if (!sampler || sampler.input === undefined || sampler.output === undefined) continue;
+        try {
+          const times = read(sampler.input).values;
+          const { values, components } = read(sampler.output);
+          const stride = target.path === "rotation" ? 4 : 3;
+          if (!times.length || components !== stride) continue;
+          const end = times[times.length - 1];
+          if (Number.isFinite(end) && end > duration) duration = end;
+          channels.push({
+            node: target.node,
+            path: target.path,
+            interpolation: sampler.interpolation || "LINEAR",
+            times,
+            values,
+            stride,
+          });
+        } catch {}
+      }
+      if (channels.length) {
+        animations.push({
+          name: (typeof anim.name === "string" && anim.name.trim()) || `动画 ${animations.length + 1}`,
+          duration,
+          channels,
+        });
+      }
+    }
+    const hasAnimations = animations.length > 0;
+    const rigNodes = hasAnimations
+      ? (json.nodes ?? []).map((node) => {
+          if (node.matrix) {
+            const mat = new Float32Array(node.matrix);
+            const { t, r, s } = decomposeTRS(mat);
+            return { t, r, s, matrix: mat, children: node.children ? [...node.children] : [] };
+          }
+          return {
+            t: new Float32Array(node.translation ?? [0, 0, 0]),
+            r: new Float32Array(node.rotation ?? [0, 0, 0, 1]),
+            s: new Float32Array(node.scale ?? [1, 1, 1]),
+            matrix: null,
+            children: node.children ? [...node.children] : [],
+          };
+        })
+      : [];
+    const rigSkins = hasAnimations
+      ? (json.skins ?? []).map((skin) => {
+          const joints = [...(skin.joints ?? [])];
+          let ibms;
+          if (skin.inverseBindMatrices !== undefined) {
+            const raw = read(skin.inverseBindMatrices).values;
+            ibms = joints.map((_, j) => new Float32Array(raw.subarray(j * 16, j * 16 + 16)));
+          } else {
+            ibms = joints.map(() => identity());
+          }
+          return { joints, ibms };
+        })
+      : [];
+
     const meshes = [];
     const pending = [];
     const visit = (index, parent, seen) => {
@@ -677,11 +1025,12 @@
       const local = node.matrix ? new Float32Array(node.matrix) : fromTRS(node.translation, node.rotation, node.scale);
       const world = multiply(parent, local);
       if (node.mesh !== undefined) {
-        for (const primitive of json.meshes[node.mesh].primitives) pending.push(addPrimitive(primitive, world));
+        const skinIndex = hasAnimations && node.skin !== undefined ? node.skin : -1;
+        for (const primitive of json.meshes[node.mesh].primitives) pending.push(addPrimitive(primitive, world, index, skinIndex));
       }
       for (const child of node.children ?? []) visit(child, world, seen);
     };
-    const addPrimitive = async (primitive, world) => {
+    const addPrimitive = async (primitive, world, nodeIndex = -1, skinIndex = -1) => {
       const mode = primitive.mode ?? 4;
       if (![4, 5, 6].includes(mode) || primitive.attributes.POSITION === undefined) return;
       const { look, coord } = await materialOf(primitive.material);
@@ -697,8 +1046,28 @@
         indices = Uint32Array.from(triangles);
       }
       const { n, mirrored } = normalMatrix(world);
-      if (mirrored) {
+      if (mirrored && skinIndex < 0) {
         for (let i = 0; i + 2 < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
+      }
+      let basePositions = null;
+      let baseNormals = null;
+      let joints = null;
+      let weights = null;
+      if (hasAnimations) {
+        basePositions = positions.slice();
+        if (skinIndex >= 0 && primitive.attributes.JOINTS_0 !== undefined && primitive.attributes.WEIGHTS_0 !== undefined) {
+          joints = read(primitive.attributes.JOINTS_0, Uint16Array).values;
+          weights = read(primitive.attributes.WEIGHTS_0).values;
+          for (let i = 0; i < weights.length; i += 4) {
+            const sum = weights[i] + weights[i + 1] + weights[i + 2] + weights[i + 3];
+            if (sum > 1e-6) {
+              weights[i] /= sum;
+              weights[i + 1] /= sum;
+              weights[i + 2] /= sum;
+              weights[i + 3] /= sum;
+            }
+          }
+        }
       }
       for (let i = 0; i < positions.length; i += 3) {
         const [x, y, z] = [positions[i], positions[i + 1], positions[i + 2]];
@@ -709,12 +1078,25 @@
       let normals;
       if (primitive.attributes.NORMAL !== undefined) {
         normals = read(primitive.attributes.NORMAL).values;
+        if (hasAnimations) baseNormals = normals.slice();
         for (let i = 0; i < normals.length; i += 3) {
           const [x, y, z] = [normals[i], normals[i + 1], normals[i + 2]];
           const [nx, ny, nz] = [n[0] * x + n[3] * y + n[6] * z, n[1] * x + n[4] * y + n[7] * z, n[2] * x + n[5] * y + n[8] * z];
           const length = Math.hypot(nx, ny, nz) || 1;
           [normals[i], normals[i + 1], normals[i + 2]] = [nx / length, ny / length, nz / length];
         }
+      } else if (hasAnimations) {
+        const expand = (list, size, Type) => {
+          if (!list) return null;
+          const out = new Type(indices.length * size);
+          for (let k = 0; k < indices.length; k++) for (let c = 0; c < size; c++) out[k * size + c] = list[indices[k] * size + c];
+          return out;
+        };
+        basePositions = expand(basePositions, 3, Float32Array);
+        joints = expand(joints, 4, Uint16Array);
+        weights = expand(weights, 4, Float32Array);
+        const flatIndices = Uint32Array.from({ length: indices.length }, (_, i) => i);
+        baseNormals = computeNormals(basePositions, flatIndices);
       }
       const uvAccessor = primitive.attributes[`TEXCOORD_${coord}`];
       const uvs = uvAccessor !== undefined ? read(uvAccessor).values : null;
@@ -723,7 +1105,11 @@
         const { values, components } = read(primitive.attributes.COLOR_0);
         colors = components === 4 ? values : new Float32Array(count * 4).map((_, i) => (i % 4 === 3 ? 1 : values[Math.floor(i / 4) * 3 + (i % 4)]));
       }
-      meshes.push(mesh(positions, indices, { normals, uvs, colors, material: look }));
+      const built = mesh(positions, indices, { normals, uvs, colors, material: look });
+      if (hasAnimations && basePositions && baseNormals) {
+        built.anim = { nodeIndex, skinIndex, basePositions, baseNormals, joints, weights };
+      }
+      meshes.push(built);
     };
     const scene = json.scenes?.[json.scene ?? 0];
     const roots = scene?.nodes ?? (json.nodes ?? []).map((_, i) => i).filter((i) => !(json.nodes ?? []).some((node) => node.children?.includes(i)));
@@ -745,7 +1131,20 @@
       names.add(name);
       look.name = name;
     }
-    return finish(meshes);
+    const result = finish(meshes);
+    if (hasAnimations) {
+      result.rig = { nodes: rigNodes, roots, skins: rigSkins, animations };
+      result.poseKey = "";
+      result.poseRevision = 0;
+      poseScene(result, -1, 0);
+      // Re-fit bounding sphere to rest-pose skinned geometry when skinned meshes are present
+      if (result.meshes.some((m) => m.anim?.skinIndex >= 0)) {
+        const fitted = finish(result.meshes);
+        result.center = fitted.center;
+        result.radius = fitted.radius;
+      }
+    }
+    return result;
   };
 
   // ---------- OBJ and MTL ----------
@@ -1791,14 +2190,17 @@
   });
   // Shading types, in the order the shader numbers them
   const SHADINGS = ["smooth", "cel", "unlit", "halftone", "clay", "gooch", "sketch"];
-  const DEFAULTS = { rx: 12, ry: -28, rz: 0, scale: 100, fit: true, fitScale: 100, fov: 40, alpha: "cutout", lights: [KEY_LIGHT], ambient: 35, ambientColor: "#ffffff", rim: 0, rimWidth: 50, rimColor: "#ffffff", env: 20, envColor: "#ffffff", envAzimuth: -30, envElevation: 55, envSize: 50, envSoftness: 70, edge: 0, edgeWidth: 30, edgeColor: "#ffffff", glow: 0, glowSize: 40, quality: "standard", softness: 35, specular: 40, shininess: 50, highlights: "realistic", smooth: true, shading: "smooth", bands: 3, shadowTint: 0, shadowColor: "#5b4b9e", pattern: 25, clayGloss: 35, clayLumps: 60, clayDetail: 60, warm: 100, warmColor: "#ffc861", cool: 100, coolColor: "#3a5bd0", ink: 0, inkWidth: 30, inkColor: "#1e1e1e", plain: 0, plainColor: "#d9d9d9", bare: [], metalness: 0, glass: 0, frost: 60, glassDensity: 60, refraction: 40, textures: {}, resolution: 2 };
+  const DEFAULTS = { rx: 12, ry: -28, rz: 0, scale: 100, fit: true, fitScale: 100, fov: 40, alpha: "cutout", lights: [KEY_LIGHT], ambient: 35, ambientColor: "#ffffff", rim: 0, rimWidth: 50, rimColor: "#ffffff", env: 20, envColor: "#ffffff", envAzimuth: -30, envElevation: 55, envSize: 50, envSoftness: 70, edge: 0, edgeWidth: 30, edgeColor: "#ffffff", glow: 0, glowSize: 40, quality: "standard", softness: 35, specular: 40, shininess: 50, highlights: "realistic", smooth: true, shading: "smooth", bands: 3, shadowTint: 0, shadowColor: "#5b4b9e", pattern: 25, clayGloss: 35, clayLumps: 60, clayDetail: 60, warm: 100, warmColor: "#ffc861", cool: 100, coolColor: "#3a5bd0", ink: 0, inkWidth: 30, inkColor: "#1e1e1e", plain: 0, plainColor: "#d9d9d9", bare: [], metalness: 0, glass: 0, frost: 60, glassDensity: 60, refraction: 40, textures: {}, resolution: 2, animation: -1, animTime: 0, animSpeed: 1, animPlay: false };
   const settingsOf = (node) => {
     try {
       const saved = JSON.parse(node.getSharedPluginData(PLUGIN, SETTINGS) || "null");
       if (!saved?.model) return null;
       const out = { ...saved };
       for (const [key, value] of Object.entries(DEFAULTS)) {
-        if (typeof value === "number") out[key] = Number.isFinite(saved[key]) ? saved[key] : value;
+        if (key === "animation") out[key] = Number.isInteger(saved[key]) && saved[key] >= -1 ? saved[key] : value;
+        else if (key === "animTime") out[key] = Number.isFinite(saved[key]) && saved[key] >= 0 ? saved[key] : value;
+        else if (key === "animSpeed") out[key] = Number.isFinite(saved[key]) ? clamp(saved[key], 0.1, 4) : value;
+        else if (typeof value === "number") out[key] = Number.isFinite(saved[key]) ? saved[key] : value;
         else if (typeof value === "boolean") out[key] = typeof saved[key] === "boolean" ? saved[key] : value;
         else if (key === "alpha") out[key] = ["off", "cutout", "blend"].includes(saved[key]) ? saved[key] : value;
         // A layer from before there was a choice keeps the highlights it had
@@ -1840,17 +2242,19 @@
   // layer shares its `model`, but may have other files since, so each
   // layer has its own
   const scenes = new Map();
+  const livePlayers = new Map();
+  const MAX_LIVE = 6;
   const sceneKey = (node, settings) => `${node.id} ${settings.model}`;
-  // What the GPU holds for a scene is let go once neither the cache nor the
-  // editor has it. A render draws all at once, so none can be midway
+  // What the GPU holds for a scene is let go once neither the cache, the
+  // editor nor any live canvas animation has it. A render draws all at once
   const release = (scene) => {
-    if (scene && edit?.scene !== scene && ![...scenes.values()].includes(scene)) renderer.forget(scene);
+    if (scene && edit?.scene !== scene && ![...scenes.values()].includes(scene) && ![...livePlayers.values()].some((p) => p.scene === scene)) renderer.forget(scene);
   };
   const remember = (key, scene) => {
     const before = scenes.get(key);
     scenes.delete(key);
     scenes.set(key, scene);
-    while (scenes.size > 4) {
+    while (scenes.size > 8) {
       const [oldest, dropped] = scenes.entries().next().value;
       scenes.delete(oldest);
       release(dropped);
@@ -2633,10 +3037,13 @@
     uniform int factor;
     uniform float glow;
     uniform vec2 outSize;
+    uniform int direct;
     out vec4 outColor;
     void main() {
       ivec2 o = ivec2(gl_FragCoord.xy);
-      int top = o.y;
+      // Drawn to the page's canvas, bottom row first and premultiplied, as
+      // it's shown without being read back
+      int top = direct == 1 ? int(outSize.y) - 1 - o.y : o.y;
       int tall = textureSize(scene, 0).y;
       vec4 sum = vec4(0.0);
       for (int dy = 0; dy < 4; dy++) {
@@ -2652,7 +3059,7 @@
         sum = min(sum + texture(bloom, at) * glow, vec4(1.0));
         sum.rgb = min(sum.rgb, vec3(sum.a));
       }
-      outColor = sum.a > 0.0 ? vec4(sum.rgb / sum.a, sum.a) : vec4(0.0);
+      outColor = direct == 1 ? sum : sum.a > 0.0 ? vec4(sum.rgb / sum.a, sum.a) : vec4(0.0);
     }`;
 
   // How large the model is drawn in its layer, 1 filling it. With `fit`,
@@ -2723,6 +3130,7 @@
         gl = canvas.getContext("webgl2", options);
       }
       if (!gl) return false;
+      directOk = null;
       const shader = (type, source) => {
         const each = gl.createShader(type);
         gl.shaderSource(each, source);
@@ -2973,7 +3381,8 @@
       const parts = scene.meshes.map((each) => {
         let { positions, normals, uvs, colors, indices } = each;
         const { smoothed, projected, material: look, shell } = each;
-        if (smooth && smoothed) normals = smoothed;
+        const dynamic = !!each.anim && !dense;
+        if (smooth && smoothed && !dynamic) normals = smoothed;
         if (dense) {
           each.dense ??= new Map();
           const key = `${smooth}/${levels}`;
@@ -2983,16 +3392,17 @@
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
         const buffers = [];
-        const attribute = (slot, data, size) => {
+        const attribute = (slot, data, size, usage = gl.STATIC_DRAW) => {
           const buffer = gl.createBuffer();
           buffers.push(buffer);
           gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          gl.bufferData(gl.ARRAY_BUFFER, data, usage);
           gl.enableVertexAttribArray(slot);
           gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0);
+          return buffer;
         };
-        attribute(0, positions, 3);
-        attribute(1, normals, 3);
+        const posBuf = attribute(0, positions, 3, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+        const normBuf = attribute(1, normals, 3, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
         if (uvs) attribute(2, uvs, 2);
         if (colors) attribute(3, colors, 4);
         const index = gl.createBuffer();
@@ -3015,9 +3425,9 @@
           high[i % 3] = Math.max(high[i % 3], positions[i]);
         }
         const middle = positions.length ? low.map((value, axis) => (value + high[axis]) / 2) : [0, 0, 0];
-        return { vao, buffers, count: indices.length, uvs: !!uvs, colors: !!colors, texture: uvs && !projected ? texture : null, look, shell: !!shell, middle };
+        return { vao, buffers, posBuf: dynamic ? posBuf : null, normBuf: dynamic ? normBuf : null, mesh: each, count: indices.length, uvs: !!uvs, colors: !!colors, texture: uvs && !projected ? texture : null, look, shell: !!shell, middle };
       });
-      const entry = { parts, textures: [...textures.values()], kind };
+      const entry = { parts, textures: [...textures.values()], kind, poseRevision: scene.poseRevision ?? 0 };
       gpu.set(scene, entry);
       uploaded.add(scene);
       return entry;
@@ -3275,9 +3685,22 @@
       const clipFar = distance + size * 1.2 + 1;
       const projection = perspective(fov, aspect, clipNear, clipFar);
       const turn3 = new Float32Array([turn[0], turn[1], turn[2], turn[4], turn[5], turn[6], turn[8], turn[9], turn[10]]);
+      if (scene.rig) poseScene(scene, settings.animation ?? -1, settings.animTime ?? 0);
       // Clay with lumps moves its surface, on a finer mesh
-      const lumpy = settings.shading === "clay" && (settings.clayLumps ?? DEFAULTS.clayLumps) > 0;
+      const animated = !!scene.rig && (settings.animation ?? -1) >= 0;
+      const lumpy = !animated && settings.shading === "clay" && (settings.clayLumps ?? DEFAULTS.clayLumps) > 0;
       const entry = upload(scene, settings.smooth !== false, lumpy);
+      if (scene.rig && entry.poseRevision !== (scene.poseRevision ?? 0)) {
+        for (const part of entry.parts) {
+          if (!part.posBuf || !part.normBuf) continue;
+          gl.bindBuffer(gl.ARRAY_BUFFER, part.posBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, part.mesh.positions);
+          gl.bindBuffer(gl.ARRAY_BUFFER, part.normBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, part.mesh.normals);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        entry.poseRevision = scene.poseRevision ?? 0;
+      }
       shape.displace = lumpy ? (clamp(settings.clayLumps ?? DEFAULTS.clayLumps, 0, 200) / 100) * 0.05 : 0;
       shape.bounds = [...scene.center, scene.radius || 1];
       const { parts } = entry;
@@ -3369,7 +3792,7 @@
       });
       if (casts.length) {
         const sheet = atlasFor(casts.length, supersample > 1 ? 2048 : 1024);
-        const key = JSON.stringify([Array.from(model, (value) => +value.toFixed(5)), +distance.toFixed(5), +shape.displace.toFixed(5), casts.map(({ eye, projection: p }) => [eye.map((value) => +value.toFixed(5)), Array.from(p, (value) => +value.toFixed(5))])]);
+        const key = JSON.stringify([scene.poseRevision ?? 0, Array.from(model, (value) => +value.toFixed(5)), +distance.toFixed(5), +shape.displace.toFixed(5), casts.map(({ eye, projection: p }) => [eye.map((value) => +value.toFixed(5)), Array.from(p, (value) => +value.toFixed(5))])]);
         // The parts change with the scene and with clay's finer mesh
         const fresh = sheet.key !== key || sheet.parts !== parts || !sameCuts(sheet.cuts);
         casts.forEach(({ i, eye, projection: lightProjection, clip, texel }, k) => {
@@ -3610,14 +4033,24 @@
         bloom = drawGlow(frame, lit, steps);
         steps = frame.levels.length;
       }
-      const out = outputOf(frame, width, height);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, out.framebuffer);
+      const direct = !!options.direct && factor === 1 && directWorks();
+      if (direct) {
+        // Grown in steps and never shrunk, so frames of other sizes, as the
+        // preview's and the canvas's, don't make its buffer again each time
+        const [grownWidth, grownHeight] = [Math.max(canvas.width, Math.ceil(width / 256) * 256), Math.max(canvas.height, Math.ceil(height / 256) * 256)];
+        if (canvas.width !== grownWidth || canvas.height !== grownHeight) Object.assign(canvas, { width: grownWidth, height: grownHeight });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      } else {
+        const out = outputOf(frame, width, height);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, out.framebuffer);
+      }
       gl.viewport(0, 0, width, height);
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       const [composite, compositeAt] = post.composite;
       gl.useProgram(composite);
       gl.uniform1i(compositeAt.factor, factor);
+      gl.uniform1i(compositeAt.direct, direct ? 1 : 0);
       gl.uniform1f(compositeAt.glow, bloom ? (strength * 2.2) / Math.sqrt(steps) : 0);
       gl.uniform2f(compositeAt.outSize, width, height);
       gl.activeTexture(gl.TEXTURE4);
@@ -3627,6 +4060,9 @@
       gl.bindVertexArray(empty);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindVertexArray(null);
+      // Shown from the canvas as it is, without waiting on the GPU to read
+      // it back. Only good until the next frame's drawn, so it's used at once
+      if (direct) return { surface: canvas, sx: 0, sy: canvas.height - height, width, height };
       const pixels = new Uint8ClampedArray(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3642,6 +4078,28 @@
       // A supersampled one isn't kept: it's large
       if (factor > 1) dropTarget(frame);
       return new ImageData(pixels, width, height);
+    };
+
+    // Whether the page shows this canvas's alpha as it's drawn, so frames can
+    // go from it to the screen without being read back. Some GPUs give it
+    // none, and its empty pixels would come out black
+    let directOk = null;
+    const directWorks = () => {
+      if (directOk !== null) return directOk;
+      directOk = false;
+      try {
+        if (canvas.width < 2 || canvas.height < 2) Object.assign(canvas, { width: 2, height: 2 });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.clearColor(0.25, 0, 0, 0.5);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const probe = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+        const context = probe.getContext("2d", { willReadFrequently: true });
+        context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+        const [red, , , alpha] = context.getImageData(0, 0, 1, 1).data;
+        directOk = Math.abs(alpha - 128) < 8 && Math.abs(red - 128) < 12;
+      } catch {}
+      return directOk;
     };
 
     const png = async (scene, settings, width, height) => {
@@ -3665,16 +4123,16 @@
   };
 
   const REASONS = {
-    compressed: "Compressed glTF files (Draco or meshopt) aren't supported yet",
-    fbx: "This FBX file couldn't be read",
-    fbxold: "Only FBX files from 2006 or later are supported",
-    buffer: "Drop the glTF's .bin file with it",
-    version: "Only glTF 2.0 files are supported",
-    empty: "The file has no meshes to show",
-    missing: "The model isn't on this layer anymore, drop the file again",
-    large: "The model is too large to keep on the layer",
-    webgl: "3D models need WebGL 2, which isn't available",
-    streams: "3D models need Safari 16.4 or later, update it in Software Update",
+    compressed: "暂不支持 Draco 或 meshopt 压缩的 glTF 文件",
+    fbx: "无法读取此 FBX 文件",
+    fbxold: "仅支持 2006 年及之后的 FBX 文件",
+    buffer: "请将 glTF 与对应的 .bin 文件一起拖入",
+    version: "仅支持 glTF 2.0 文件",
+    empty: "此文件中没有可显示的网格模型",
+    missing: "此图层上的模型已丢失，请重新拖入文件",
+    large: "模型过大，无法保存在图层中",
+    webgl: "3D 模型需要 WebGL 2，当前环境不可用",
+    streams: "3D 模型需要 Safari 16.4 或更高版本，请先更新系统",
   };
 
   // ---------- Dropping ----------
@@ -3702,7 +4160,7 @@
         const budget = { files: 2000, size: 512 << 20 };
         for (const zip of zips) {
           if (zip.size > 512 << 20) {
-            notify(figma, `${zip.name} is too large to read, unzip it and drop the model`);
+            notify(figma, `${zip.name} 体积过大，请解压后拖入模型文件`);
             continue;
           }
           if (budget.files <= 0 || budget.size <= 0) break;
@@ -3714,7 +4172,7 @@
         }
         const all = [...dropped.filter((file) => !/\.zip$/i.test(file.name)), ...inside];
         const found = all.filter((file) => MODEL.test(file.name));
-        if (!found.length) notify(figma, zips.length > 1 ? "There's no 3D model in these files" : `There's no 3D model in ${zips[0].name}`);
+        if (!found.length) notify(figma, zips.length > 1 ? "这些压缩包中没有 3D 模型" : `${zips[0].name} 中没有 3D 模型`);
         // Images dropped beside the .zip are still placed
         if (found.length || all.some((file) => !file.archive && COMPANION.test(file.name))) place(figma, found, all.filter((file) => COMPANION.test(file.name)), target);
       })();
@@ -3806,7 +4264,7 @@
   };
 
   const place = async (figma, models, companions, { page, origin, zoom }) => {
-    const toast = models.length ? notify(figma, models.length > 1 ? `Placing ${models.length} models` : `Placing ${models[0].name}`, 60000) : null;
+    const toast = models.length ? notify(figma, models.length > 1 ? `正在放置 ${models.length} 个模型` : `正在放置 ${models[0].name}`, 60000) : null;
     const made = [];
     const images = [];
     try {
@@ -3847,7 +4305,14 @@
           const files = new Map([...found, ...shared]).set(name, bytes);
           const parsed = await parse(file.name, files);
           scene = parsed.scene;
-          const settings = { v: 1, model: crypto.randomUUID(), file: file.name, ...DEFAULTS };
+          const hasAnim = !!scene.rig?.animations?.length;
+          const settings = {
+            v: 1,
+            model: crypto.randomUUID(),
+            file: file.name,
+            ...DEFAULTS,
+            ...(hasAnim ? { animation: 0, animTime: 0, animSpeed: 1, animPlay: true } : {}),
+          };
           const png = await renderer.png(scene, settings, ...imageSize(side, side));
           if (!png) throw new ModelError("webgl");
           const packed = await pack(
@@ -3884,7 +4349,7 @@
           x += side + 40;
         } catch (error) {
           console.warn("Ligma 3D:", file.name, error);
-          notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? `Couldn't read ${file.name}`);
+          notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? `无法读取 ${file.name}`);
         } finally {
           // Drawn but not kept, so nothing else will let go of it
           if (scene && !kept) renderer.forget(scene);
@@ -3902,7 +4367,7 @@
           x += node.width + 40;
         } catch (error) {
           console.warn("Ligma 3D:", file.name, error);
-          notify(figma, `Couldn't place ${file.name}`);
+          notify(figma, `无法放置 ${file.name}`);
         }
       }
     } finally {
@@ -3950,111 +4415,111 @@
   });
   const LIGHT_CONTROLS = [
     lightControl("type", {
-      label: "Type",
+      label: "类型",
       choices: [
-        { value: "sun", label: "Sun", title: "Parallel light from one side, as the sun's" },
-        { value: "point", label: "Point", title: "Light from a point, fading with distance" },
+        { value: "sun", label: "平行光", title: "类似太阳光的单向平行光线" },
+        { value: "point", label: "点光源", title: "从一点向四周发散并随距离衰减的光源" },
       ],
     }),
-    lightControl("intensity", { label: "Intensity", min: 0, max: 1000, unit: "%", colorLabel: "Light color", color: { get: (settings) => pickedLight(settings).color, patch: (value, settings) => patchLight(settings, { color: value }) } }),
-    lightControl("size", { label: "Size", min: 0, max: 100, unit: "%", hint: "Larger lights reach further round the model and soften its highlights and shadows" }),
-    lightControl("azimuth", { label: "Angle", min: -180, max: 180, unit: "°", wrap: true, visible: (settings) => pickedLight(settings).type === "sun" }),
-    lightControl("elevation", { label: "Elevation", min: -90, max: 90, unit: "°", visible: (settings) => pickedLight(settings).type === "sun" }),
+    lightControl("intensity", { label: "强度", min: 0, max: 1000, unit: "%", colorLabel: "光源颜色", color: { get: (settings) => pickedLight(settings).color, patch: (value, settings) => patchLight(settings, { color: value }) } }),
+    lightControl("size", { label: "大小", min: 0, max: 100, unit: "%", hint: "光源越大，照射范围越广，高光与阴影越柔和" }),
+    lightControl("azimuth", { label: "角度", min: -180, max: 180, unit: "°", wrap: true, visible: (settings) => pickedLight(settings).type === "sun" }),
+    lightControl("elevation", { label: "仰角", min: -90, max: 90, unit: "°", visible: (settings) => pickedLight(settings).type === "sun" }),
     axisControl(0, "X"),
     axisControl(1, "Y"),
     axisControl(2, "Z"),
-    { section: "Ambient light", mode: "lights" },
-    { key: "ambient", label: "Intensity", min: 0, max: 200, unit: "%", color: "ambientColor", colorLabel: "Ambient light color", mode: "lights" },
-    { section: "Rim light", mode: "lights" },
-    { key: "rim", label: "Intensity", min: 0, max: 400, unit: "%", color: "rimColor", colorLabel: "Rim light color", mode: "lights", hint: "Light round the model's edges, as from behind it" },
-    { key: "rimWidth", label: "Width", min: 0, max: 100, unit: "%", mode: "lights" },
-    { section: "Environment light", mode: "lights" },
-    { key: "env", label: "Intensity", min: 0, max: 400, unit: "%", color: "envColor", colorLabel: "Environment light color", mode: "lights", hint: "A bright backdrop round the model, seen in its surface: faces turned to the camera stay dark, and the rims and curves turned toward it light up" },
-    { key: "envAzimuth", label: "Angle", min: -180, max: 180, unit: "°", wrap: true, mode: "lights", hint: "Where the backdrop is. 180° is straight behind the model" },
-    { key: "envElevation", label: "Elevation", min: -90, max: 90, unit: "°", mode: "lights" },
-    { key: "envSize", label: "Size", min: 0, max: 100, unit: "%", mode: "lights", hint: "How far round the model the backdrop reaches" },
-    { key: "envSoftness", label: "Softness", min: 0, max: 100, unit: "%", mode: "lights", hint: "How softly the backdrop's reflection fades at its edge" },
-    { section: "Outline", mode: "lights" },
-    { key: "edge", label: "Intensity", min: 0, max: 400, unit: "%", color: "edgeColor", colorLabel: "Outline color", mode: "lights", hint: "A thin bright line along every ridge and round the outline, leaving the faces as they are" },
-    { key: "edgeWidth", label: "Width", min: 0, max: 100, unit: "%", mode: "lights" },
-    { section: "Glow", mode: "lights" },
-    { key: "glow", label: "Intensity", min: 0, max: 200, unit: "%", mode: "lights", hint: "Bright parts of the model bloom out past its edges" },
-    { key: "glowSize", label: "Size", min: 0, max: 100, unit: "%", mode: "lights" },
+    { section: "环境光", mode: "lights" },
+    { key: "ambient", label: "强度", min: 0, max: 200, unit: "%", color: "ambientColor", colorLabel: "环境光颜色", mode: "lights" },
+    { section: "轮廓光", mode: "lights" },
+    { key: "rim", label: "强度", min: 0, max: 400, unit: "%", color: "rimColor", colorLabel: "轮廓光颜色", mode: "lights", hint: "沿模型边缘勾勒的背光效果" },
+    { key: "rimWidth", label: "宽度", min: 0, max: 100, unit: "%", mode: "lights" },
+    { section: "环境反射", mode: "lights" },
+    { key: "env", label: "强度", min: 0, max: 400, unit: "%", color: "envColor", colorLabel: "环境反射颜色", mode: "lights", hint: "环绕模型的亮色环境反射，可提亮边缘与曲面反光" },
+    { key: "envAzimuth", label: "角度", min: -180, max: 180, unit: "°", wrap: true, mode: "lights", hint: "环境反射方位，180° 位于模型正后方" },
+    { key: "envElevation", label: "仰角", min: -90, max: 90, unit: "°", mode: "lights" },
+    { key: "envSize", label: "范围", min: 0, max: 100, unit: "%", mode: "lights", hint: "环境反射包裹模型的范围" },
+    { key: "envSoftness", label: "柔和度", min: 0, max: 100, unit: "%", mode: "lights", hint: "环境反射边缘过渡的柔和程度" },
+    { section: "描边", mode: "lights" },
+    { key: "edge", label: "强度", min: 0, max: 400, unit: "%", color: "edgeColor", colorLabel: "描边颜色", mode: "lights", hint: "沿轮廓与折线绘制细亮线，不影响原有表面着色" },
+    { key: "edgeWidth", label: "宽度", min: 0, max: 100, unit: "%", mode: "lights" },
+    { section: "辉光", mode: "lights" },
+    { key: "glow", label: "强度", min: 0, max: 200, unit: "%", mode: "lights", hint: "让模型高亮区域向外溢出辉光" },
+    { key: "glowSize", label: "范围", min: 0, max: 100, unit: "%", mode: "lights" },
   ];
   const CONTROLS = [
-    { section: "Transform" },
-    { key: "rx", label: "X Rotation", min: -180, max: 180, unit: "°", wrap: true },
-    { key: "ry", label: "Y Rotation", min: -180, max: 180, unit: "°", wrap: true },
-    { key: "rz", label: "Z Rotation", min: -180, max: 180, unit: "°", wrap: true },
-    { key: "scale", label: "Scale", min: 10, max: 400, unit: "%" },
-    { key: "fit", label: "Keep in frame", toggle: true, hint: "Scaling resizes the layer, so the model is never cropped" },
-    { section: "Camera" },
-    { key: "fov", label: "Angle of View", min: 5, max: 120, unit: "°" },
-    { section: "Material" },
-    { key: "specular", label: "Specular", min: 0, max: 100, unit: "%" },
-    { key: "shininess", label: "Shininess", min: 0, max: 100, unit: "%" },
-    { key: "plain", label: "Plain", min: 0, max: 100, unit: "%", color: "plainColor", colorLabel: "Plain color", hint: "Gives the model's own colors and textures way to one color, for a clean clay look" },
+    { section: "变换" },
+    { key: "rx", label: "X 旋转", min: -180, max: 180, unit: "°", wrap: true },
+    { key: "ry", label: "Y 旋转", min: -180, max: 180, unit: "°", wrap: true },
+    { key: "rz", label: "Z 旋转", min: -180, max: 180, unit: "°", wrap: true },
+    { key: "scale", label: "缩放", min: 10, max: 400, unit: "%" },
+    { key: "fit", label: "保持完整显示", toggle: true, hint: "缩放时自动调整图层尺寸，避免裁切模型" },
+    { section: "相机" },
+    { key: "fov", label: "视角", min: 5, max: 120, unit: "°" },
+    { section: "材质" },
+    { key: "specular", label: "高光", min: 0, max: 100, unit: "%" },
+    { key: "shininess", label: "光泽度", min: 0, max: 100, unit: "%" },
+    { key: "plain", label: "素模", min: 0, max: 100, unit: "%", color: "plainColor", colorLabel: "素模颜色", hint: "将模型原有颜色与贴图统一为纯色，呈现白模质感" },
     {
       key: "highlights",
-      label: "Highlights",
+      label: "高光模式",
       choices: [
-        { value: "realistic", label: "Realistic", title: "As light really reflects: wider highlights are dimmer, and surfaces reflect more at grazing angles" },
-        { value: "stylized", label: "Stylized", title: "As bright as Specular says however wide Shininess makes them, for a glossy, illustrated look" },
+        { value: "realistic", label: "真实", title: "物理反射效果：高光越散越柔和，掠射角反光更强" },
+        { value: "stylized", label: "风格化", title: "保持固定亮度的高光表现，适合插画或卡通质感" },
       ],
     },
-    { key: "smooth", label: "Smooth faces", toggle: true, visible: (settings, current) => !!current?.scene?.meshes.some((each) => each.smoothed), hint: "Smooths a model saved with flat faces, keeping edges sharper than 60°" },
+    { key: "smooth", label: "平滑面", toggle: true, visible: (settings, current) => !!current?.scene?.meshes.some((each) => each.smoothed), hint: "平滑硬面着色，保留大于 60° 的锐利边缘" },
     {
       key: "shading",
-      label: "Shading",
+      label: "着色模式",
       menu: true,
       choices: [
-        { value: "smooth", label: "Smooth", title: "Light falling off smoothly, as it really does" },
-        { value: "cel", label: "Cel", title: "Light in a few flat bands with hard edges, as a cartoon is painted" },
-        { value: "halftone", label: "Halftone", title: "Shade drawn in dots, as a comic is printed" },
-        { value: "sketch", label: "Sketch", title: "Shade drawn in hatched pencil lines, more layers the darker" },
-        { value: "clay", label: "Clay", title: "Plasticine, as stop-motion models are made of: soft light into its shade, lumps and fingerprints" },
-        { value: "gooch", label: "Warm & cool", title: "The lit side warm and the side turned away cool, as technical illustrations shade" },
-        { value: "unlit", label: "Unlit", title: "The colors and textures as they were painted, whatever the lights" },
+        { value: "smooth", label: "平滑", title: "自然平滑的光影过渡" },
+        { value: "cel", label: "赛璐璐", title: "分层硬边卡通着色" },
+        { value: "halftone", label: "半调网点", title: "漫画印刷风格的网点阴影" },
+        { value: "sketch", label: "素描", title: "铅笔排线风格的阴影" },
+        { value: "clay", label: "黏土", title: "定格动画黏土质感，带柔和光影与表面肌理" },
+        { value: "gooch", label: "冷暖着色", title: "受光面偏暖、背光面偏冷的技术插画风格" },
+        { value: "unlit", label: "无光照", title: "忽略光照，直接展示原始贴图与颜色" },
       ],
     },
-    { key: "bands", label: "Bands", min: 1, max: 6, unit: "", visible: (settings) => settings.shading === "cel", hint: "How many flat steps the light falls off in" },
-    { key: "pattern", label: "Size", min: 0, max: 100, unit: "%", visible: (settings) => ["halftone", "sketch"].includes(settings.shading), hint: "How large the dots or how far apart the lines are, the same at any size of image" },
-    { key: "shadowTint", label: "Shadow", min: 0, max: 100, unit: "%", color: "shadowColor", colorLabel: "Shadow color", visible: (settings) => ["cel", "halftone", "sketch"].includes(settings.shading), hint: "Gives the shade a color of its own, as anime shading does, rather than only darker" },
-    { key: "clayGloss", label: "Sheen", min: 0, max: 100, unit: "%", visible: (settings) => settings.shading === "clay", hint: "From dry, matte clay to soft, handled plasticine" },
-    { key: "clayLumps", label: "Lumps", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "How unevenly the clay was pressed and rolled" },
-    { key: "clayDetail", label: "Detail", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "Fingerprints and fine grain pressed into the surface" },
-    { key: "warm", label: "Warm", min: 0, max: 200, unit: "%", color: "warmColor", colorLabel: "Warm color", visible: (settings) => settings.shading === "gooch", hint: "The color the lit side turns toward" },
-    { key: "cool", label: "Cool", min: 0, max: 200, unit: "%", color: "coolColor", colorLabel: "Cool color", visible: (settings) => settings.shading === "gooch", hint: "The color the side turned away from the light turns toward" },
-    { key: "ink", label: "Ink", min: 0, max: 100, unit: "%", color: "inkColor", colorLabel: "Ink color", hint: "A dark line round the outline and along the creases, as drawn in ink" },
-    { key: "inkWidth", label: "Ink width", min: 0, max: 100, unit: "%", visible: (settings) => settings.ink > 0 },
-    { key: "glass", label: "Glass", min: 0, max: 100, unit: "%", hint: "Clear, smooth glass: what's behind shows through, tinted deeper where it's thicker, with sharp reflections. Made for closed models" },
-    { key: "frost", label: "Frost", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "From clear glass to milky glass whose shape reads clearly. Its reflections stay sharp either way" },
-    { key: "glassDensity", label: "Depth", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "How quickly the glass's color deepens with its thickness" },
-    { key: "refraction", label: "Refraction", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "How much the glass bends what's seen through it" },
-    { key: "metalness", label: "Metalness", min: 0, max: 100, unit: "%", hint: "How much reflections take the surface's color, as metal's do. The model's own metal parts stay metal" },
+    { key: "bands", label: "色阶数", min: 1, max: 6, unit: "", visible: (settings) => settings.shading === "cel", hint: "明暗过渡的分层数量" },
+    { key: "pattern", label: "纹理大小", min: 0, max: 100, unit: "%", visible: (settings) => ["halftone", "sketch"].includes(settings.shading), hint: "网点大小或排线间距" },
+    { key: "shadowTint", label: "阴影着色", min: 0, max: 100, unit: "%", color: "shadowColor", colorLabel: "阴影颜色", visible: (settings) => ["cel", "halftone", "sketch"].includes(settings.shading), hint: "为暗部赋予指定色调，而非单纯变暗" },
+    { key: "clayGloss", label: "微光", min: 0, max: 100, unit: "%", visible: (settings) => settings.shading === "clay", hint: "从哑光干黏土过渡到柔润塑形泥" },
+    { key: "clayLumps", label: "起伏", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "表面手工捏制的不平整程度" },
+    { key: "clayDetail", label: "细节", min: 0, max: 200, unit: "%", visible: (settings) => settings.shading === "clay", hint: "表面指纹与细微颗粒质感" },
+    { key: "warm", label: "暖色", min: 0, max: 200, unit: "%", color: "warmColor", colorLabel: "暖色", visible: (settings) => settings.shading === "gooch", hint: "受光面偏向的颜色" },
+    { key: "cool", label: "冷色", min: 0, max: 200, unit: "%", color: "coolColor", colorLabel: "冷色", visible: (settings) => settings.shading === "gooch", hint: "背光面偏向的颜色" },
+    { key: "ink", label: "墨线", min: 0, max: 100, unit: "%", color: "inkColor", colorLabel: "墨线颜色", hint: "沿轮廓与结构折线勾勒深色线条" },
+    { key: "inkWidth", label: "线宽", min: 0, max: 100, unit: "%", visible: (settings) => settings.ink > 0 },
+    { key: "glass", label: "玻璃", min: 0, max: 100, unit: "%", hint: "通透玻璃质感，厚度越大颜色越深，适合封闭模型" },
+    { key: "frost", label: "磨砂", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "从通透玻璃过渡到磨砂玻璃" },
+    { key: "glassDensity", label: "厚度", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "颜色随玻璃厚度加深的速度" },
+    { key: "refraction", label: "折射", min: 0, max: 100, unit: "%", visible: (settings) => settings.glass > 0, hint: "透过玻璃时的光线折射程度" },
+    { key: "metalness", label: "金属度", min: 0, max: 100, unit: "%", hint: "金属反射强度，模型本身的金属部分会自动保留" },
     {
       key: "alpha",
-      label: "Transparency",
+      label: "透明模式",
       choices: [
-        { value: "off", label: "Off", title: "Solid throughout, whatever the textures' alpha" },
-        { value: "cutout", label: "Cut out", title: "Clear only where a texture is mostly clear, so its edges stay solid" },
-        { value: "blend", label: "Blend", title: "Partly see-through as the textures say, which can show their seams" },
+        { value: "off", label: "关闭", title: "忽略贴图透明通道，完全不透明" },
+        { value: "cutout", label: "镂空", title: "仅在贴图接近完全透明处裁切，边缘保持实心" },
+        { value: "blend", label: "混合", title: "按贴图透明度半透明混合，可能出现叠面缝隙" },
       ],
     },
-    { section: "Render" },
+    { section: "渲染" },
     {
       key: "quality",
-      label: "Renderer",
+      label: "渲染器",
       choices: [
-        { value: "standard", label: "Standard", title: "Quick to draw, lit without shadows" },
-        { value: "enhanced", label: "Enhanced", title: "Soft shadows from each light, contact shadows where parts touch and shade in the creases, as Blender's Eevee draws them" },
+        { value: "standard", label: "标准", title: "快速渲染，不含投影" },
+        { value: "enhanced", label: "增强", title: "开启柔和投影、接触阴影与环境光遮蔽" },
       ],
     },
-    { key: "softness", label: "Softness", min: 0, max: 100, unit: "%", visible: (settings) => settings.quality === "enhanced", hint: "How soft the shadows are. They're sharpest where they meet what casts them, as real ones are" },
+    { key: "softness", label: "阴影柔和", min: 0, max: 100, unit: "%", visible: (settings) => settings.quality === "enhanced", hint: "阴影边缘的柔和程度，接触处保持清晰" },
     {
       key: "resolution",
-      label: "Resolution",
-      choices: RESOLUTIONS.map((value) => ({ value, label: `${value}×`, title: `${value} times the layer's size` })),
+      label: "分辨率",
+      choices: RESOLUTIONS.map((value) => ({ value, label: `${value}×`, title: `图层尺寸的 ${value} 倍` })),
       readout: (settings, node) => {
         const grow = fitGrowth(settings);
         const [width, height] = imageSize(node.width * grow, node.height * grow, settings.resolution);
@@ -4083,15 +4548,15 @@
   // which reads as a cartoon
   const softbox = (azimuth, elevation, strength, size = 50, color = "#ffffff") => ({ env: strength, envColor: color, envAzimuth: azimuth, envElevation: elevation, envSize: size, envSoftness: 70 });
   const PRESETS = [
-    { name: "Default", title: "A soft key light from the front left, as a new model has", settings: lighting({ lights: [KEY_LIGHT], ambient: 35, ...softbox(-30, 55, 20) }) },
-    { name: "Studio", title: "A key light, a soft fill from the other side and a light from behind to pick out the edges", settings: lighting({ lights: [sun(-40, 30, 110, 35, "#fff6ec"), sun(50, 15, 35, 80, "#eef3ff"), sun(160, 35, 120, 15)], ambient: 18, softness: 45, ...softbox(-20, 45, 35, 45) }) },
-    { name: "Soft", title: "Even, shadowless light from a large window above, for icons and product shots", settings: lighting({ lights: [sun(-20, 60, 60, 100)], ambient: 60, softness: 90, ...softbox(0, 80, 40, 80) }) },
-    { name: "Bright", title: "High key: bright and even, the colors shown as they are", settings: lighting({ lights: [sun(-25, 35, 70, 60), sun(40, 20, 40, 80)], ambient: 70, softness: 70, ...softbox(0, 40, 30, 70) }) },
-    { name: "Top light", title: "From straight above, as in a lightbox", settings: lighting({ lights: [sun(0, 82, 120, 35)], ambient: 32, softness: 40, ...softbox(0, 85, 45, 35) }) },
-    { name: "Warm & cool", title: "A warm key light, a cool fill and a warm light from behind, as on a film set", settings: lighting({ lights: [sun(-45, 30, 110, 30, "#ffd2a6"), sun(60, 15, 45, 60, "#a8c2ff"), sun(170, 30, 70, 15, "#ffe2bf")], ambient: 20, ambientColor: "#cfd9ff", softness: 40, ...softbox(-40, 40, 20, 45, "#ffe9d6") }) },
-    { name: "Sunset", title: "A low orange sun from the side and the blue sky's light in the shadows", settings: lighting({ lights: [sun(-75, 8, 160, 8, "#ff9a52")], ambient: 35, ambientColor: "#7f8fc4", softness: 20, ...softbox(-75, 10, 30, 40, "#ffb07a") }) },
-    { name: "Night", title: "Dim blue moonlight with a cool light from behind", settings: lighting({ lights: [sun(-30, 45, 60, 10, "#9db8ff"), sun(160, 25, 90, 10, "#7fa6ff")], ambient: 10, ambientColor: "#24345e", softness: 25 }) },
-    { name: "Dramatic", title: "One close light from the side, deep shadows", settings: lighting({ lights: [lightOf({ type: "point", position: [-1.5, 0.9, 0.6], intensity: 170, size: 10 }), sun(150, 20, 40, 5)], ambient: 4, softness: 20 }) },
+    { name: "默认", title: "左前方柔和主光，与新拖入模型的默认光照一致", settings: lighting({ lights: [KEY_LIGHT], ambient: 35, ...softbox(-30, 55, 20) }) },
+    { name: "影棚", title: "主光配合侧方柔光补光与背光勾边", settings: lighting({ lights: [sun(-40, 30, 110, 35, "#fff6ec"), sun(50, 15, 35, 80, "#eef3ff"), sun(160, 35, 120, 15)], ambient: 18, softness: 45, ...softbox(-20, 45, 35, 45) }) },
+    { name: "柔和", title: "上方大面积均匀柔光，适合图标与产品展示", settings: lighting({ lights: [sun(-20, 60, 60, 100)], ambient: 60, softness: 90, ...softbox(0, 80, 40, 80) }) },
+    { name: "明亮", title: "高调均匀照明，还原模型本色", settings: lighting({ lights: [sun(-25, 35, 70, 60), sun(40, 20, 40, 80)], ambient: 70, softness: 70, ...softbox(0, 40, 30, 70) }) },
+    { name: "顶光", title: "正上方垂直打光，类似灯箱效果", settings: lighting({ lights: [sun(0, 82, 120, 35)], ambient: 32, softness: 40, ...softbox(0, 85, 45, 35) }) },
+    { name: "冷暖", title: "暖色主光、冷色补光与暖色背光，呈现电影感", settings: lighting({ lights: [sun(-45, 30, 110, 30, "#ffd2a6"), sun(60, 15, 45, 60, "#a8c2ff"), sun(170, 30, 70, 15, "#ffe2bf")], ambient: 20, ambientColor: "#cfd9ff", softness: 40, ...softbox(-40, 40, 20, 45, "#ffe9d6") }) },
+    { name: "日落", title: "侧面低角度橙色夕阳与冷蓝色阴影", settings: lighting({ lights: [sun(-75, 8, 160, 8, "#ff9a52")], ambient: 35, ambientColor: "#7f8fc4", softness: 20, ...softbox(-75, 10, 30, 40, "#ffb07a") }) },
+    { name: "夜景", title: "柔和冷蓝月光与背光勾勒", settings: lighting({ lights: [sun(-30, 45, 60, 10, "#9db8ff"), sun(160, 25, 90, 10, "#7fa6ff")], ambient: 10, ambientColor: "#24345e", softness: 25 }) },
+    { name: "戏剧", title: "单侧近距强光与深邃阴影", settings: lighting({ lights: [lightOf({ type: "point", position: [-1.5, 0.9, 0.6], intensity: 170, size: 10 }), sun(150, 20, 40, 5)], ambient: 4, softness: 20 }) },
   ];
   // What Copy lighting takes: every setting a preset sets, and shadow
   // softness. Kept for every tab and file
@@ -4119,16 +4584,63 @@
     }
   };
 
+  // The hash of the image an editor hid while the model was drawn over
+  // it, kept on the layer, so a copy made meanwhile, or the layer after an
+  // undo, shows it again once its editor opens
+  const HIDDEN = "3d-hidden";
+  const hiddenMark = (node) => {
+    try {
+      return node.getSharedPluginData(PLUGIN, HIDDEN);
+    } catch {
+      return "";
+    }
+  };
+  // The layers whose image was hidden, the last few, for an undo that
+  // hides it again once its editor's closed (see `tick`)
+  const hiddenOnce = new Set();
+  const markHidden = (node, hash) => {
+    try {
+      if (!node.removed && node.getSharedPluginData(PLUGIN, HIDDEN) !== hash) node.setSharedPluginData(PLUGIN, HIDDEN, hash);
+    } catch {}
+    if (!hash) return;
+    hiddenOnce.delete(node);
+    hiddenOnce.add(node);
+    if (hiddenOnce.size > 20) hiddenOnce.delete(hiddenOnce.values().next().value);
+  };
+  // Shows the image the editor hid, on a layer it isn't open on
+  const unhide = (node) => {
+    try {
+      const hash = node.getSharedPluginData(PLUGIN, HIDDEN);
+      if (!hash || !Array.isArray(node.fills)) return;
+      if (node.fills.some((paint) => paint.type === "IMAGE" && paint.imageHash === hash && paint.visible === false)) {
+        node.fills = node.fills.map((paint) => (paint.type === "IMAGE" && paint.imageHash === hash ? { ...paint, visible: true } : paint));
+      }
+      node.setSharedPluginData(PLUGIN, HIDDEN, "");
+    } catch {}
+  };
+
+  const commitUndo = (figma) => {
+    try {
+      figma.commitUndo();
+    } catch {}
+  };
+
   const ROOT = "data-ligma-3d";
   // The layer whose editor is loading its model, so it's opened once
   let opening = null;
   // The editor last closed while its image was being made
   let closing = null;
-  const open = async (node) => {
+  // `from` is the editor open before, on another layer, whose panel this one
+  // takes the place of
+  const open = async (node, from = null) => {
     const figma = api();
     if (!figma || !state.on || opening) return;
     let settings = settingsOf(node);
     if (!settings) return;
+    // A copy of `from`'s layer made while it was being changed has the
+    // image from before, hidden, and takes the changes it was made with
+    const copied = !!from && !from.staged && settings.model === from.settings.model && hiddenMark(node) === settings.hash;
+    if (copied) settings = { ...structuredClone(from.settings), hash: settings.hash, size: settings.size };
     // Read with them, so an undo while it loads is taken in once it's open
     let stored = storedSettings(node);
     if (!STREAMS) return notify(figma, REASONS.streams);
@@ -4148,16 +4660,51 @@
       scene = await sceneOf(node, settings);
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "Couldn't read the model");
+      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "无法读取该模型");
       return;
     } finally {
       opening = null;
     }
-    // Turned off, or another layer picked, while it loaded
-    if (!state.on || node.removed || selectedModel(figma) !== node) return;
+    // Turned off, or another layer picked, while it loaded. Another 3D layer
+    // picked has the editor in its place, as it would once open
+    if (!state.on || node.removed || selectedModel(figma) !== node) {
+      const next = state.on && selectedModel(figma);
+      if (next && next !== node) open(next, from);
+      return;
+    }
     close();
-    edit = { node, settings, scene, hash: settings.hash, stored, dirty: false, committing: null, dragging: false, timer: 0 };
+    stopLive(node.id);
+    const hidden = hiddenMark(node) === settings.hash;
+    const hasClips = !!scene.rig?.animations?.length;
+    if (hasClips && settings.animation >= scene.rig.animations.length) settings.animation = 0;
+    edit = {
+      node,
+      settings,
+      scene,
+      hash: settings.hash,
+      stored,
+      dirty: false,
+      committing: null,
+      dragging: false,
+      timer: 0,
+      hidden,
+      mode: from?.mode,
+      previewPlaying: hasClips && settings.animation >= 0 && !!settings.animPlay,
+      lastAnimTick: 0,
+    };
     build(edit);
+    if (from?.panel) for (const side of ["left", "top", "right"]) edit.panel.style[side] = from.panel.style[side];
+    if (copied) {
+      // Shown too, for the same reason as in `close`
+      showImage(edit);
+      commitUndo(figma);
+      edit.dirty = true;
+      showOverlay();
+      schedule();
+    } else {
+      showImage(edit);
+      if (edit.previewPlaying) showOverlay();
+    }
     drawPreview();
   };
 
@@ -4166,8 +4713,16 @@
     if (!current) return;
     edit = null;
     clearTimeout(current.timer);
+    // An image hidden under the model drawn over it is shown first, as its
+    // own undo step: Figma may have ended a step of its own with it hidden,
+    // as picking another layer or duplicating this one does, so undoing
+    // the new image lands on the old one rather than an empty layer
+    if (current.hidden) {
+      showImage(current);
+      const figma = api();
+      if (figma) commitUndo(figma);
+    }
     if (current.dirty) commit(current);
-    else showImage(current);
     // Else once its image is made
     if (current.committing) closing = current;
     else release(current.scene);
@@ -4198,7 +4753,7 @@
     schedule();
   };
   const QUICK_FOR = 150;
-  const quick = (current) => performance.now() - (current.moved ?? 0) < QUICK_FOR;
+  const quick = (current) => !!current.previewPlaying || performance.now() - (current.moved ?? 0) < QUICK_FOR;
   const schedule = () => {
     const current = edit;
     clearTimeout(current.timer);
@@ -4232,11 +4787,13 @@
   const hideImage = (current) => {
     if (current.hidden) return;
     current.hidden = setImageVisible(current, true);
+    if (current.hidden) markHidden(current.node, current.hash);
   };
   const showImage = (current) => {
     if (!current.hidden) return;
     current.hidden = false;
     setImageVisible(current, false);
+    markHidden(current.node, "");
   };
 
   // Makes the image again and puts it in the layer's fill in place of the
@@ -4309,6 +4866,7 @@
       else fills[index] = { ...fills[index], imageHash: hash, visible: shown && !busy };
       node.fills = fills;
       current.hidden = busy && shown;
+      markHidden(node, current.hidden ? hash : "");
       node.setSharedPluginData(PLUGIN, SETTINGS, written);
       current.stored = written;
       if (current.staged === staged) current.staged = null;
@@ -4322,7 +4880,7 @@
       current.failed = false;
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(figma, error instanceof ModelError ? REASONS[error.message] : "Couldn't update the model's image");
+      notify(figma, error instanceof ModelError ? REASONS[error.message] : "无法更新模型图像");
       // Still to be made while its editor's open, so the panel doesn't
       // claim it was and closing tries again. Not made again on its own
       // until something changes
@@ -4368,6 +4926,359 @@
     cancelAnimationFrame(overlay.frame);
     overlay.frame = requestAnimationFrame(() => placeOverlay(current));
   };
+  // Shared offscreen scratch canvas so `putImageData` output can be composited
+  // with `source-atop` against cached upper-layer occluders
+  let overlayScratch = null;
+  const getOverlayScratch = (width, height) => {
+    if (!overlayScratch) {
+      overlayScratch = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+    } else if (overlayScratch.width !== width || overlayScratch.height !== height) {
+      overlayScratch.width = width;
+      overlayScratch.height = height;
+    }
+    return overlayScratch;
+  };
+  // Paints a frame from `renderer.draw` at `dx`, `dy`: pixels read back, or
+  // a part of the renderer's own canvas, copied on the GPU
+  const paintDrawn = (context, drawn, dx = 0, dy = 0) => {
+    if (drawn instanceof ImageData) {
+      const scratch = getOverlayScratch(drawn.width, drawn.height);
+      scratch.getContext("2d").putImageData(drawn, 0, 0);
+      context.drawImage(scratch, dx, dy);
+    } else context.drawImage(drawn.surface, drawn.sx, drawn.sy, drawn.width, drawn.height, dx, dy, drawn.width, drawn.height);
+  };
+  // The size a frame's drawn at for a layer `box.pixels` across on screen:
+  // no more than `cap`, in steps of `step`, so zooming a little doesn't
+  // make the renderer's buffers again at every step
+  const frameSize = (box, cap, step) => {
+    const long = Math.max(step, Math.min(cap, Math.ceil(box.pixels / step) * step));
+    const scale = long / Math.max(box.boxWidth, box.boxHeight, 1e-6);
+    return [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
+  };
+  const rectsOverlap = (a, b) => a && b && a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  const intersectRect = (a, b) => {
+    if (!a) return b;
+    if (!b) return a;
+    const x0 = Math.max(a.x, b.x);
+    const y0 = Math.max(a.y, b.y);
+    const x1 = Math.min(a.x + a.width, b.x + b.width);
+    const y1 = Math.min(a.y + a.height, b.y + b.height);
+    return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+  };
+  // World-space intersection of all `clipsContent` ancestor frames of `node`
+  const ancestorClipRect = (node) => {
+    let clip = null;
+    try {
+      for (let p = node?.parent; p && p.type !== "PAGE" && p.type !== "DOCUMENT"; p = p.parent) {
+        if (p.clipsContent && p.absoluteBoundingBox) {
+          clip = intersectRect(clip, p.absoluteBoundingBox);
+        }
+      }
+    } catch {}
+    return clip;
+  };
+  // Expanded world-space AABB covering `node` at `grow`
+  const nodeWorldBounds = (node, grow = 1) => {
+    try {
+      const ab = node.absoluteBoundingBox;
+      if (!ab) return null;
+      if (Math.abs(grow - 1) < 1e-4) return ab;
+      const dw = (ab.width * (grow - 1)) / 2;
+      const dh = (ab.height * (grow - 1)) / 2;
+      return { x: ab.x - dw, y: ab.y - dh, width: ab.width + dw * 2, height: ab.height + dh * 2 };
+    } catch {
+      return null;
+    }
+  };
+  // Collects visible Figma layers overlapping `node` both BELOW (`below`) and
+  // ABOVE (`above`) it in Figma's exact bottom-to-top paint order, plus
+  // ancestor frames whose own fills paint behind `node`
+  const collectLayers = (node, grow = 1) => {
+    const below = [];
+    const above = [];
+    const ancestors = [];
+    const targetBox = nodeWorldBounds(node, grow);
+    if (!targetBox) return { below, above, ancestors };
+    try {
+      const chain = [];
+      for (let cur = node; cur && cur.parent && cur.parent.type !== "DOCUMENT"; cur = cur.parent) {
+        chain.push({ cur, parent: cur.parent });
+        if (cur.parent.type === "PAGE") break;
+      }
+      // Top-down for ancestor fills and below siblings so paint order is bottom-to-top
+      for (let step = chain.length - 1; step >= 0; step--) {
+        const { cur, parent } = chain[step];
+        const parentClip = parent.clipsContent && parent.absoluteBoundingBox ? intersectRect(ancestorClipRect(parent), parent.absoluteBoundingBox) : ancestorClipRect(parent);
+        if (parent.type !== "PAGE" && parent.absoluteBoundingBox && Array.isArray(parent.fills) && parent.fills.some((f) => f.visible !== false)) {
+          ancestors.push({ node: parent, box: parent.absoluteBoundingBox, clip: ancestorClipRect(parent) });
+        }
+        const children = parent.children;
+        if (!Array.isArray(children)) continue;
+        const idx = children.indexOf(cur);
+        if (idx < 0) continue;
+        for (let i = 0; i < idx; i++) {
+          const sib = children[i];
+          if (!sib || sib.removed || sib.visible === false || sib.opacity === 0) continue;
+          const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
+          if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
+          if (!rectsOverlap(rBox, targetBox)) continue;
+          below.push({ node: sib, rBox, clip: parentClip });
+        }
+      }
+      // Bottom-up for above siblings so paint order is bottom-to-top
+      for (let step = 0; step < chain.length; step++) {
+        const { cur, parent } = chain[step];
+        const children = parent.children;
+        if (!Array.isArray(children)) continue;
+        const idx = children.indexOf(cur);
+        if (idx < 0) continue;
+        const parentClip = parent.clipsContent && parent.absoluteBoundingBox ? intersectRect(ancestorClipRect(parent), parent.absoluteBoundingBox) : ancestorClipRect(parent);
+        for (let i = idx + 1; i < children.length; i++) {
+          const sib = children[i];
+          if (!sib || sib.removed || sib.visible === false || sib.opacity === 0) continue;
+          if (livePlayers.has(sib.id)) continue;
+          const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
+          if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
+          if (!rectsOverlap(rBox, targetBox)) continue;
+          above.push({ node: sib, rBox, clip: parentClip });
+        }
+      }
+    } catch {}
+    return { below, above, ancestors };
+  };
+  const collectOccluders = (node, grow = 1) => collectLayers(node, grow).above;
+  const pageBackgroundCss = (figma) => {
+    try {
+      const bgs = figma?.currentPage?.backgrounds;
+      if (Array.isArray(bgs)) {
+        const solid = bgs.find((p) => p.visible !== false && p.type === "SOLID" && p.color);
+        if (solid) {
+          const { r, g, b } = solid.color;
+          const a = solid.opacity ?? 1;
+          return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+        }
+      }
+    } catch {}
+    return "#f5f5f5";
+  };
+  const paintAncestorFills = async (ctx, figma, ancestors) => {
+    for (const { node, box, clip } of ancestors) {
+      const fills = node.fills;
+      if (!Array.isArray(fills)) continue;
+      ctx.save();
+      if (clip) {
+        ctx.beginPath();
+        ctx.rect(clip.x, clip.y, clip.width, clip.height);
+        ctx.clip();
+      }
+      ctx.beginPath();
+      ctx.rect(box.x, box.y, box.width, box.height);
+      ctx.clip();
+      const baseAlpha = node.opacity ?? 1;
+      for (const paint of fills) {
+        if (paint.visible === false) continue;
+        const alpha = baseAlpha * (paint.opacity ?? 1);
+        if (alpha <= 0) continue;
+        if (paint.type === "SOLID" && paint.color) {
+          const { r, g, b } = paint.color;
+          ctx.fillStyle = `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
+          ctx.fillRect(box.x, box.y, box.width, box.height);
+        } else if (paint.type === "IMAGE" && paint.imageHash && figma?.getImageByHash) {
+          try {
+            const bytes = await figma.getImageByHash(paint.imageHash)?.getBytesAsync();
+            const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
+            if (img) {
+              ctx.globalAlpha = alpha;
+              ctx.drawImage(img, box.x, box.y, box.width, box.height);
+              ctx.globalAlpha = 1;
+              try { img.close?.(); } catch {}
+            }
+          } catch {}
+        }
+      }
+      ctx.restore();
+    }
+  };
+  let selectionChangeRev = 0;
+  let lastSelectionKey = "";
+  const layerSignature = (node, settings, layers, width, height, needBg) => {
+    const [[a, c, e], [b, d, f]] = node.absoluteTransform;
+    const grow = fitGrowth(settings);
+    const parts = [
+      selectionChangeRev,
+      needBg ? "bg" : "fg",
+      a.toFixed(3), b.toFixed(3), c.toFixed(3), d.toFixed(3), e.toFixed(1), f.toFixed(1),
+      node.width.toFixed(1), node.height.toFixed(1), grow.toFixed(3),
+      Math.max(1, Math.round(width / 64)), Math.max(1, Math.round(height / 64)),
+    ];
+    if (needBg) {
+      for (const { node: anc, box } of layers.ancestors) {
+        parts.push(`A:${anc.id}:${(anc.opacity ?? 1).toFixed(2)}:${box.x.toFixed(1)},${box.y.toFixed(1)},${box.width.toFixed(1)},${box.height.toFixed(1)}`);
+      }
+      for (const { node: bNode, rBox } of layers.below) {
+        parts.push(`B:${bNode.id}:${(bNode.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
+      }
+    }
+    for (const { node: occ, rBox } of layers.above) {
+      parts.push(`F:${occ.id}:${(occ.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
+    }
+    return parts.join("|");
+  };
+  // World-space -> overlay picture pixel-space 2x3 affine matrix for `fgCtx.setTransform`
+  const worldToOverlayMatrix = (node, grow, picW, picH) => {
+    const [[a, c, e], [b, d, f]] = node.absoluteTransform;
+    const det = a * d - b * c;
+    if (Math.abs(det) < 1e-8) return null;
+    const boxW = node.width * grow;
+    const boxH = node.height * grow;
+    if (boxW <= 0 || boxH <= 0) return null;
+    const ox = (node.width - boxW) / 2;
+    const oy = (node.height - boxH) / 2;
+    const sx = picW / (boxW * det);
+    const sy = picH / (boxH * det);
+    return [
+      d * sx,
+      -b * sy,
+      -c * sx,
+      a * sy,
+      ((-d * e + c * f) / det - ox) * (picW / boxW),
+      ((b * e - a * f) / det - oy) * (picH / boxH),
+    ];
+  };
+  const refreshOverlayLayers = (target, width, height, needBg = false) => {
+    const overlay = target?.overlay;
+    if (!overlay || !target.node || target.node.removed) return;
+    let layers;
+    let sig;
+    try {
+      const grow = fitGrowth(target.settings);
+      layers = collectLayers(target.node, grow);
+      if (!needBg && !layers.above.length) {
+        overlay.bgCanvas = null;
+        overlay.fgCanvas = null;
+        overlay.fgSig = "";
+        overlay.layersReady = true;
+        return;
+      }
+      sig = layerSignature(target.node, target.settings, layers, width, height, needBg);
+    } catch {
+      return;
+    }
+    if (overlay.fgSig === sig || overlay.fgPending === sig) return;
+    overlay.fgPending = sig;
+    const grow = fitGrowth(target.settings);
+    const boxW = target.node.width * grow;
+    const boxH = target.node.height * grow;
+    const pxPerWorld = Math.max(width / Math.max(1, boxW), height / Math.max(1, boxH));
+    const gen = (overlay.fgGen = (overlay.fgGen ?? 0) + 1);
+    const exportList = async (list) => {
+      const rendered = [];
+      for (const item of list) {
+        if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return null;
+        const maxSide = Math.max(item.rBox.width, item.rBox.height, 1);
+        const exportScale = clamp(Math.min(pxPerWorld, 2048 / maxSide), 0.25, 2);
+        try {
+          const bytes = await item.node.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: exportScale } });
+          if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return null;
+          const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
+          if (img) rendered.push({ img, rBox: item.rBox, clip: item.clip });
+        } catch {}
+      }
+      return rendered;
+    };
+    (async () => {
+      const figma = api();
+      const [belowImgs, aboveImgs] = await Promise.all([
+        needBg ? exportList(layers.below) : Promise.resolve([]),
+        layers.above.length ? exportList(layers.above) : Promise.resolve([]),
+      ]);
+      if (!belowImgs || !aboveImgs || overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
+      const mat = worldToOverlayMatrix(target.node, grow, width, height);
+      if (!mat) return;
+      let bg = null;
+      if (needBg) {
+        bg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+        const bctx = bg.getContext("2d");
+        bctx.fillStyle = pageBackgroundCss(figma);
+        bctx.fillRect(0, 0, width, height);
+        bctx.setTransform(...mat);
+        await paintAncestorFills(bctx, figma, layers.ancestors);
+        for (const { img, rBox, clip } of belowImgs) {
+          bctx.save();
+          if (clip) {
+            bctx.beginPath();
+            bctx.rect(clip.x, clip.y, clip.width, clip.height);
+            bctx.clip();
+          }
+          bctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
+          bctx.restore();
+          try { img.close?.(); } catch {}
+        }
+        bctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      let fg = null;
+      if (aboveImgs.length) {
+        fg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
+        const fctx = fg.getContext("2d");
+        fctx.setTransform(...mat);
+        for (const { img, rBox, clip } of aboveImgs) {
+          fctx.save();
+          if (clip) {
+            fctx.beginPath();
+            fctx.rect(clip.x, clip.y, clip.width, clip.height);
+            fctx.clip();
+          }
+          fctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
+          fctx.restore();
+          try { img.close?.(); } catch {}
+        }
+        fctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      overlay.bgCanvas = bg;
+      overlay.fgCanvas = fg;
+      overlay.fgSig = sig;
+      overlay.fgPending = "";
+      overlay.layersReady = true;
+      // Repaint once immediately when the layer isn't already repainting at 30fps
+      if (target === edit && !target.previewPlaying && target.overlay === overlay) placeOverlay(target);
+    })().catch(() => {
+      if (overlay.fgPending === sig) overlay.fgPending = "";
+    });
+  };
+  const paintOverlayFrame = (target, drawn, width, height, needBg = false) => {
+    const overlay = target.overlay;
+    // While it plays, the layers around it are read again only now and
+    // then, as reading them through Figma's API every frame is slow
+    const size = `${width}x${height}`;
+    const now = performance.now();
+    const playing = needBg || !!target.previewPlaying;
+    if (!playing || overlay.layersSize !== size || now - (overlay.layersAt ?? 0) > 600) {
+      overlay.layersSize = size;
+      overlay.layersAt = now;
+      refreshOverlayLayers(target, width, height, needBg);
+    }
+    // In non-mutating live canvas mode, wait for bgCanvas so the underlying static frame never ghosts
+    if (needBg && !overlay.layersReady) return false;
+    const { picture } = overlay;
+    if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
+    const ctx = (overlay.context ??= picture.getContext("2d"));
+    ctx.globalCompositeOperation = "source-over";
+    ctx.clearRect(0, 0, width, height);
+    if (needBg && overlay.bgCanvas) {
+      ctx.drawImage(overlay.bgCanvas, 0, 0, width, height);
+      paintDrawn(ctx, drawn);
+      if (overlay.fgCanvas) ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
+    } else {
+      paintDrawn(ctx, drawn);
+      if (overlay.fgCanvas) {
+        ctx.globalCompositeOperation = "source-atop";
+        ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
+        ctx.globalCompositeOperation = "source-over";
+      }
+    }
+    return true;
+  };
+
   // Where the layer is on screen, and so where the picture goes. Done
   // every frame the view moves, without drawing the model again, so the
   // picture stays on the layer as the canvas pans and zooms
@@ -4385,15 +5296,62 @@
       const grow = fitGrowth(current.settings);
       const [boxWidth, boxHeight] = [node.width * grow, node.height * grow];
       const [ox, oy] = [(node.width - boxWidth) / 2, (node.height - boxHeight) / 2];
-      const place = { left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` };
-      for (const [key, value] of Object.entries(place)) if (layer.style[key] !== value) layer.style[key] = value;
-      Object.assign(picture.style, {
-        width: `${boxWidth * zoom}px`,
-        height: `${boxHeight * zoom}px`,
-        transform: `matrix(${a}, ${b}, ${c}, ${d}, ${(e + a * ox + c * oy - bounds.x) * zoom}, ${(f + b * ox + d * oy - bounds.y) * zoom})`,
-      });
+      // The canvas's place and the frames clipping the layer, read again
+      // only now and then rather than every frame, as reading them makes
+      // the page lay itself out and walks the layer's parents
+      const now = performance.now();
+      if (!overlay.canvasBox || now - overlay.canvasBoxAt > 500) {
+        overlay.canvasBox = [canvas.offsetLeft, canvas.offsetTop, canvas.offsetWidth, canvas.offsetHeight];
+        overlay.canvasBoxAt = now;
+      }
+      if (overlay.clipAt === undefined || now - overlay.clipAt > 250) {
+        overlay.clipWorld = ancestorClipRect(node);
+        overlay.clipAt = now;
+      }
+      const [canvasLeft, canvasTop, canvasWidth, canvasHeight] = overlay.canvasBox;
+      // Clip overlay strictly to the intersection of all `clipsContent` ancestor frames
+      let clipLeft = 0;
+      let clipTop = 0;
+      let clipRight = canvasWidth;
+      let clipBottom = canvasHeight;
+      const clipWorld = overlay.clipWorld;
+      if (clipWorld) {
+        clipLeft = Math.max(clipLeft, (clipWorld.x - bounds.x) * zoom);
+        clipTop = Math.max(clipTop, (clipWorld.y - bounds.y) * zoom);
+        clipRight = Math.min(clipRight, (clipWorld.x + clipWorld.width - bounds.x) * zoom);
+        clipBottom = Math.min(clipBottom, (clipWorld.y + clipWorld.height - bounds.y) * zoom);
+      }
+      const clipW = Math.max(0, clipRight - clipLeft);
+      const clipH = Math.max(0, clipBottom - clipTop);
+      const opacity = String(node.opacity ?? 1);
+      const tx = (e + a * ox + c * oy - bounds.x) * zoom - clipLeft;
+      const ty = (f + b * ox + d * oy - bounds.y) * zoom - clipTop;
       overlay.view = `${bounds.x},${bounds.y},${zoom},${e},${f},${boxWidth},${boxHeight}`;
-      return { pixels: Math.max(boxWidth, boxHeight) * zoom * (devicePixelRatio || 1), boxWidth, boxHeight };
+      const placed = `${canvasLeft + clipLeft},${canvasTop + clipTop},${clipW},${clipH},${boxWidth * zoom},${boxHeight * zoom},${opacity},${a},${b},${c},${d},${tx},${ty}`;
+      // Nothing's written to the page when nothing moved
+      if (placed !== overlay.placed || !overlay.box) {
+        overlay.placed = placed;
+        const place = {
+          left: `${canvasLeft + clipLeft}px`,
+          top: `${canvasTop + clipTop}px`,
+          width: `${clipW}px`,
+          height: `${clipH}px`,
+        };
+        for (const [key, value] of Object.entries(place)) if (layer.style[key] !== value) layer.style[key] = value;
+        Object.assign(picture.style, {
+          width: `${boxWidth * zoom}px`,
+          height: `${boxHeight * zoom}px`,
+          opacity,
+          transform: `matrix(${a}, ${b}, ${c}, ${d}, ${tx}, ${ty})`,
+        });
+        // Whether any of the layer shows inside its clip, from its corners
+        const [w, h] = [boxWidth * zoom, boxHeight * zoom];
+        const xs = [tx, a * w + tx, c * h + tx, a * w + c * h + tx];
+        const ys = [ty, b * w + ty, d * h + ty, b * w + d * h + ty];
+        const inside = Math.max(...xs) > 0 && Math.min(...xs) < clipW && Math.max(...ys) > 0 && Math.min(...ys) < clipH;
+        overlay.box = { pixels: Math.max(boxWidth, boxHeight) * zoom * (devicePixelRatio || 1), boxWidth, boxHeight, visible: clipW > 0.5 && clipH > 0.5 && inside };
+      }
+      return overlay.box;
     } catch {
       return null;
     }
@@ -4402,16 +5360,16 @@
   const placeOverlay = (current) => {
     const overlay = current.overlay;
     const box = positionOverlay(current);
-    if (!box) return;
-    const { picture } = overlay;
-    // Smaller while it's moving, as it's drawn every frame
+    if (!box || !box.visible) return;
+    // Smaller while it's moving or playing, as it's drawn every frame
     const moving = quick(current);
-    const scale = Math.min(1, (moving ? 1024 : 2048) / box.pixels) * (box.pixels / Math.max(box.boxWidth, box.boxHeight));
-    const [width, height] = [Math.max(1, Math.round(box.boxWidth * scale)), Math.max(1, Math.round(box.boxHeight * scale))];
-    const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving });
+    const [width, height] = frameSize(box, current.previewPlaying ? 768 : moving ? 1024 : 2048, 64);
+    const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving, direct: true });
     if (!drawn) return;
-    if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
-    picture.getContext("2d").putImageData(drawn, 0, 0);
+    // During live preview playback (when not dragging/committing), use non-mutating
+    // 3-layer compositing so web/other viewers always keep seeing the static frame
+    const nonMutating = current.previewPlaying && !current.dirty && !current.dragging;
+    paintOverlayFrame(current, drawn, width, height, nonMutating);
     overlay.pixels = box.pixels;
     if (current.dirty || current.dragging) hideImage(current);
   };
@@ -4424,7 +5382,7 @@
       // Still ahead of the image: looked at again shortly, so it's never
       // left on the canvas once its editor's gone
       const open = current === edit;
-      if (current.committing || (open && (current.dirty || current.dragging))) {
+      if (current.committing || (open && (current.dirty || current.dragging || current.previewPlaying))) {
         hideOverlay(current, 300);
         return;
       }
@@ -4466,19 +5424,17 @@
       }
       const [pixelWidth, pixelHeight] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
       if (preview.width !== pixelWidth || preview.height !== pixelHeight) Object.assign(preview, { width: pixelWidth, height: pixelHeight });
-      const drawn = renderer.draw(current.scene, current.settings, width * ratio, height * ratio, 1, { quick: quick(current) });
+      const drawn = renderer.draw(current.scene, current.settings, width * ratio, height * ratio, 1, { quick: quick(current), direct: true });
       const context = preview.getContext("2d");
       // Without a new picture, the last one stays rather than a blank
       if (drawn) context.clearRect(0, 0, pixelWidth, pixelHeight);
       const [left, top] = [Math.round(((box.width - width) / 2) * ratio), Math.round(((box.height - height) / 2) * ratio)];
       if (drawn && current.mode === "lights") {
         // Greyed, as the model can't be moved here: the lights can
-        const flat = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(drawn.width, drawn.height) : Object.assign(document.createElement("canvas"), { width: drawn.width, height: drawn.height });
-        flat.getContext("2d").putImageData(drawn, 0, 0);
         context.filter = "grayscale(1) opacity(0.55)";
-        context.drawImage(flat, left, top);
+        paintDrawn(context, drawn, left, top);
         context.filter = "none";
-      } else if (drawn) context.putImageData(drawn, left, top);
+      } else if (drawn) paintDrawn(context, drawn, left, top);
       // How the camera sees the scene in the preview, for the light handles
       const fov = (clamp(current.settings.fov, 5, 120) * Math.PI) / 180;
       const frameAspect = width / height;
@@ -4519,6 +5475,8 @@
     cube: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 5.5 18 9v6l-6 3.5L6 15V9l6-3.5Zm0 0v0M6 9l6 3.5m0 0L18 9m-6 3.5v6" stroke="var(--fpl-icon-color, var(--color-icon, currentColor))" stroke-linejoin="round"/></svg>`,
     // On the 16 pixel grid of Figma's own layer icons
     layer: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5 13 5.25v5.5L8 13.5l-5-2.75v-5.5L8 2.5ZM3 5.25 8 8l5-2.75M8 8v5.5" stroke="var(--fpl-icon-color, var(--color-icon, currentColor))" stroke-linejoin="round"/></svg>`,
+    play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.6v8.8a.6.6 0 0 0 .92.51l7-4.4a.6.6 0 0 0 0-1.02l-7-4.4A.6.6 0 0 0 5 3.6Z"/></svg>`,
+    pause: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.8"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.8"/></svg>`,
   };
 
   // Changes to the files kept with the model run one at a time for each
@@ -4548,7 +5506,7 @@
       return { main, files, checked, packed: repacked };
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "Couldn't keep the files with the model");
+      notify(figma, REASONS[error instanceof ModelError ? error.message : ""] ?? "无法将这些文件随模型一起保存");
       return null;
     }
   };
@@ -4566,7 +5524,7 @@
         image = await bitmap(bytes, file.type);
       } catch {}
       if (!image) {
-        notify(api(), "Couldn't read the image");
+        notify(api(), "无法读取该图片");
         return;
       }
     }
@@ -4608,7 +5566,7 @@
       }
     } catch (error) {
       console.warn("Ligma 3D:", error);
-      notify(api(), "Couldn't read those files");
+      notify(api(), "无法读取这些文件");
       return;
     }
     if (!added.length) return;
@@ -4623,7 +5581,7 @@
             return (await parse(main, files)).scene;
           } catch (error) {
             console.warn("Ligma 3D:", error);
-            notify(api(), "Couldn't read the model with those files");
+            notify(api(), "无法使用这些文件读取模型");
             return null;
           }
         },
@@ -4639,7 +5597,7 @@
       release(before);
       buildMaterials(current);
       change({});
-      notify(api(), `Added ${added.length} ${added.length === 1 ? "file" : "files"}`, 2000);
+      notify(api(), `已添加 ${added.length} 个文件`, 2000);
     });
   };
 
@@ -4727,7 +5685,7 @@
       else if (isImage(files[0])) setTexture(current, key, files[0]);
     });
     let shown = "";
-    const label = whole ? "" : look.name || "Default";
+    const label = whole ? "" : look.name || "默认";
     const sync = () => {
       const chosen = current.scene.picked.get(key);
       const off = (current.settings.bare ?? []).includes(key);
@@ -4748,19 +5706,19 @@
         remove.dataset.restoring = String(restoring);
         remove.innerHTML = restoring ? ICONS.add : ICONS.remove;
       }
-      const source = current.scene.kind === "obj" ? "From .mtl" : "In the file";
+      const source = current.scene.kind === "obj" ? "来自 .mtl" : "内置于文件";
       if (whole) {
-        name.textContent = chosen ? file : own ? source : restoring ? "Texture removed" : "Add texture";
-        meta.textContent = image ? size : "PNG, JPG or WebP";
+        name.textContent = chosen ? file : own ? source : restoring ? "已移除贴图" : "添加贴图";
+        meta.textContent = image ? size : "PNG、JPG 或 WebP";
       } else {
         name.textContent = label;
-        meta.textContent = chosen ? `${file} · ${size}` : own ? `${source} · ${size}` : restoring ? "Texture removed" : "No texture";
+        meta.textContent = chosen ? `${file} · ${size}` : own ? `${source} · ${size}` : restoring ? "已移除贴图" : "无贴图";
       }
-      const subject = whole ? "the model" : label;
-      pick.title = image ? `Replace the texture for ${subject}` : `Choose a texture for ${subject}`;
+      const subject = whole ? "模型" : label;
+      pick.title = image ? `替换${subject}的贴图` : `为${subject}选择贴图`;
       pick.setAttribute("aria-label", pick.title);
-      replace.title = `Replace the texture for ${subject}`;
-      remove.title = restoring ? `Use ${subject}'s own texture again` : chosen && look.texture && !off ? `Use ${subject}'s own texture` : `Remove the texture for ${subject}`;
+      replace.title = `替换${subject}的贴图`;
+      remove.title = restoring ? `恢复${subject}自带贴图` : chosen && look.texture && !off ? `改回${subject}自带贴图` : `移除${subject}的贴图`;
       replace.setAttribute("aria-label", replace.title);
       remove.setAttribute("aria-label", remove.title);
       // Drawn again only once what it shows changes
@@ -4774,6 +5732,141 @@
     return { row, sync };
   };
 
+  const buildAnimation = (current) => {
+    const box = current.animationBox;
+    if (!box) return;
+    box.replaceChildren();
+    const anims = current.scene.rig?.animations ?? [];
+    if (!anims.length) {
+      box.hidden = true;
+      current.syncAnimation = null;
+      return;
+    }
+    box.hidden = false;
+    const head = box.appendChild(document.createElement("div"));
+    head.className = "section";
+    head.textContent = "动画";
+
+    const clipRow = box.appendChild(document.createElement("div"));
+    clipRow.className = "row menu";
+    const clipLabel = clipRow.appendChild(document.createElement("span"));
+    clipLabel.className = "label";
+    clipLabel.textContent = "动作";
+    const select = clipRow.appendChild(document.createElement("select"));
+    select.setAttribute("aria-label", "动作");
+    select.append(Object.assign(document.createElement("option"), { value: "-1", textContent: "默认姿势（静态）" }));
+    anims.forEach((anim, i) => {
+      const dur = anim.duration > 0 ? ` (${anim.duration.toFixed(1)}s)` : "";
+      select.append(Object.assign(document.createElement("option"), { value: String(i), textContent: `${anim.name}${dur}` }));
+    });
+    select.addEventListener("change", () => {
+      const next = parseInt(select.value, 10);
+      if (next < 0) {
+        current.previewPlaying = false;
+        change({ animation: -1, animTime: 0, animPlay: false });
+      } else {
+        current.previewPlaying = true;
+        current.lastAnimTick = performance.now();
+        change({ animation: next, animTime: 0 });
+        showOverlay();
+      }
+    });
+
+    const playRow = box.appendChild(document.createElement("div"));
+    playRow.className = "anim-play-row";
+    const playBtn = playRow.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon anim-play-btn" }));
+    const range = playRow.appendChild(Object.assign(document.createElement("input"), { type: "range", min: 0, max: 1, step: 0.01, className: "anim-range" }));
+    range.setAttribute("aria-label", "动画进度");
+    const timeText = playRow.appendChild(document.createElement("span"));
+    timeText.className = "anim-time";
+
+    playBtn.addEventListener("click", () => {
+      if (current.settings.animation < 0) return;
+      current.previewPlaying = !current.previewPlaying;
+      current.lastAnimTick = performance.now();
+      current.syncAnimation?.();
+      if (current.previewPlaying) {
+        showOverlay();
+      } else {
+        current.dirty = true;
+        drawPreview();
+        showOverlay();
+        schedule();
+      }
+    });
+    range.addEventListener("pointerdown", () => {
+      current.dragging = true;
+      if (current.previewPlaying) {
+        current.previewPlaying = false;
+        current.syncAnimation?.();
+      }
+    });
+    range.addEventListener("input", () => {
+      const t = Math.max(0, parseFloat(range.value) || 0);
+      change({ animTime: t });
+    });
+    range.addEventListener("change", () => {
+      current.dragging = false;
+      schedule();
+    });
+
+    const speedRow = box.appendChild(document.createElement("div"));
+    speedRow.className = "row choices";
+    const speedLabel = speedRow.appendChild(document.createElement("span"));
+    speedLabel.className = "label";
+    speedLabel.textContent = "倍速";
+    const speedGroup = speedRow.appendChild(document.createElement("div"));
+    speedGroup.className = "segments";
+    speedGroup.setAttribute("role", "radiogroup");
+    speedGroup.setAttribute("aria-label", "倍速");
+    const speeds = [0.5, 1, 2];
+    const speedButtons = speeds.map((value) => {
+      const btn = speedGroup.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: `${value}×` }));
+      btn.setAttribute("role", "radio");
+      btn.addEventListener("click", () => change({ animSpeed: value }));
+      return btn;
+    });
+
+    const liveRow = box.appendChild(document.createElement("label"));
+    liveRow.className = "row toggle";
+    liveRow.title = "关闭编辑面板后仍在 Pigma 画布上动态播放（导出或他人查看时为当前定格帧）";
+    const liveBox = liveRow.appendChild(Object.assign(document.createElement("input"), { type: "checkbox" }));
+    liveRow.append("画布实时播放");
+    liveBox.addEventListener("change", () => {
+      const on = liveBox.checked;
+      if (on && current.settings.animation >= 0) {
+        current.previewPlaying = true;
+        current.lastAnimTick = performance.now();
+      }
+      change({ animPlay: on });
+    });
+
+    current.syncAnimation = () => {
+      const idx = current.settings.animation ?? -1;
+      const valid = idx >= 0 && idx < anims.length;
+      if (select.value !== String(valid ? idx : -1)) select.value = String(valid ? idx : -1);
+      playRow.hidden = !valid;
+      speedRow.hidden = !valid;
+      liveRow.hidden = !valid;
+      if (!valid) return;
+      const dur = Math.max(0.01, anims[idx].duration || 0);
+      const t = clamp(current.settings.animTime ?? 0, 0, dur);
+      range.max = String(dur);
+      if (document.activeElement !== range) range.value = String(t);
+      timeText.textContent = `${t.toFixed(1)}/${dur.toFixed(1)}s`;
+      const playing = !!current.previewPlaying;
+      if (playBtn.dataset.playing !== String(playing)) {
+        playBtn.dataset.playing = String(playing);
+        playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+        playBtn.title = playing ? "暂停预览并定格当前帧" : "播放动画预览";
+        playBtn.setAttribute("aria-label", playBtn.title);
+      }
+      speedButtons.forEach((btn, i) => btn.setAttribute("aria-checked", String(Math.abs((current.settings.animSpeed ?? 1) - speeds[i]) < 0.01)));
+      liveBox.checked = !!current.settings.animPlay;
+    };
+    current.syncAnimation();
+  };
+
   const buildMaterials = (current) => {
     const box = current.materials;
     if (!box) return;
@@ -4785,7 +5878,7 @@
     // Folded away, for a model of many materials, and kept so for every
     // model until it's opened again
     const toggle = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "fold" }));
-    toggle.append(looks.length > 1 ? "Materials" : "Texture");
+    toggle.append(looks.length > 1 ? "材质列表" : "贴图");
     toggle.insertAdjacentHTML("beforeend", ICONS.chevron);
     const list = document.createElement("div");
     list.className = "rows";
@@ -4794,7 +5887,7 @@
     const fold = (folded) => {
       list.hidden = folded;
       toggle.setAttribute("aria-expanded", String(!folded));
-      toggle.title = folded ? "Show materials" : "Hide materials";
+      toggle.title = folded ? "展开材质" : "收起材质";
     };
     let folded = false;
     try {
@@ -4812,7 +5905,7 @@
     if (["obj", "gltf", "fbx"].includes(scene.kind) || (scene.kind === "glb" && scene.missing.length)) {
       const input = box.appendChild(Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: `.mtl,.bin,${IMAGE_TYPES}`, hidden: true }));
       const add = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", innerHTML: ICONS.add }));
-      add.title = { obj: "Add the model's .mtl and textures", gltf: "Add the model's .bin and images", glb: "Add the model's .bin and images", fbx: "Add the model's textures" }[scene.kind];
+      add.title = { obj: "添加模型的 .mtl 与贴图文件", gltf: "添加模型的 .bin 与图片文件", glb: "添加模型的 .bin 与图片文件", fbx: "添加模型的贴图文件" }[scene.kind];
       add.setAttribute("aria-label", add.title);
       add.addEventListener("click", () => input.click());
       input.addEventListener("change", () => {
@@ -4834,7 +5927,7 @@
     const panel = document.createElement("div");
     panel.setAttribute(ROOT, "panel");
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "3D model");
+    panel.setAttribute("aria-label", "3D 模型");
     const head = panel.appendChild(document.createElement("div"));
     head.className = "head";
     const title = head.appendChild(document.createElement("div"));
@@ -4844,8 +5937,8 @@
     file.className = "file";
     file.textContent = current.settings.file ?? "";
     file.title = current.settings.file ?? "";
-    const closeButton = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "Close", innerHTML: ICONS.close }));
-    closeButton.setAttribute("aria-label", "Close");
+    const closeButton = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "关闭", innerHTML: ICONS.close }));
+    closeButton.setAttribute("aria-label", "关闭");
     closeButton.addEventListener("click", () => close());
 
     const stage = panel.appendChild(document.createElement("div"));
@@ -4864,12 +5957,12 @@
     const modes = stage.appendChild(document.createElement("div"));
     modes.className = "modes";
     modes.setAttribute("role", "radiogroup");
-    modes.setAttribute("aria-label", "Edit");
+    modes.setAttribute("aria-label", "编辑模式");
     current.modeButtons = {};
     gizmo.addEventListener("pointerdown", (event) => event.button === 0 && dragGizmo(current, event));
     for (const [mode, label, icon] of [
-      ["object", "Object: turn and scale the model", ICONS.cube],
-      ["lights", "Lights: add and move lights", ICONS.sun],
+      ["object", "模型：旋转与缩放模型", ICONS.cube],
+      ["lights", "灯光：添加与移动光源", ICONS.sun],
     ]) {
       const button = modes.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: label, innerHTML: icon }));
       button.setAttribute("role", "radio");
@@ -4889,7 +5982,7 @@
     const expand = stage.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon expand" }));
     expand.addEventListener("click", () => setExpanded(current, !current.expanded));
     current.expandButton = expand;
-    preview.title = "Drag to rotate, Alt-drag to roll, scroll to scale, double-click to reset the rotation";
+    preview.title = "拖动旋转，按住 Alt 拖动滚转，滚轮缩放，双击重置旋转";
     current.preview = preview;
     // The light, dragged around the model on a sphere facing the camera,
     // or behind it with Alt (Option). It stays where it's put as the model
@@ -4898,7 +5991,7 @@
     ring.className = "ring";
     const lamp = stage.appendChild(document.createElement("div"));
     lamp.className = "lamp";
-    lamp.title = "Drag to move the light, Alt-drag to put it behind the model";
+    lamp.title = "拖动调整主光位置，按住 Alt 拖动可移到模型背面";
     current.lamp = lamp;
     current.ring = ring;
     lamp.addEventListener("pointerdown", (event) => {
@@ -4982,7 +6075,7 @@
     // - scale it and 0 resets its rotation
     preview.tabIndex = 0;
     preview.setAttribute("role", "img");
-    preview.setAttribute("aria-label", "Model preview. Arrow keys turn the model, Shift turns it further, plus and minus scale it, 0 resets its rotation");
+    preview.setAttribute("aria-label", "模型预览，方向键旋转，按住 Shift 步进更大，加减键缩放，按 0 重置旋转");
     preview.addEventListener("keydown", (event) => {
       if (current.mode === "lights" && ["+", "=", "-", "_", "0"].includes(event.key)) {
         event.preventDefault();
@@ -5009,6 +6102,9 @@
     current.fields = [];
     const boxes = { object: scroller.appendChild(document.createElement("div")), lights: scroller.appendChild(document.createElement("div")) };
     current.boxes = boxes;
+    current.animationBox = boxes.object.appendChild(document.createElement("div"));
+    current.animationBox.className = "animation-box";
+    buildAnimation(current);
     current.materials = boxes.object.appendChild(document.createElement("div"));
     current.materials.className = "materials";
     buildMaterials(current);
@@ -5152,7 +6248,7 @@
       current.fields.push({ control, range, number, row });
       if (control.color) {
         const swatch = row.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "swatch" }));
-        const name = control.colorLabel ?? `${control.label} color`;
+        const name = control.colorLabel ?? `${control.label}颜色`;
         swatch.title = name;
         swatch.setAttribute("aria-label", name);
         swatch.setAttribute("aria-haspopup", "dialog");
@@ -5164,11 +6260,11 @@
 
     const foot = panel.appendChild(document.createElement("div"));
     foot.className = "foot";
-    const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "Reset" }));
-    // Everything but the texture and how scaling frames the model
+    const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "重置" }));
+    // Everything but the texture, animation clip and how scaling frames the model
     reset.addEventListener("click", () => {
-      const { fit, fitScale, textures, bare, resolution } = current.settings;
-      change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution });
+      const { fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay } = current.settings;
+      change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay });
     });
 
     // Keys typed here stay out of Figma's shortcuts, but Escape closes
@@ -5247,7 +6343,7 @@
     const button = current.expandButton;
     if (button) {
       button.innerHTML = expanded ? ICONS.collapse : ICONS.expand;
-      button.title = expanded ? "Shrink the preview back into the panel" : "Enlarge the preview";
+      button.title = expanded ? "收起放大预览" : "放大预览";
       button.setAttribute("aria-label", button.title);
       button.setAttribute("aria-pressed", String(expanded));
     }
@@ -5298,16 +6394,16 @@
     element.setAttribute("aria-label", name);
     element.innerHTML = `<div class="square" role="slider" tabindex="0"><div class="knob"></div></div><div class="hue" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="360"><div class="knob"></div></div><div class="hex-row"><span class="dot"></span><input class="hex" spellcheck="false" maxlength="7"></div><div class="presets"></div>`;
     const [square, hue, hex, presets] = [".square", ".hue", ".hex", ".presets"].map((selector) => element.querySelector(selector));
-    square.setAttribute("aria-label", `${name}, saturation and brightness`);
-    hue.setAttribute("aria-label", `${name}, hue`);
-    hex.setAttribute("aria-label", `${name}, hex`);
+    square.setAttribute("aria-label", `${name}，饱和度与明度`);
+    hue.setAttribute("aria-label", `${name}，色相`);
+    hex.setAttribute("aria-label", `${name}，十六进制色值`);
     let hsv = hexToHsv(get());
     const show = () => {
       const value = hsvToHex(hsv);
       square.style.background = `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hsv[0]} 100% 50%))`;
       Object.assign(square.firstChild.style, { left: `${hsv[1] * 100}%`, top: `${(1 - hsv[2]) * 100}%`, background: value });
       Object.assign(hue.firstChild.style, { left: `${(hsv[0] / 360) * 100}%`, background: `hsl(${hsv[0]} 100% 50%)` });
-      square.setAttribute("aria-valuetext", `Saturation ${Math.round(hsv[1] * 100)}%, brightness ${Math.round(hsv[2] * 100)}%`);
+      square.setAttribute("aria-valuetext", `饱和度 ${Math.round(hsv[1] * 100)}%，明度 ${Math.round(hsv[2] * 100)}%`);
       hue.setAttribute("aria-valuenow", String(Math.round(hsv[0])));
       element.querySelector(".dot").style.background = value;
       if (document.activeElement !== hex) hex.value = value.slice(1).toUpperCase();
@@ -5406,12 +6502,12 @@
   const buildPresets = (current, box) => {
     const head = box.appendChild(document.createElement("div"));
     head.className = "section with-action";
-    head.append("Presets");
+    head.append("光照预设");
     const actions = head.appendChild(document.createElement("span"));
     actions.className = "adds";
-    const copy = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "Copy lighting", innerHTML: ICONS.copy }));
+    const copy = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "复制光照", innerHTML: ICONS.copy }));
     copy.setAttribute("aria-label", copy.title);
-    const paste = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "Paste lighting", innerHTML: ICONS.paste }));
+    const paste = actions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "粘贴光照", innerHTML: ICONS.paste }));
     paste.setAttribute("aria-label", paste.title);
     current.syncPaste = () => (paste.disabled = !copiedLighting());
     current.syncPaste();
@@ -5420,11 +6516,11 @@
       try {
         localStorage.setItem(COPIED, JSON.stringify(taken));
       } catch {
-        notify(api(), "Couldn't copy the lighting", 2000);
+        notify(api(), "无法复制光照设置", 2000);
         return;
       }
       current.syncPaste();
-      notify(api(), "Lighting copied", 1500);
+      notify(api(), "已复制光照设置", 1500);
     });
     paste.addEventListener("click", () => {
       const saved = copiedLighting();
@@ -5493,31 +6589,31 @@
       current.boxes.lights.hidden = mode !== "lights";
     }
     current.stage?.classList.toggle("lighting-mode", mode === "lights");
-    if (current.hint) current.hint.textContent = mode === "object" ? "Drag to rotate, scroll to scale, drag the light to move it" : "Drag a light to move it, or an arrow to move it along one axis. Alt puts a sun behind. Scroll to zoom, double-click to see every light";
+    if (current.hint) current.hint.textContent = mode === "object" ? "拖动旋转模型，滚轮缩放，拖动光点调整主光" : "拖动光源移动，或拖动坐标轴沿单轴移动，按住 Alt 可移到背面，滚轮缩放，双击查看全部光源";
     syncControls();
     drawPreview();
   };
 
   // The lights, a row each: picked to edit below, shown or hidden, or
   // removed. Suns and points are added from the heading
-  const lightName = (light, i) => `${light.type === "sun" ? "Sun" : "Point"} ${i + 1}`;
+  const lightName = (light, i) => `${light.type === "sun" ? "平行光" : "点光源"} ${i + 1}`;
   const buildLightList = (current, box) => {
     buildPresets(current, box);
     const head = box.appendChild(document.createElement("div"));
     head.className = "section with-action";
-    head.append("Lights");
+    head.append("光源列表");
     const adds = head.appendChild(document.createElement("span"));
     adds.className = "adds";
     for (const [type, label, icon] of [
-      ["sun", "Add a sun", ICONS.sun],
-      ["point", "Add a point light", ICONS.point],
+      ["sun", "添加平行光", ICONS.sun],
+      ["point", "添加点光源", ICONS.point],
     ]) {
       const button = adds.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: label, innerHTML: icon }));
       button.setAttribute("aria-label", label);
       button.addEventListener("click", () => {
         const lights = current.settings.lights;
         if (lights.length >= MAX_LIGHTS) {
-          notify(api(), `Up to ${MAX_LIGHTS} lights`, 2000);
+          notify(api(), `最多添加 ${MAX_LIGHTS} 个光源`, 2000);
           return;
         }
         // Across from the first, so it shows as it's added
@@ -5571,14 +6667,14 @@
         pick.querySelector(".dot").style.background = light.color;
         pick.querySelector(".name").textContent = name;
         pick.setAttribute("aria-pressed", String(i === current.light));
-        pick.title = `Edit ${name}`;
+        pick.title = `编辑 ${name}`;
         if (eye.dataset.on !== String(light.on)) {
           eye.dataset.on = String(light.on);
           eye.innerHTML = light.on ? ICONS.eye : ICONS.eyeOff;
         }
-        eye.title = light.on ? `Hide ${name}` : `Show ${name}`;
+        eye.title = light.on ? `隐藏 ${name}` : `显示 ${name}`;
         eye.setAttribute("aria-label", eye.title);
-        remove.title = `Remove ${name}`;
+        remove.title = `移除 ${name}`;
         remove.setAttribute("aria-label", remove.title);
         remove.disabled = lights.length < 2;
       });
@@ -5758,6 +6854,7 @@
   const syncControls = () => {
     if (!edit) return;
     placeLamp(edit);
+    edit.syncAnimation?.();
     edit.syncTexture?.();
     edit.syncLights?.();
     for (const { control, range, number, swatch, box, buttons, select, readout, row, get } of edit.fields) {
@@ -5825,7 +6922,7 @@
       button = Object.assign(document.createElement("button"), { type: "button", className: crop.className });
       button.setAttribute("data-ligma-3d-bar", "");
       const label = crop.querySelector("span")?.cloneNode(false) ?? document.createElement("span");
-      label.textContent = "Edit 3D";
+      label.textContent = "编辑 3D";
       button.innerHTML = ICONS.cube;
       button.append(label);
       // Pressed here, not handed to Figma's bar first, which may take the
@@ -5848,18 +6945,228 @@
     if (crop.previousElementSibling !== button) crop.before(button);
   };
 
+  // Double-clicking a selected 3D layer opens its editor, in place of
+  // Figma's image editing. Figma tells a double click from two presses
+  // itself, so the second press is kept from it, with what follows it. A
+  // press the system counts as a second click is one too, as the first
+  // may only have focused the page
+  const DOUBLE_CLICK = 500;
+  let lastPress = null;
+  let swallowing = false;
+  const swallow = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onLayer = (figma, canvas, node, event) => {
+    try {
+      const rect = canvas.getBoundingClientRect();
+      const { bounds, zoom } = figma.viewport;
+      const [x, y] = [bounds.x + (event.clientX - rect.left) / zoom, bounds.y + (event.clientY - rect.top) / zoom];
+      const box = node.absoluteBoundingBox;
+      return !!box && x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+    } catch {
+      return false;
+    }
+  };
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"]) {
+    addEventListener(
+      type,
+      (event) => {
+        if (type !== "pointerdown") {
+          if (!swallowing) return;
+          swallow(event);
+          if (type === "dblclick") swallowing = false;
+          return;
+        }
+        swallowing = false;
+        const canvas = state.on && event.button === 0 && mainCanvas();
+        if (!canvas || event.target !== canvas) {
+          lastPress = null;
+          return;
+        }
+        const before = lastPress;
+        const press = { at: event.timeStamp, x: event.clientX, y: event.clientY };
+        lastPress = press;
+        const twice = event.detail >= 2 || (before && press.at - before.at <= DOUBLE_CLICK && Math.hypot(press.x - before.x, press.y - before.y) <= 6);
+        if (!twice) return;
+        if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+        const figma = api();
+        const node = figma && selectedModel(figma);
+        if (!node || !onLayer(figma, canvas, node, event)) return;
+        lastPress = null;
+        swallowing = true;
+        swallow(event);
+        if (edit?.node !== node) open(node);
+      },
+      true,
+    );
+  }
+
+  // Live canvas animation playback for 3D layers with `animPlay: true` even
+  // when the 3D editor panel is closed. Never mutates `node.fills` so web
+  // and other clients always see the baked static frame
+  const stopLive = (id) => {
+    const player = livePlayers.get(id);
+    if (!player) return;
+    livePlayers.delete(id);
+    player.overlay?.layer?.remove();
+    player.overlay = null;
+    release(player.scene);
+  };
+  const stopAllLive = () => {
+    for (const id of [...livePlayers.keys()]) stopLive(id);
+  };
+  addEventListener("beforeunload", stopAllLive);
+
+  let lastLiveScan = 0;
+  let lastFullScan = 0;
+  let lastLivePage = "";
+  let lastLiveEdit = null;
+  let knownModels = [];
+  // The page's 3D layers, found by Figma by their data where it can, as
+  // walking every layer of a large page through the API is slow
+  const findModels = (page) => {
+    try {
+      return page.findAllWithCriteria({ sharedPluginData: { namespace: PLUGIN, keys: [SETTINGS] } }).filter(isModel);
+    } catch {
+      return page.findAll((node) => isModel(node));
+    }
+  };
+  const scanLiveAnimations = (figma) => {
+    const now = performance.now();
+    const pageId = figma.currentPage?.id ?? "";
+    if (pageId !== lastLivePage) {
+      stopAllLive();
+      lastLivePage = pageId;
+      lastLiveScan = 0;
+      lastFullScan = 0;
+    }
+    // An editor opened or closed, as on a layer just placed, looks again at once
+    const editing = edit?.node ?? null;
+    if (editing !== lastLiveEdit) {
+      lastLiveEdit = editing;
+      lastLiveScan = 0;
+      lastFullScan = 0;
+    }
+    if (now - lastLiveScan < 700) return;
+    lastLiveScan = now;
+    // The whole page now and then, else only the 3D layers already found
+    const full = now - lastFullScan > 4000;
+    let nodes = [];
+    if (full) {
+      try {
+        nodes = findModels(figma.currentPage);
+      } catch {
+        return;
+      }
+      knownModels = nodes;
+      lastFullScan = now;
+    } else nodes = knownModels;
+    const wanted = new Map();
+    for (const node of nodes) {
+      if (node.removed) continue;
+      // Recover any 3D layer left hidden in Figma by an earlier session or crash
+      if (full && edit?.node !== node && closing?.node !== node) {
+        unhide(node);
+        const saved = settingsOf(node);
+        if (saved?.hash && Array.isArray(node.fills) && node.fills.some((p) => p.type === "IMAGE" && p.imageHash === saved.hash && p.visible === false)) {
+          try {
+            node.fills = node.fills.map((p) => (p.type === "IMAGE" && p.imageHash === saved.hash ? { ...p, visible: true } : p));
+          } catch {}
+        }
+      }
+      if (node.visible === false || edit?.node === node) continue;
+      const settings = settingsOf(node);
+      if (!settings?.animPlay || settings.animation < 0) continue;
+      if (wanted.size >= MAX_LIVE) break;
+      wanted.set(node.id, { node, settings });
+    }
+    for (const id of [...livePlayers.keys()]) {
+      if (!wanted.has(id)) stopLive(id);
+    }
+    const canvas = mainCanvas();
+    if (!canvas) return;
+    for (const [id, { node, settings }] of wanted) {
+      const existing = livePlayers.get(id);
+      if (existing) {
+        existing.node = node;
+        existing.settings = settings;
+        existing.hash = settings.hash;
+        continue;
+      }
+      const player = {
+        node,
+        settings,
+        scene: null,
+        overlay: null,
+        time: settings.animTime ?? 0,
+        lastDraw: 0,
+        lastTick: performance.now(),
+        hash: settings.hash,
+        loading: true,
+      };
+      livePlayers.set(id, player);
+      sceneOf(node, settings)
+        .then((scene) => {
+          if (livePlayers.get(id) !== player || node.removed || edit?.node === node) {
+            release(scene);
+            return;
+          }
+          if (!scene.rig?.animations?.length) {
+            stopLive(id);
+            return;
+          }
+          const c = mainCanvas();
+          if (!c) {
+            stopLive(id);
+            return;
+          }
+          const layer = document.createElement("div");
+          layer.setAttribute(ROOT, "overlay");
+          const picture = layer.appendChild(document.createElement("canvas"));
+          picture.style.setProperty("background", "none", "important");
+          c.after(layer);
+          player.scene = scene;
+          player.overlay = { layer, picture, canvas: c, view: "", layersReady: false };
+          player.loading = false;
+          player.lastTick = performance.now();
+        })
+        .catch(() => stopLive(id));
+    }
+  };
+
   // Closes the editor once its layer isn't selected, takes in an undo or redo, and makes the image again once the
   // layer's resized
   const tick = () => {
     const figma = state.on && api();
     if (!figma) {
       close();
+      stopAllLive();
       return;
     }
+    // An undo back to a step Figma ended while the editor had the image
+    // hidden, as picking another layer does, shows it again. Not undone
+    // with the next undo, which goes on past that step
+    for (const node of hiddenOnce) {
+      if (node.removed) hiddenOnce.delete(node);
+      else if (edit?.node !== node && closing?.node !== node) unhide(node);
+    }
+    try {
+      const selKey = (figma.currentPage?.selection ?? []).map((n) => n.id).join(",");
+      if (selKey !== lastSelectionKey) {
+        lastSelectionKey = selKey;
+        selectionChangeRev++;
+      }
+    } catch {}
+    scanLiveAnimations(figma);
     const current = edit;
     if (current) {
       if (current.node.removed || selectedModel(figma) !== current.node) {
+        // Another 3D layer picked, as a copy just made of this one, has the
+        // editor in its place
+        const next = selectedModel(figma);
         close();
+        if (next) open(next, current);
         return;
       }
       if (!current.committing && !current.dirty && !current.dragging) {
@@ -5931,24 +7238,96 @@
     if (document.visibilityState === "visible") tick();
   }, 250);
 
-  // Keeps the overlay over the layer as the canvas pans and zooms
-  const follow = () => {
-    const current = edit;
-    if (current?.overlay) {
-      const figma = api();
+  // Keeps overlays synced as the canvas pans and zooms, and advances active
+  // 3D animations in both the editor panel and live canvas layers. While
+  // the canvas pans or zooms, frames are only moved with it, and drawn
+  // again once it settles, so Figma's own drawing isn't held up
+  let liveView = "";
+  let liveViewAt = 0;
+  let liveTurn = 0;
+  let liveCost = 8;
+  const SETTLE = 140;
+  const follow = (now = performance.now()) => {
+    const figma = state.on && !document.hidden ? api() : null;
+    let settling = false;
+    if (figma) {
       try {
-        const { bounds } = figma.viewport;
-        const [[, , e], [, , f]] = current.node.absoluteTransform;
-        const grow = fitGrowth(current.settings);
-        const view = `${bounds.x},${bounds.y},${figma.viewport.zoom},${e},${f},${current.node.width * grow},${current.node.height * grow}`;
-        const overlay = current.overlay;
-        if (view !== overlay.view) {
-          const box = positionOverlay(current);
-          // Drawn again sharper once zooming in has settled, not every step
-          clearTimeout(overlay.sharpen);
-          if (box && box.pixels > (overlay.pixels ?? 0) * 1.25) overlay.sharpen = setTimeout(() => current.overlay === overlay && placeOverlay(current), 150);
+        const { bounds, zoom } = figma.viewport;
+        const view = `${bounds.x},${bounds.y},${zoom}`;
+        if (view !== liveView) {
+          liveView = view;
+          liveViewAt = now;
         }
+        settling = now - liveViewAt < SETTLE;
       } catch {}
+    }
+    const current = edit;
+    if (current) {
+      if (current.previewPlaying && current.settings.animation >= 0 && !current.dragging) {
+        const anim = current.scene.rig?.animations?.[current.settings.animation];
+        if (anim && anim.duration > 0) {
+          const dt = current.lastAnimTick ? Math.min(0.1, (now - current.lastAnimTick) / 1000) : 0;
+          if (settling && current.overlay) positionOverlay(current);
+          else if (!current.lastAnimTick || now - current.lastAnimTick >= 33) {
+            current.lastAnimTick = now;
+            current.settings.animTime = ((current.settings.animTime ?? 0) + dt * (current.settings.animSpeed ?? 1)) % anim.duration;
+            current.syncAnimation?.();
+            drawPreview();
+            if (!current.overlay) showOverlay();
+            else placeOverlay(current);
+          }
+        }
+      } else if (current.overlay && figma) {
+        try {
+          const { bounds } = figma.viewport;
+          const [[, , e], [, , f]] = current.node.absoluteTransform;
+          const grow = fitGrowth(current.settings);
+          const view = `${bounds.x},${bounds.y},${figma.viewport.zoom},${e},${f},${current.node.width * grow},${current.node.height * grow}`;
+          const overlay = current.overlay;
+          if (view !== overlay.view) {
+            const box = positionOverlay(current);
+            // Drawn again sharper once zooming in has settled, not every step
+            clearTimeout(overlay.sharpen);
+            if (box && box.pixels > (overlay.pixels ?? 0) * 1.25) overlay.sharpen = setTimeout(() => current.overlay === overlay && placeOverlay(current), 150);
+          }
+        } catch {}
+      }
+    }
+    if (figma && livePlayers.size > 0) {
+      // One layer drawn a frame, in turn, each no more often than the
+      // drawing takes time for, so several playing never hold up the page
+      const interval = clamp(liveCost * 3, 33, 100);
+      const cap = livePlayers.size > 1 ? 512 : 640;
+      const players = [...livePlayers];
+      let drew = false;
+      for (let k = 0; k < players.length; k++) {
+        const [id, player] = players[(liveTurn + k) % players.length];
+        if (player.loading || !player.scene || !player.overlay) continue;
+        if (player.node.removed || player.node.visible === false || edit?.node === player.node) {
+          stopLive(id);
+          continue;
+        }
+        const box = positionOverlay(player);
+        if (!box || !box.visible || settling || drew) continue;
+        if (now - player.lastDraw < interval) continue;
+        const anim = player.scene.rig?.animations?.[player.settings.animation];
+        if (!anim) continue;
+        const dt = Math.min(0.1, (now - player.lastTick) / 1000);
+        player.lastTick = now;
+        player.lastDraw = now;
+        if (anim.duration > 0) {
+          player.time = (player.time + dt * (player.settings.animSpeed ?? 1)) % anim.duration;
+        }
+        const [width, height] = frameSize(box, cap, 32);
+        const started = performance.now();
+        player.drawSettings = Object.assign(player.drawSettings ?? {}, player.settings, { animTime: player.time });
+        const drawn = renderer.draw(player.scene, player.drawSettings, width, height, 1, { quick: true, direct: true });
+        if (!drawn) continue;
+        paintOverlayFrame(player, drawn, width, height, true);
+        liveCost = liveCost * 0.8 + (performance.now() - started) * 0.2;
+        liveTurn = (liveTurn + k + 1) % players.length;
+        drew = true;
+      }
     }
     requestAnimationFrame(follow);
   };
@@ -6059,12 +7438,18 @@
     [${ROOT}="panel"] .row.menu select:hover { border-color: var(--color-border, #444); }
     [${ROOT}="panel"] .row.menu select:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .segments { display: flex; gap: 2px; padding: 2px; border-radius: 5px; background: var(--color-bg-secondary, #383838); }
-    [${ROOT}="panel"] .segments button { min-width: 28px; height: 20px; padding: 0 4px; border: 0; border-radius: 4px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; }
+    [${ROOT}="panel"] .segments button { min-width: 28px; height: 20px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; white-space: nowrap; }
     [${ROOT}="panel"] .segments button:hover { color: var(--color-text, #fff); }
     [${ROOT}="panel"] .segments button[aria-checked="true"] { background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff); box-shadow: 0 0 0 1px var(--color-border, #444); }
     [${ROOT}="panel"] .readout { grid-column: 2; color: var(--color-text-tertiary, #8a8a8a); white-space: nowrap; }
     [${ROOT}="panel"] .row.toggle { display: flex; gap: 8px; color: var(--color-text-secondary, #b3b3b3); cursor: pointer; }
     [${ROOT}="panel"] .row.toggle input { margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
+    [${ROOT}="panel"] .animation-box { margin-bottom: 4px; }
+    [${ROOT}="panel"] .anim-play-row { display: flex; align-items: center; gap: 6px; height: 28px; }
+    [${ROOT}="panel"] .anim-play-btn { flex: none; width: 24px; height: 24px; border-radius: 5px; background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); }
+    [${ROOT}="panel"] .anim-play-btn:hover { background: var(--color-bg-hover, #444); }
+    [${ROOT}="panel"] .anim-range { flex: 1; min-width: 0; margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
+    [${ROOT}="panel"] .anim-time { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, #b3b3b3); }
     [${ROOT}="panel"] .preview {
       display: block; width: 100%; height: 168px; border-radius: 5px; cursor: grab; touch-action: none;
       background: repeating-conic-gradient(var(--color-bg-secondary, #383838) 0 25%, var(--color-bg, #2c2c2c) 0 50%) 0 0 / 12px 12px;

@@ -524,17 +524,21 @@ impl TabState {
 /// Applies changed settings. Tabs now past a shorter timeout or a lower
 /// limit go to sleep right away
 pub fn apply_settings(app: &AppHandle, settings: &crate::settings::Settings) {
-    let rescaled = {
+    let (rescaled, previews) = {
         let mut state = app.state::<Tabs>().inner().0.lock().unwrap();
-        let scale = state.scale;
+        let (scale, previews) = (state.scale, state.previews);
         state.configure(settings);
-        state.scale != scale
+        (state.scale != scale, state.previews != previews)
     };
     if rescaled {
         apply_scale(app);
     }
     if !settings.tab_previews {
         crate::preview::hide(app);
+    }
+    // Previewed tabs drop their tooltips
+    if previews {
+        push_state(app);
     }
     if !settings.split_view {
         let windows: Vec<String> = app.state::<Tabs>().inner().0.lock().unwrap().splits.keys().cloned().collect();
@@ -729,6 +733,19 @@ pub fn pi_panel_source(app: &AppHandle, id: u32) -> bool {
         && state.tabs_in(MAIN).any(|tab| tab.id == id && tab.kind == "design")
 }
 
+#[cfg(windows)]
+pub fn active_pi_tab(app: &AppHandle) -> Option<(u32, Webview)> {
+    let id = {
+        let state = app.state::<Tabs>().inner().0.lock().unwrap();
+        let active = state.active_in(MAIN);
+        let eligible = active != HOME_ID
+            && !state.splits.contains_key(MAIN)
+            && state.tabs_in(MAIN).any(|tab| tab.id == active && tab.kind == "design");
+        eligible.then_some(active)?
+    };
+    Some((id, scriptable(app, id)?))
+}
+
 pub fn is_figma(url: &Url) -> bool {
     url.scheme() == "https"
         && url
@@ -867,6 +884,8 @@ fn create_webview(app: &AppHandle, id: u32, url: Url) -> tauri::Result<()> {
             }
         })
         .initialization_script(BEFOREUNLOAD_JS)
+        .initialization_script(crate::file_load::PAGE_JS)
+        .initialization_script(crate::figma_flags::page_js())
         .initialization_script(crate::auth::PAGE_JS)
         .initialization_script(NEW_WINDOW_JS)
         .initialization_script(MAIN_MENU_JS)
@@ -880,7 +899,9 @@ fn create_webview(app: &AppHandle, id: u32, url: Url) -> tauri::Result<()> {
         .initialization_script(crate::home::page_js())
         .initialization_script(crate::new_home::SETTINGS_JS)
         .initialization_script(crate::toolbar::page_js())
+        .initialization_script(crate::keyboard::page_js())
         .initialization_script(crate::adjustments::page_js())
+        .initialization_script(crate::color_adjustments::page_js())
         .initialization_script(crate::ai_actions::page_js())
         .initialization_script(crate::pigma_image_tools::page_js())
         .initialization_script(crate::three_d::page_js())
@@ -994,6 +1015,10 @@ fn on_navigation(app: &AppHandle, id: u32, url: &Url) -> bool {
         crate::pigma_image_tools::on_signal(app, id, url);
         return false;
     }
+    if url.host_str() == Some(crate::keyboard::SIGNAL_HOST) {
+        crate::keyboard::on_signal(app, url);
+        return false;
+    }
     if url.host_str() == Some(crate::toolbar::SIGNAL_HOST) {
         crate::toolbar::on_signal(app, id, url);
         return false;
@@ -1090,6 +1115,8 @@ fn on_new_window(app: &AppHandle, id: u32, url: Url) {
         crate::plugins::on_signal(app, id, &url);
     } else if url.host_str() == Some(crate::pigma_image_tools::SIGNAL_HOST) {
         crate::pigma_image_tools::on_signal(app, id, &url);
+    } else if url.host_str() == Some(crate::keyboard::SIGNAL_HOST) {
+        crate::keyboard::on_signal(app, &url);
     } else if url.host_str() == Some(crate::toolbar::SIGNAL_HOST) {
         crate::toolbar::on_signal(app, id, &url);
     } else if url.host_str() == Some(crate::adjustments::SIGNAL_HOST) {
@@ -1276,6 +1303,10 @@ pub fn select(app: &AppHandle, id: u32) -> tauri::Result<()> {
         // gets the effects' update once it runs again
         if !(cfg!(target_os = "macos") && resume) {
             crate::effects::on_shown(&webview, id);
+            crate::figma_flags::on_shown(&webview);
+            if resume {
+                crate::keyboard::on_resumed(&webview);
+            }
         }
         #[cfg(target_os = "macos")]
         if resume {
@@ -1290,6 +1321,8 @@ pub fn select(app: &AppHandle, id: u32) -> tauri::Result<()> {
                     if let Some(webview) = app.get_webview(&label(id)) {
                         crate::effects::on_shown(&webview, id);
                         crate::three_d::sync(&webview);
+                        crate::figma_flags::on_shown(&webview);
+                        crate::keyboard::on_resumed(&webview);
                     }
                 });
             });
@@ -2422,25 +2455,28 @@ pub fn cycle(app: &AppHandle, offset: isize) -> tauri::Result<()> {
     select(app, id)
 }
 
-/// Runs tab shortcut `action` ("new", "close", "next" or "previous"), off
-/// the main thread, as opening or waking a tab creates a webview (see
-/// `electron::add_tab_shortcuts`)
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn run_shortcut(app: &AppHandle, action: &str) {
-    let action: fn(&AppHandle) -> tauri::Result<()> = match action {
-        "new" => new_tab,
-        "close" => |app| match crate::settings::close_if_focused(app) {
-            true => Ok(()),
-            false => close_active(app),
-        },
-        "next" => |app| cycle(app, 1),
-        "previous" => |app| cycle(app, -1),
-        _ => return,
+/// The focused window's active tab
+pub fn active_tab(app: &AppHandle) -> u32 {
+    app.state::<Tabs>().inner().0.lock().unwrap().active()
+}
+
+/// Selects the focused window's tab at `index`, if there's one there, or
+/// with `usize::MAX` its last
+pub fn select_nth(app: &AppHandle, index: usize) -> tauri::Result<()> {
+    let id = {
+        let state = app.state::<Tabs>().inner().0.lock().unwrap();
+        let tabs: Vec<u32> = state.tabs_in(&state.focused).map(|tab| tab.id).collect();
+        let found = if index == usize::MAX { tabs.last() } else { tabs.get(index) };
+        match found {
+            Some(&id) => id,
+            None => return Ok(()),
+        }
     };
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let _ = action(&app);
-    });
+    select(app, id)
+}
+
+pub fn is_pinned(app: &AppHandle, id: u32) -> bool {
+    with_tab(app, id, |tab| tab.pinned).unwrap_or(false)
 }
 
 /// Opens a new tab: Ligma's home page while it's on, else Figma's file
@@ -3189,6 +3225,8 @@ fn push_state(app: &AppHandle) {
         system_title_bar: bool,
         /// `XDG_CURRENT_DESKTOP`, whose look the window controls take (Linux)
         desktop: Option<String>,
+        /// `tabPreviews` is on
+        previews: bool,
     }
 
     let update = crate::updater::ready_version(app);
@@ -3213,6 +3251,7 @@ fn push_state(app: &AppHandle) {
                 update: update.clone(),
                 system_title_bar: state.system_title_bar.contains(window.label()),
                 desktop: std::env::var("XDG_CURRENT_DESKTOP").ok(),
+                previews: state.previews,
             })
             .unwrap()
         };

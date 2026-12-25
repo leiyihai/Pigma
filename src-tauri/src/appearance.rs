@@ -125,21 +125,111 @@ const PAGE_JS: &str = r##"(() => {
       })
       .join(", ");
 
-  // Figma draws each menu in a theme element of its own, dark in light mode
-  // too, so it would take the dark theme's colors there. In light mode the
-  // element becomes light; in both, it's marked for the theme's brand
-  const MENU = '[role="menu"], [role="listbox"]';
+  // Figma draws each menu, dropdown and tooltip in a theme element of its
+  // own (either wrapping it or nested inside it), dark in light mode too,
+  // so it would take the dark theme's colors there. In light mode those
+  // elements become light; in both, they're marked for the theme's brand
+  const MENU = '[role="menu"], [role="listbox"], [role="tooltip"], [data-fpl-popup]';
+  const themeMenuScope = (scope) => {
+    if (!scope || scope === document.body) return;
+    scope.setAttribute("data-ligma-menu", "");
+    if (scope.getAttribute("data-preferred-theme") === "dark" && document.body.getAttribute("data-preferred-theme") === "light") {
+      scope.setAttribute("data-preferred-theme", "light");
+      scope.style.colorScheme = "light";
+    }
+  };
   const markMenus = (root) => {
-    const menus = root.matches(MENU) ? [root] : root.querySelectorAll(MENU);
+    const inside = root.closest?.(MENU);
+    const menus = root.matches(MENU) ? [root] : inside ? [inside] : root.querySelectorAll(MENU);
+    const light = document.body?.getAttribute("data-preferred-theme") === "light";
     for (const menu of menus) {
       const scope = menu.closest("[data-preferred-theme]");
-      if (!scope || scope === document.body || scope.childElementCount !== 1) continue;
-      scope.setAttribute("data-ligma-menu", "");
-      if (scope.getAttribute("data-preferred-theme") === "dark" && document.body.getAttribute("data-preferred-theme") === "light") {
-        scope.setAttribute("data-preferred-theme", "light");
-        scope.style.colorScheme = "light";
-      }
+      const own =
+        !!scope &&
+        scope !== document.body &&
+        (scope.childElementCount === 1 || (light && scope.getAttribute("data-preferred-theme") === "dark" && !scope.querySelector("canvas")));
+      if (own) themeMenuScope(scope);
+      // Newer Figma menus, selects and tooltips nest `[data-preferred-theme="dark"]`
+      // inside the popup or on individual options, so flip descendants too
+      if (menu.hasAttribute("data-preferred-theme")) themeMenuScope(menu);
+      for (const inner of menu.querySelectorAll("[data-preferred-theme]")) themeMenuScope(inner);
+      if (menu.matches('[role="menu"], [role="listbox"]')) guardMenu(menu, own ? scope : menu);
     }
+  };
+
+  // Some of Figma's menus and dropdowns (constraints, the library picker)
+  // are wrapped so the above misses them, and come out with the page's
+  // background but the dark menus' white text, unreadable. Each menu's
+  // items are looked at once drawn, and one with any that can't be read
+  // takes the page's colors for all of its menu tokens
+  const menuTokens = new Map([
+    ["--color-bg-menu", "--color-bg"],
+    ["--color-bg-menu-hover", "--color-bg-hover"],
+    ["--color-bg-menu-secondary", "--color-bg-secondary"],
+    ["--color-bg-menu-tertiary", "--color-bg-tertiary"],
+    ["--color-text-menu", "--color-text"],
+    ["--color-text-menu-hover", "--color-text-hover"],
+    ["--color-text-menu-secondary", "--color-text-secondary"],
+    ["--color-text-menu-tertiary", "--color-text-tertiary"],
+    ["--color-text-menu-disabled", "--color-text-disabled"],
+    ["--color-icon-menu", "--color-icon"],
+    ["--color-icon-menu-hover", "--color-icon-hover"],
+    ["--color-icon-menu-secondary", "--color-icon-secondary"],
+    ["--color-icon-menu-tertiary", "--color-icon-tertiary"],
+    ["--color-icon-menu-disabled", "--color-icon-disabled"],
+    ["--color-border-menu", "--color-border"],
+    ["--color-border-menu-strong", "--color-border-strong"],
+  ]);
+  const ITEM = '[role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+  const rgba = (color) => {
+    const parts = /rgba?\(([^)]+)\)/.exec(color)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    return parts && parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
+  };
+  const luminance = ([r, g, b]) => {
+    const channel = (value) => {
+      const c = value / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  };
+  const contrastRatio = (a, b) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (high + 0.05) / (low + 0.05);
+  };
+  // The color behind an element: its own, else the nearest above it
+  const backdrop = (element) => {
+    for (let at = element; at && at !== document.documentElement; at = at.parentElement) {
+      const color = rgba(computedStyle(at).backgroundColor);
+      if (color && color[3] > 0.5) return color;
+    }
+    return null;
+  };
+  const unreadable = (menu) => {
+    const items = [...menu.querySelectorAll(ITEM)].slice(0, 40);
+    return items.some((item) => {
+      // An item's own text, past an empty wrapper
+      const words = [...item.querySelectorAll("*")].find((each) => !each.childElementCount && each.textContent.trim()) ?? item;
+      if (!item.textContent.trim()) return false;
+      const color = rgba(computedStyle(words).color);
+      const behind = backdrop(words);
+      return !!color && !!behind && color[3] > 0.3 && contrastRatio(color, behind) < 1.6;
+    });
+  };
+  const FIXED = "data-ligma-menu-colors";
+  const fixMenu = (menu, target) => {
+    if (!menu.isConnected || target.hasAttribute(FIXED) || !unreadable(menu)) return;
+    const page = computedStyle(document.body);
+    for (const [name, base] of menuTokens) {
+      const value = page.getPropertyValue(base).trim();
+      if (value) target.style.setProperty(name, value, "important");
+    }
+    target.setAttribute(FIXED, "");
+  };
+  // Looked at as it's drawn and again once its items have come in
+  const guardMenu = (menu, target) => {
+    requestAnimationFrame(() => fixMenu(menu, target));
+    setTimeout(() => fixMenu(menu, target), 120);
+    setTimeout(() => fixMenu(menu, target), 400);
   };
   const menuObserver = new MutationObserver((records) => {
     for (const record of records) {
@@ -161,6 +251,7 @@ const PAGE_JS: &str = r##"(() => {
     for (const name of rule.style) {
       if (!name.startsWith("--color-") || !POPUP.test(name) || POPUP_KEEP.test(name)) continue;
       const base = name.replace(POPUP, "");
+      if (name.includes("menu")) menuTokens.set(name, base);
       if (rule.style.getPropertyValue(base)) decls.push(`${name}: var(${base}) !important;`);
     }
     if (!decls.length) return false;
@@ -248,6 +339,23 @@ const PAGE_JS: &str = r##"(() => {
     UI_FACE.lastIndex = 0;
     return UI_FACE.test(value);
   };
+  // Figma measures some of its text in a 2D canvas, in Inter, to size what
+  // holds it, as cursor chat's bubble, so it's measured in the interface
+  // font too. A canvas font is a shorthand, its family after the size
+  const CANVAS_FACE = /(\s)(["']?)(Inter(?: Display| Variable)?|Figma Sans|Whyte(?:Inktrap)?|Apercu)\2(?=\s*(?:,|$))/i;
+  for (const Context of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) {
+    const font = Context && Object.getOwnPropertyDescriptor(Context.prototype, "font");
+    if (!font?.set) continue;
+    Object.defineProperty(Context.prototype, "font", {
+      ...font,
+      set(value) {
+        const family = current?.font?.family;
+        // And at 400 for Inter's 450, as in the stylesheets
+        const named = family && typeof value === "string" && CANVAS_FACE.test(value) ? value.replace(CANVAS_FACE, (_, space, q, face) => `${space}${quote(family)}, ${q}${face}${q}`).replace(/(^|\s)450(?=\s)/, "$1400") : value;
+        font.set.call(this, named);
+      },
+    });
+  }
   // Stylistic sets and character variants are numbered per font: Inter's
   // `ss02` (the layers' names) is another font's swash capitals, as in
   // Windows' Comic Sans. The rest (`tnum`, `case`, ...) mean the same in

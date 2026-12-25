@@ -414,15 +414,26 @@ impl PiLaunch {
         command_override: Option<String>,
         workspace_override: Option<PathBuf>,
     ) -> Result<Self, String> {
-        Self::resolve_with_panel(session_dir, command_override, workspace_override, false)
+        Self::resolve_with_panel(
+            session_dir.clone(),
+            session_dir,
+            command_override,
+            workspace_override,
+            false,
+        )
     }
 
-    pub fn resolve_panel(session_dir: PathBuf, workspace: Option<PathBuf>) -> Result<Self, String> {
-        Self::resolve_with_panel(session_dir, None, workspace, true)
+    pub fn resolve_panel_with_support(
+        session_dir: PathBuf,
+        support_dir: PathBuf,
+        workspace: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::resolve_with_panel(session_dir, support_dir, None, workspace, true)
     }
 
     fn resolve_with_panel(
         session_dir: PathBuf,
+        support_dir: PathBuf,
         command_override: Option<String>,
         workspace_override: Option<PathBuf>,
         panel: bool,
@@ -432,21 +443,21 @@ impl PiLaunch {
             Some(path) => return Err(format!("工作区目录不可用：{}", path.display())),
             None => resolve_workspace_root(None),
         };
-        // Quota is optional; a failed bridge setup must not block chat
-        let usage_bridge = ensure_usage_bridge(&session_dir).ok();
-        let resume_session = resolve_startup_session(&session_dir);
+        // Keep helper extensions and markers in support_dir so shared Pi session dirs stay clean
+        let usage_bridge = ensure_usage_bridge(&support_dir).ok();
+        let resume_session = resolve_startup_session_in(&session_dir, &support_dir);
         let mut standard = standard_args(
             &session_dir,
             usage_bridge.as_deref(),
             resume_session.as_deref(),
         );
         if panel {
-            let path = session_dir.join("panel-figwright.js");
-            let tools_path = session_dir.join("panel-figwright-tools.json");
+            let path = support_dir.join("panel-figwright.js");
+            let tools_path = support_dir.join("panel-figwright-tools.json");
             let source = include_str!("pi_canvas_extension.js");
             let tools_source = include_str!("../vendor/figwright/tools.json");
-            if write_panel_extension(&session_dir, &tools_path, tools_source).is_ok()
-                && write_panel_extension(&session_dir, &path, source).is_ok()
+            if write_panel_extension(&support_dir, &tools_path, tools_source).is_ok()
+                && write_panel_extension(&support_dir, &path, source).is_ok()
             {
                 standard.extend(["-e".into(), path.to_string_lossy().into_owned()]);
             }
@@ -643,7 +654,11 @@ fn scan_session_file(path: &Path, file_name: String) -> Option<SessionListItem> 
             continue;
         }
         if truncated {
-            let prefix = &line[..line.len().min(4096)];
+            let mut end = line.len().min(4096);
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            let prefix = &line[..end];
             if prefix.contains("\"type\":\"message\"") || prefix.contains("\"type\": \"message\"") {
                 saw_valid_record = true;
                 message_count = message_count.saturating_add(1);
@@ -751,7 +766,99 @@ pub fn list_sessions_in_dir(session_dir: &Path) -> Vec<SessionListItem> {
     items
 }
 
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Matches Pi CLI's `SessionManager.getDefaultSessionDir(cwd)` folder naming
+pub fn encode_pi_session_dir_name(workspace: &Path) -> String {
+    let raw = workspace.to_string_lossy();
+    let trimmed = raw
+        .strip_prefix('/')
+        .or_else(|| raw.strip_prefix('\\'))
+        .unwrap_or(&raw);
+    let encoded: String = trimmed
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
+        .collect();
+    format!("--{encoded}--")
+}
+
+pub fn native_pi_session_dir(workspace: &Path) -> Option<PathBuf> {
+    let agent_dir = if let Ok(raw) = std::env::var("PI_CODING_AGENT_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if trimmed == "~" {
+                user_home_dir()?
+            } else if let Some(rest) = trimmed
+                .strip_prefix("~/")
+                .or_else(|| trimmed.strip_prefix("~\\"))
+            {
+                user_home_dir()?.join(rest)
+            } else {
+                PathBuf::from(trimmed)
+            }
+        } else {
+            user_home_dir()?.join(".pi").join("agent")
+        }
+    } else {
+        user_home_dir()?.join(".pi").join("agent")
+    };
+    Some(
+        agent_dir
+            .join("sessions")
+            .join(encode_pi_session_dir_name(workspace)),
+    )
+}
+
+/// Copies any earlier isolated Pigma JSONL sessions into the shared Pi session dir once
+pub fn migrate_legacy_sessions(legacy_dir: &Path, target_dir: &Path) {
+    if legacy_dir == target_dir || !legacy_dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(legacy_dir) else {
+        return;
+    };
+    let mut created = false;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !is_safe_session_file_name(&file_name) {
+            continue;
+        }
+        let dest = target_dir.join(&file_name);
+        if dest.exists() {
+            continue;
+        }
+        if !created {
+            if std::fs::create_dir_all(target_dir).is_err() {
+                return;
+            }
+            created = true;
+        }
+        let _ = std::fs::copy(entry.path(), dest);
+    }
+}
+
 pub fn save_last_session(session_dir: &Path, session_file: &Path) -> Result<(), String> {
+    save_last_session_in(session_dir, session_dir, session_file)
+}
+
+pub fn save_last_session_in(
+    session_dir: &Path,
+    support_dir: &Path,
+    session_file: &Path,
+) -> Result<(), String> {
     let file_name = session_file
         .file_name()
         .and_then(|n| n.to_str())
@@ -761,7 +868,7 @@ pub fn save_last_session(session_dir: &Path, session_file: &Path) -> Result<(), 
     }
     let candidate = session_dir.join(file_name);
     let meta = std::fs::symlink_metadata(&candidate)
-        .map_err(|_| "目标会话文件不存在于隔离会话目录中。".to_string())?;
+        .map_err(|_| "目标会话文件不存在于会话目录中。".to_string())?;
     if !meta.file_type().is_file() {
         return Err("目标会话路径不是常规文件。".to_string());
     }
@@ -769,20 +876,32 @@ pub fn save_last_session(session_dir: &Path, session_file: &Path) -> Result<(), 
     let canon_file = std::fs::canonicalize(session_file).ok();
     if let (Some(d), Some(f)) = (canon_dir, canon_file) {
         if f.parent() != Some(d.as_path()) {
-            return Err("目标会话文件不在隔离会话目录内。".to_string());
+            return Err("目标会话文件不在会话目录内。".to_string());
         }
     } else if session_file.parent() != Some(session_dir) {
-        return Err("目标会话文件不在隔离会话目录内。".to_string());
+        return Err("目标会话文件不在会话目录内。".to_string());
     }
-    std::fs::write(session_dir.join(LAST_SESSION_MARKER), file_name)
+    std::fs::create_dir_all(support_dir)
+        .map_err(|e| format!("无法创建会话记录目录：{e}"))?;
+    std::fs::write(support_dir.join(LAST_SESSION_MARKER), file_name)
         .map_err(|e| format!("无法保存最近会话记录：{e}"))
 }
 
 pub fn resolve_startup_session(session_dir: &Path) -> Option<PathBuf> {
+    resolve_startup_session_in(session_dir, session_dir)
+}
+
+pub fn resolve_startup_session_in(session_dir: &Path, support_dir: &Path) -> Option<PathBuf> {
     if std::env::var("MYFIGMA_PI_NO_RESUME").ok().as_deref() == Some("1") {
         return None;
     }
-    if let Ok(raw) = std::fs::read_to_string(session_dir.join(LAST_SESSION_MARKER)) {
+    let sessions = list_sessions_in_dir(session_dir);
+    let newest = sessions
+        .iter()
+        .find(|s| s.message_count > 0)
+        .or_else(|| sessions.first());
+    let marker_path = support_dir.join(LAST_SESSION_MARKER);
+    if let Ok(raw) = std::fs::read_to_string(&marker_path) {
         let name = raw.trim();
         if is_safe_session_file_name(name) {
             let candidate = session_dir.join(name);
@@ -791,16 +910,25 @@ pub fn resolve_startup_session(session_dir: &Path) -> Option<PathBuf> {
                 .unwrap_or(false)
                 && scan_session_file(&candidate, name.to_string()).is_some()
             {
+                // When sharing Pi's native session dir, prefer a session updated in CLI after Pigma last wrote its marker
+                if support_dir != session_dir {
+                    let marker_ms = std::fs::metadata(&marker_path)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    if let Some(latest) = newest {
+                        if latest.file_name != name && latest.updated_at_ms > marker_ms {
+                            return Some(latest.path.clone());
+                        }
+                    }
+                }
                 return Some(candidate);
             }
         }
     }
-    let sessions = list_sessions_in_dir(session_dir);
-    sessions
-        .iter()
-        .find(|s| s.message_count > 0)
-        .or_else(|| sessions.first())
-        .map(|s| s.path.clone())
+    newest.map(|s| s.path.clone())
 }
 
 fn resolve_explicit_command(cmd: &str) -> Result<PathBuf, String> {
@@ -2019,6 +2147,7 @@ async function handle(rec) {
 
         let panel_launch = PiLaunch::resolve_with_panel(
             dir.clone(),
+            dir.clone(),
             Some(script.to_string_lossy().into_owned()),
             Some(dir.clone()),
             true,
@@ -3062,5 +3191,84 @@ async function handle(rec) {
         let settings_after = settings_path.as_ref().and_then(|p| std::fs::read(p).ok());
         assert_eq!(settings_before, settings_after);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_session_encoding_migration_and_separate_support_dir_work() {
+        assert_eq!(
+            encode_pi_session_dir_name(Path::new(r"E:\MyFigma")),
+            "--E--MyFigma--"
+        );
+        assert_eq!(
+            encode_pi_session_dir_name(Path::new(r"C:\Program Files\Figma+汉化+EX")),
+            "--C--Program Files-Figma+汉化+EX--"
+        );
+        assert_eq!(
+            encode_pi_session_dir_name(Path::new("/Users/alice/MyFigma")),
+            "--Users-alice-MyFigma--"
+        );
+
+        let root = temp_dir("shared-session-dir");
+        let legacy = root.join("legacy-support");
+        let shared = root.join("native-sessions");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+
+        let legacy_sess = legacy.join("2026-01-01_legacy.jsonl");
+        std::fs::write(
+            &legacy_sess,
+            "{\"type\":\"session\",\"id\":\"leg\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"from pigma\"}}\n",
+        )
+        .unwrap();
+        std::fs::write(legacy.join("usage-bridge.js"), "// helper").unwrap();
+
+        let existing = shared.join("2026-01-02_cli.jsonl");
+        std::fs::write(
+            &existing,
+            "{\"type\":\"session\",\"id\":\"cli\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"from cli\"}}\n",
+        )
+        .unwrap();
+
+        migrate_legacy_sessions(&legacy, &shared);
+        assert!(shared.join("2026-01-01_legacy.jsonl").is_file());
+        assert!(!shared.join("usage-bridge.js").exists());
+
+        // Save marker in support_dir, keeping shared session dir free of last-session.txt
+        let migrated = shared.join("2026-01-01_legacy.jsonl");
+        save_last_session_in(&shared, &legacy, &migrated).unwrap();
+        assert!(legacy.join(LAST_SESSION_MARKER).is_file());
+        assert!(!shared.join(LAST_SESSION_MARKER).exists());
+        assert_eq!(resolve_startup_session_in(&shared, &legacy), Some(migrated.clone()));
+
+        // A session updated in CLI after Pigma's marker takes precedence
+        std::thread::sleep(Duration::from_millis(40));
+        let newer_cli = shared.join("2026-01-03_cli_new.jsonl");
+        std::fs::write(
+            &newer_cli,
+            "{\"type\":\"session\",\"id\":\"cli2\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"newer cli\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_startup_session_in(&shared, &legacy), Some(newer_cli));
+
+        // A truncated JSONL line with a multibyte UTF-8 char straddling byte 4096 must not panic
+        let utf8_long = shared.join("2026-01-04_utf8_long.jsonl");
+        let mut long_line = String::from(
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"",
+        );
+        while long_line.len() < 4094 {
+            long_line.push('a');
+        }
+        long_line.push('统'); // occupies bytes 4094..4097
+        long_line.push_str(&"x".repeat(MAX_SCAN_LINE_BYTES + 128));
+        long_line.push_str("\"}}\n");
+        std::fs::write(
+            &utf8_long,
+            format!("{{\"type\":\"session\",\"id\":\"utf8\"}}\n{long_line}"),
+        )
+        .unwrap();
+        let scanned = list_sessions_in_dir(&shared);
+        assert!(scanned.iter().any(|s| s.id == "utf8" && s.message_count == 1));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -73,11 +73,13 @@ html, body {
 body {
   display: flex;
   flex-direction: column;
+  border-left: 1px solid var(--border);
 }
 
 header, .pi-header {
   position: relative;
-  padding: 7px 10px;
+  height: 40px;
+  padding: 0 8px 0 10px;
   font-size: 12px;
   font-weight: 600;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
@@ -91,34 +93,45 @@ header, .pi-header {
 }
 
 .pi-workspace-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 40%;
+  max-width: 124px;
   min-width: 0;
-  padding: 3px 5px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--bg-secondary);
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
   color: var(--text-secondary);
   font: inherit;
+  font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
+  flex-shrink: 1;
 }
-.pi-workspace-btn:disabled { cursor: default; }
-.pi-workspace-btn:hover:not(:disabled) { background: var(--hover); }
+.pi-workspace-btn:disabled { cursor: default; opacity: 0.45; }
+.pi-workspace-btn:hover:not(:disabled),
+.pi-workspace-btn[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
 .pi-workspace-btn [data-role="workspace-label"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pi-workspace-popover {
+  gap: 6px;
+}
 .pi-workspace-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: 4px;
   border-top: 1px solid var(--border);
-  padding-top: 4px;
+  padding-top: 6px;
 }
 .pi-workspace-actions button { width: auto; }
-.pi-workspace-hint { color: var(--text-secondary); padding: 0 6px; }
+.pi-workspace-hint { color: var(--text-secondary); font-size: 11px; padding: 0 4px; }
 
 .pi-header-main {
   display: flex;
@@ -137,10 +150,13 @@ header, .pi-header {
 }
 
 .pi-session-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
-  padding: 3px 6px;
+  padding: 4px 7px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -150,12 +166,25 @@ header, .pi-header {
   line-height: 1.35;
   letter-spacing: -0.01em;
   text-align: left;
+  cursor: pointer;
+}
+.pi-session-title-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
 }
-.pi-session-title:hover:not(:disabled) {
+.pi-session-chevron {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-secondary);
+  transition: transform 140ms ease;
+}
+.pi-session-title[data-open="true"] .pi-session-chevron {
+  transform: rotate(180deg);
+}
+.pi-session-title:hover:not(:disabled),
+.pi-session-title[data-open="true"] {
   background: var(--hover);
 }
 .pi-session-title:disabled {
@@ -1163,6 +1192,9 @@ button {
 .pi-status-popover[hidden] { display: none; }
 .pi-popover-header {
   display: flex; justify-content: space-between; align-items: center; gap: 6px;
+}
+.pi-popover-actions {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
 }
 .pi-popover-close {
   padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border);
