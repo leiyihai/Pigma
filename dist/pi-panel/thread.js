@@ -352,7 +352,7 @@ export class ThreadViewport {
     renderSafeMarkdown(container, text, this.onCopy ? { onCopy: this.onCopy } : {});
   }
 
-  appendUserMessage({ text, images = [] }) {
+  appendUserMessage({ text, images = [], files = [] }) {
     const article = document.createElement('article');
     article.className = 'aui-user-message';
     article.setAttribute('aria-label', '用户消息');
@@ -362,9 +362,42 @@ export class ThreadViewport {
       gallery.className = 'aui-user-attachments';
       for (const img of images) {
         const url = this.createBlobUrlFromBase64(img.data, img.mimeType || 'image/png');
-        gallery.append(this.createPreviewableImage(url, '已发送参考 PNG', '放大预览参考图', { base64: img.data }));
+        gallery.append(this.createPreviewableImage(url, '已发送参考图', '放大预览参考图', { base64: img.data }));
       }
       article.append(gallery);
+    }
+
+    if (files.length > 0) {
+      const list = document.createElement('div');
+      list.className = 'aui-user-files';
+      for (const file of files) {
+        const pill = document.createElement('span');
+        pill.className = 'aui-user-file-pill';
+        const badge = document.createElement('span');
+        badge.className = 'aui-user-file-badge';
+        const ext = (file.ext || String(file.name || '').split('.').pop() || 'FILE').toUpperCase().slice(0, 6);
+        badge.textContent = ext;
+        const meta = document.createElement('span');
+        meta.className = 'aui-user-file-meta';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'aui-user-file-name';
+        nameEl.textContent = String(file.name || '附件');
+        nameEl.title = nameEl.textContent;
+        meta.append(nameEl);
+        if (Number.isFinite(file.size) && file.size > 0) {
+          const sizeEl = document.createElement('span');
+          sizeEl.className = 'aui-user-file-size';
+          sizeEl.textContent = file.size < 1024
+            ? `${file.size} B`
+            : file.size < 1024 * 1024
+              ? `${(file.size / 1024).toFixed(file.size >= 100 * 1024 ? 0 : 1)} KB`
+              : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+          meta.append(sizeEl);
+        }
+        pill.append(badge, meta);
+        list.append(pill);
+      }
+      article.append(list);
     }
 
     if (text && text.length > 0) {

@@ -32,7 +32,7 @@ use super::workspace::{create_folder, folder, Workspaces};
 use super::{artifact, canvas, ASSET_URL, LABEL};
 
 const CHANNEL: &str = "pi-chat";
-const MAX_WEB_MESSAGE_BYTES: usize = 96 * 1024 * 1024;
+const MAX_WEB_MESSAGE_BYTES: usize = 192 * 1024 * 1024;
 const MAX_FIGWRIGHT_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COPY_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOOL_ARGS_CHARS: usize = 1000;
@@ -95,6 +95,14 @@ impl ExitGate {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct PromptFile {
+    name: String,
+    #[serde(rename = "mimeType", default)]
+    mime_type: String,
+    data: String,
+}
+
 #[derive(Default, Deserialize)]
 struct Envelope {
     channel: Option<String>,
@@ -103,6 +111,7 @@ struct Envelope {
     request_id: Option<String>,
     text: Option<String>,
     images: Option<Vec<PromptImage>>,
+    files: Option<Vec<PromptFile>>,
     provider: Option<String>,
     #[serde(rename = "modelId")]
     model_id: Option<String>,
@@ -182,6 +191,9 @@ trait PanelTransport: Send + Sync + 'static {
     fn on_indicator_changed(&self, _state: PiIndicatorState) {}
     fn copy_text(&self, _text: &str) -> bool {
         false
+    }
+    fn read_clipboard_files(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
     fn copy_png(&self, _png_bytes: &[u8]) -> bool {
         false
@@ -287,6 +299,10 @@ impl PanelTransport for TauriPanelTransport {
 
     fn copy_text(&self, text: &str) -> bool {
         self.app.clipboard().write_text(text).is_ok()
+    }
+
+    fn read_clipboard_files(&self) -> Vec<PathBuf> {
+        insert::read_clipboard_files()
     }
 
     fn copy_png(&self, png_bytes: &[u8]) -> bool {
@@ -942,7 +958,12 @@ impl PiChatSession {
                 let request_id = env.request_id.unwrap_or_default();
                 let text = env.text.unwrap_or_default();
                 let images = env.images.unwrap_or_default();
-                self.handle_send_command(request_id, text, images);
+                let files = env.files.unwrap_or_default();
+                self.handle_send_command(request_id, text, images, files);
+            }
+            Some("read_clipboard_files") => {
+                let request_id = env.request_id.unwrap_or_default();
+                self.handle_read_clipboard_files_command(request_id);
             }
             Some("abort") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -1882,14 +1903,30 @@ impl PiChatSession {
         );
     }
 
+    fn handle_read_clipboard_files_command(self: &Arc<Self>, request_id: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let paths = session.transport.read_clipboard_files();
+            let (items, error) = load_clipboard_attachment_items(&paths);
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "clipboard_files_result",
+                "requestId": request_id,
+                "items": items,
+                "error": error,
+            }));
+        });
+    }
+
     fn handle_send_command(
         self: &Arc<Self>,
         request_id: String,
         text: String,
         images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
     ) {
-        if text.trim().is_empty() && images.is_empty() {
-            self.post_send_error(&request_id, "请输入内容或粘贴参考 PNG 后再发送。");
+        if text.trim().is_empty() && images.is_empty() && files.is_empty() {
+            self.post_send_error(&request_id, "请输入内容或粘贴附件后再发送。");
             return;
         }
         let input_hashes = match validate_images(&images) {
@@ -1899,6 +1936,25 @@ impl PiChatSession {
                 return;
             }
         };
+        let staged_files = if files.is_empty() {
+            Vec::new()
+        } else {
+            let support_dir = match self.active_support_dir() {
+                Ok(dir) => dir,
+                Err(err) => {
+                    self.post_send_error(&request_id, &format!("无法访问会话附件目录：{err}"));
+                    return;
+                }
+            };
+            match validate_and_stage_files(&support_dir, &files) {
+                Ok(staged) => staged,
+                Err(err) => {
+                    self.post_send_error(&request_id, &err);
+                    return;
+                }
+            }
+        };
+        let prompt_text = format_prompt_with_files(&text, &staged_files);
 
         let current_turn_id = {
             let mut state = self.state.lock().unwrap();
@@ -1965,7 +2021,7 @@ impl PiChatSession {
                 return;
             }
 
-            match client.send_prompt(&text, &images, PROMPT_TIMEOUT) {
+            match client.send_prompt(&prompt_text, &images, PROMPT_TIMEOUT) {
                 Ok(disposition) => {
                     let disp_str = match disposition {
                         PromptDisposition::Started => "started",
@@ -3718,14 +3774,40 @@ fn validate_and_normalize_generated_image(
     })
 }
 
+const MAX_FILE_ATTACHMENTS: usize = 6;
+const MAX_FILE_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+const MAX_STAGED_ATTACHMENTS: usize = 64;
+
+const ALLOWED_FILE_EXTENSIONS: &[&str] = &[
+    "xlsx", "xls", "xlsm", "csv", "tsv", "md", "markdown", "txt", "rtf", "log", "pdf", "docx",
+    "doc", "pptx", "json", "jsonc", "yaml", "yml", "toml", "xml", "ini", "html", "htm", "css",
+    "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "sql", "svg",
+];
+
+#[derive(Debug, Clone)]
+struct StagedAttachment {
+    name: String,
+    size: usize,
+    path: PathBuf,
+}
+
+fn is_valid_image_bytes(mime_type: &str, bytes: &[u8]) -> bool {
+    match mime_type {
+        "image/png" => bytes.starts_with(&PNG_SIGNATURE),
+        "image/jpeg" => bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
 fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
     if images.len() > MAX_IMAGES {
         return Err("最多保留 4 张参考图，每张不超过 16 MiB。".to_string());
     }
     let mut hashes = Vec::with_capacity(images.len());
     for img in images {
-        if img.mime_type != "image/png" {
-            return Err("仅支持 PNG 参考图。".to_string());
+        if !matches!(img.mime_type.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+            return Err("仅支持 PNG、JPG、WebP 参考图。".to_string());
         }
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(img.data.as_bytes())
@@ -3733,12 +3815,219 @@ fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
         if decoded.is_empty() || decoded.len() > MAX_IMAGE_BYTES {
             return Err("参考图大小超出限制（单张不超过 16 MiB）。".to_string());
         }
-        if !decoded.starts_with(&PNG_SIGNATURE) {
-            return Err("参考图不是有效的 PNG 文件。".to_string());
+        if !is_valid_image_bytes(&img.mime_type, &decoded) {
+            return Err("参考图文件内容与图片格式不匹配。".to_string());
         }
         hashes.push(sha256_bytes(&decoded));
     }
     Ok(hashes)
+}
+
+fn sanitize_attachment_name(raw: &str) -> Result<(String, String), String> {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return Err("附件文件名无效。".to_string());
+    }
+    let (raw_stem, raw_ext) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, e.to_ascii_lowercase()),
+        _ => return Err(format!("附件缺少有效扩展名：{base}")),
+    };
+    if !ALLOWED_FILE_EXTENSIONS.contains(&raw_ext.as_str()) {
+        return Err(format!("不支持的附件格式：.{raw_ext}"));
+    }
+    let clean_stem: String = raw_stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(64)
+        .collect();
+    let stem = clean_stem.trim_matches([' ', '.']);
+    let stem = if stem.is_empty() { "file" } else { stem };
+    Ok((format!("{stem}.{raw_ext}"), raw_ext))
+}
+
+fn format_file_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn prune_staged_attachments(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+            Some((mtime, e.path()))
+        })
+        .collect();
+    if files.len() <= MAX_STAGED_ATTACHMENTS {
+        return;
+    }
+    files.sort_by_key(|(mtime, _)| *mtime);
+    let remove_count = files.len() - MAX_STAGED_ATTACHMENTS;
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn validate_and_stage_files(
+    support_dir: &Path,
+    files: &[PromptFile],
+) -> Result<Vec<StagedAttachment>, String> {
+    static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    if files.len() > MAX_FILE_ATTACHMENTS {
+        return Err("最多附加 6 个文档文件，单个不超过 20 MiB。".to_string());
+    }
+    let mut decoded_entries = Vec::with_capacity(files.len());
+    for file in files {
+        let (safe_name, _ext) = sanitize_attachment_name(&file.name)?;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(file.data.as_bytes())
+            .map_err(|_| format!("附件「{safe_name}」编码无效，未发送。"))?;
+        if decoded.len() > MAX_FILE_ATTACHMENT_BYTES {
+            return Err(format!("附件「{safe_name}」超过 20 MiB 上限。"));
+        }
+        let _ = &file.mime_type;
+        decoded_entries.push((safe_name, decoded));
+    }
+
+    let attach_dir = support_dir.join("attachments");
+    std::fs::create_dir_all(&attach_dir)
+        .map_err(|e| format!("无法创建会话附件目录：{e}"))?;
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut staged = Vec::with_capacity(decoded_entries.len());
+    for (safe_name, bytes) in decoded_entries {
+        let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let target = attach_dir.join(format!("{now_ms}-{seq}-{safe_name}"));
+        std::fs::write(&target, &bytes)
+            .map_err(|e| format!("写入附件「{safe_name}」失败：{e}"))?;
+        staged.push(StagedAttachment {
+            name: safe_name,
+            size: bytes.len(),
+            path: target,
+        });
+    }
+    prune_staged_attachments(&attach_dir);
+    Ok(staged)
+}
+
+fn format_prompt_with_files(text: &str, staged: &[StagedAttachment]) -> String {
+    if staged.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::from("[用户附件文件]\n");
+    for item in staged {
+        let display_path = item.path.to_string_lossy();
+        out.push_str(&format!(
+            "- {}（{}）：{}\n",
+            item.name,
+            format_file_size(item.size),
+            display_path
+        ));
+    }
+    out.push_str("请按需直接读取上述本地文件（文本类可直接 read，表格/文档可用脚本解析）。");
+    if !text.trim().is_empty() {
+        out.push_str("\n\n");
+        out.push_str(text);
+    }
+    out
+}
+
+fn load_clipboard_attachment_items(paths: &[PathBuf]) -> (Vec<Value>, Option<String>) {
+    let mut items = Vec::new();
+    let mut image_count = 0usize;
+    let mut file_count = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for path in paths {
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let image_mime = match ext.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "webp" => Some("image/webp"),
+            _ => None,
+        };
+
+        if let Some(mime) = image_mime {
+            if image_count >= MAX_IMAGES || meta.len() as usize > MAX_IMAGE_BYTES {
+                first_error.get_or_insert_with(|| "最多保留 4 张参考图，每张不超过 16 MiB".to_string());
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                if !bytes.is_empty() && bytes.len() <= MAX_IMAGE_BYTES && is_valid_image_bytes(mime, &bytes) {
+                    items.push(json!({
+                        "kind": "image",
+                        "name": name,
+                        "mimeType": mime,
+                        "size": bytes.len(),
+                        "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    }));
+                    image_count += 1;
+                }
+            }
+            continue;
+        }
+
+        if ALLOWED_FILE_EXTENSIONS.contains(&ext.as_str()) {
+            if file_count >= MAX_FILE_ATTACHMENTS || meta.len() as usize > MAX_FILE_ATTACHMENT_BYTES {
+                first_error.get_or_insert_with(|| "最多附加 6 个文档文件，单个不超过 20 MiB".to_string());
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                if bytes.len() <= MAX_FILE_ATTACHMENT_BYTES {
+                    items.push(json!({
+                        "kind": "file",
+                        "name": name,
+                        "size": bytes.len(),
+                        "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    }));
+                    file_count += 1;
+                }
+            }
+        } else {
+            first_error.get_or_insert_with(|| format!("不支持的文件格式：{name}"));
+        }
+    }
+
+    (items, first_error)
 }
 
 fn has_session_dir_override() -> bool {
@@ -4325,6 +4614,96 @@ mod tests {
             mime_type: "image/png".to_string(),
         };
         assert!(validate_images(&[bad_b64]).is_err());
+
+        // Valid JPEG and WebP headers pass, unsupported GIF fails
+        let valid_jpeg = PromptImage {
+            data: base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0x00]),
+            mime_type: "image/jpeg".to_string(),
+        };
+        let valid_webp = PromptImage {
+            data: base64::engine::general_purpose::STANDARD.encode(b"RIFF\x10\x00\x00\x00WEBPVP8 "),
+            mime_type: "image/webp".to_string(),
+        };
+        assert!(validate_images(&[valid_jpeg, valid_webp]).is_ok());
+
+        let bad_gif = PromptImage {
+            data: base64::engine::general_purpose::STANDARD.encode(b"GIF89a"),
+            mime_type: "image/gif".to_string(),
+        };
+        assert!(validate_images(&[bad_gif]).is_err());
+    }
+
+    #[test]
+    fn validate_and_stage_files_writes_isolated_attachments_and_formats_prompt() {
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-attachments-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let files = vec![
+            PromptFile {
+                name: "../../表格:2026.xlsx".to_string(),
+                mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+                data: base64::engine::general_purpose::STANDARD.encode(b"PK\x03\x04fake-xlsx"),
+            },
+            PromptFile {
+                name: "需求说明.md".to_string(),
+                mime_type: "text/markdown".to_string(),
+                data: base64::engine::general_purpose::STANDARD.encode("# 标题\n正文".as_bytes()),
+            },
+        ];
+
+        let staged = validate_and_stage_files(&dir, &files).expect("valid xlsx and md stage cleanly");
+        assert_eq!(staged.len(), 2);
+        assert_eq!(staged[0].name, "表格_2026.xlsx");
+        assert!(staged[0].path.starts_with(dir.join("attachments")));
+        assert_eq!(std::fs::read(&staged[0].path).unwrap(), b"PK\x03\x04fake-xlsx");
+        assert_eq!(std::fs::read(&staged[1].path).unwrap(), "# 标题\n正文".as_bytes());
+
+        let prompt = format_prompt_with_files("帮我分析这两份资料", &staged);
+        assert!(prompt.contains("[用户附件文件]"));
+        assert!(prompt.contains("表格_2026.xlsx"));
+        assert!(prompt.contains("需求说明.md"));
+        assert!(prompt.ends_with("帮我分析这两份资料"));
+
+        // Unsupported extension is rejected
+        let bad_ext = vec![PromptFile {
+            name: "tool.exe".to_string(),
+            mime_type: "application/octet-stream".to_string(),
+            data: base64::engine::general_purpose::STANDARD.encode(b"MZ"),
+        }];
+        assert!(validate_and_stage_files(&dir, &bad_ext).is_err());
+
+        // > 6 files is rejected
+        let too_many: Vec<PromptFile> = (0..7)
+            .map(|i| PromptFile {
+                name: format!("note-{i}.txt"),
+                mime_type: "text/plain".to_string(),
+                data: base64::engine::general_purpose::STANDARD.encode(b"hello"),
+            })
+            .collect();
+        assert!(validate_and_stage_files(&dir, &too_many).is_err());
+
+        // Clipboard path loader handles mixed images/files and skips folders or unsupported types
+        let sub_dir = dir.join("subdir");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let md_path = dir.join("notes.md");
+        let jpg_path = dir.join("photo.jpg");
+        let exe_path = dir.join("bad.exe");
+        std::fs::write(&md_path, b"# hi").unwrap();
+        std::fs::write(&jpg_path, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let (items, err) = load_clipboard_attachment_items(&[sub_dir, md_path, jpg_path, exe_path]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["kind"], "file");
+        assert_eq!(items[0]["name"], "notes.md");
+        assert_eq!(items[1]["kind"], "image");
+        assert_eq!(items[1]["mimeType"], "image/jpeg");
+        assert!(err.as_deref().is_some_and(|e| e.contains("bad.exe")));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

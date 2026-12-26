@@ -59,6 +59,7 @@ pub fn init(window: &Window) -> tauri::Result<()> {
     let builder = WebviewBuilder::new(LABEL, WebviewUrl::App(ASSET.into()))
         .data_directory(profile)
         .devtools(false)
+        .disable_drag_drop_handler()
         .on_navigation(|url| url.as_str() == ASSET_URL)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)

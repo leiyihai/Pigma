@@ -356,6 +356,12 @@ mod win_clipboard {
         fn EmptyClipboard() -> i32;
         fn RegisterClipboardFormatW(format_name: *const u16) -> u32;
         fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragQueryFileW(hdrop: *mut c_void, file_index: u32, file_buf: *mut u16, buf_chars: u32) -> u32;
     }
 
     #[link(name = "kernel32")]
@@ -531,6 +537,37 @@ mod win_clipboard {
         }
     }
 
+    /// Reads local file paths copied in Windows Explorer via CF_HDROP
+    pub(super) fn read_file_drop() -> Vec<std::path::PathBuf> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut paths = Vec::new();
+        unsafe {
+            if !open_clipboard_with_retry() {
+                return paths;
+            }
+            let hdrop = GetClipboardData(CF_HDROP);
+            if !hdrop.is_null() {
+                let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, null_mut(), 0).min(16);
+                for index in 0..count {
+                    let len = DragQueryFileW(hdrop, index, null_mut(), 0);
+                    if len == 0 || len > 32_768 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; len as usize + 1];
+                    let written = DragQueryFileW(hdrop, index, buf.as_mut_ptr(), buf.len() as u32);
+                    if written > 0 && (written as usize) <= buf.len() {
+                        let os = OsString::from_wide(&buf[..written as usize]);
+                        paths.push(std::path::PathBuf::from(os));
+                    }
+                }
+            }
+            CloseClipboard();
+        }
+        paths
+    }
+
     /// Fallback when no file path can be staged: writes PNG + CF_DIBV5.
     pub(super) fn write_png_and_dib(png_bytes: &[u8]) -> bool {
         if png_bytes.len() < 8 || &png_bytes[..8] != b"\x89PNG\r\n\x1a\n" {
@@ -553,6 +590,17 @@ mod win_clipboard {
             CloseClipboard();
             ok
         }
+    }
+}
+
+pub(super) fn read_clipboard_files() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        return win_clipboard::read_file_drop();
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 

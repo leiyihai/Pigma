@@ -113,6 +113,29 @@ export function mountPiPanel({
   let pendingSend = null;
   const pendingCopies = new Map();
   const pendingImageCopies = new Map();
+  const pendingClipboardFiles = new Map();
+
+  const requestClipboardFiles = () => {
+    if (!host) return Promise.resolve(null);
+    const requestId = `clip-files-${++nextRequestId}`;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingClipboardFiles.delete(requestId);
+        resolve(null);
+      }, 4000);
+      pendingClipboardFiles.set(requestId, result => {
+        clearTimeout(timer);
+        pendingClipboardFiles.delete(requestId);
+        resolve(result);
+      });
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'read_clipboard_files',
+        requestId,
+      }));
+    });
+  };
+  draftApi._setClipboardFilesRequester?.(requestClipboardFiles);
 
   const copyReferenceImagePng = base64 => {
     if (!base64) return Promise.resolve({ ok: false, text: '图片数据为空。' });
@@ -289,7 +312,10 @@ export function mountPiPanel({
   const updateControls = () => {
     const active = busy || sending || stopping;
     const locked = isLocked();
-    const hasContent = draftApi.getDraftText().trim().length > 0 || draftApi.getAttachments().length > 0;
+    const fileCount = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments().length : 0;
+    const hasContent = draftApi.getDraftText().trim().length > 0
+      || draftApi.getAttachments().length > 0
+      || fileCount > 0;
     const useSeparateStop = Boolean(stopButton && stopButton !== sendButton);
 
     if (useSeparateStop) {
@@ -537,7 +563,8 @@ export function mountPiPanel({
     if (isLocked()) return;
     const text = draftApi.getDraftText();
     const attachments = draftApi.getAttachments();
-    if (!text.trim() && attachments.length === 0) return;
+    const fileAttachments = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments() : [];
+    if (!text.trim() && attachments.length === 0 && fileAttachments.length === 0) return;
     if (!host) {
       draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用。', true);
       return;
@@ -574,27 +601,45 @@ export function mountPiPanel({
     draftApi.setStatus('正在发送给 Pi…', false);
 
     let encodedImages;
+    let encodedFiles;
     try {
       encodedImages = [];
       for (const att of attachments) {
-        const data = await fileToBase64(att.file);
-        encodedImages.push({ data, mimeType: 'image/png' });
+        const data = att.dataBase64 || await fileToBase64(att.file);
+        encodedImages.push({ data, mimeType: att.mimeType || att.file?.type || 'image/png' });
+      }
+      encodedFiles = [];
+      for (const att of fileAttachments) {
+        const data = att.dataBase64 || await fileToBase64(att.file);
+        encodedFiles.push({
+          name: att.name || att.file?.name || '附件.txt',
+          mimeType: att.mimeType || att.file?.type || 'application/octet-stream',
+          size: att.size ?? att.file?.size ?? 0,
+          ext: att.ext || '',
+          data,
+        });
       }
     } catch (error) {
       sending = false;
       updateControls();
-      draftApi.setStatus(error?.message || '读取参考图失败，草稿已保留。', true);
+      draftApi.setStatus(error?.message || '读取附件失败，草稿已保留。', true);
       return;
     }
 
     const requestId = nextId('req');
-    pendingSend = { requestId, text, images: encodedImages };
+    pendingSend = {
+      requestId,
+      text,
+      images: encodedImages,
+      files: encodedFiles.map(({ name, size, ext }) => ({ name, size, ext })),
+    };
     host.postMessage(JSON.stringify({
       channel: CHANNEL,
       cmd: 'send',
       requestId,
       text,
       images: encodedImages,
+      ...(encodedFiles.length > 0 ? { files: encodedFiles.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
     }));
   };
 
@@ -858,16 +903,22 @@ export function mountPiPanel({
             draftApi.setStatus(data.error, true);
           }
           break;
+        case 'clipboard_files_result': {
+          const resolve = pendingClipboardFiles.get(data.requestId);
+          if (resolve) resolve({ items: data.items || [], error: data.error || '' });
+          break;
+        }
         case 'send_result': {
           sending = false;
           const current = pendingSend && pendingSend.requestId === data.requestId ? pendingSend : null;
           pendingSend = null;
           if (data.ok) {
             if (current) {
-              thread.appendUserMessage({ text: current.text, images: current.images });
-              sessionBar?.setFallbackPreviewIfEmpty(
-                current.text?.trim() || (current.images?.length ? '[参考图]' : ''),
-              );
+              thread.appendUserMessage({ text: current.text, images: current.images, files: current.files || [] });
+              const fallback = current.text?.trim()
+                || (current.files?.length ? `[文件] ${current.files[0].name}` : '')
+                || (current.images?.length ? '[参考图]' : '');
+              sessionBar?.setFallbackPreviewIfEmpty(fallback);
             }
             draftApi.clearDraft();
             busy = data.disposition !== 'handled';

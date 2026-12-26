@@ -967,6 +967,10 @@ main {
 .pi-composer-box:focus-within {
   border-color: var(--brand);
 }
+.pi-composer-box[data-drag-over="true"] {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 6%, var(--bg));
+}
 
 .pi-composer ul {
   padding: 0;
@@ -1012,6 +1016,72 @@ main {
   object-fit: contain;
   border-radius: 4px;
   border: 1px solid var(--border);
+}
+
+.pi-composer li.pi-file-chip {
+  max-width: 100%;
+  padding: 4px 6px;
+  gap: 6px;
+}
+
+.pi-file-badge,
+.aui-user-file-badge {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+}
+
+.pi-file-meta,
+.aui-user-file-meta {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.pi-file-name,
+.aui-user-file-name {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.pi-file-size,
+.aui-user-file-size {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.aui-user-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+
+.aui-user-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
 }
 
 .pi-composer textarea {
