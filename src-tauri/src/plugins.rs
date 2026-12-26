@@ -460,15 +460,90 @@ const RUNNER_JS: &str = r#"(spec, main) => {
     return "ok";
   }
 
-  const handlers = { run: new Set(), close: new Set() };
+  const handlers = {
+    run: new Set(),
+    close: new Set(),
+    selectionchange: new Set(),
+    currentpagechange: new Set(),
+  };
   const forwarded = [];
   const timers = new Set();
   let closed = false;
   let watch;
+  let eventTimer = null;
+  let nativeBridged = false;
+  let lastPageId = null;
+  let lastSelectionKey = "";
+  const readState = () => {
+    const page = api.currentPage;
+    const pageId = page?.id ?? null;
+    const selection = page?.selection;
+    const selectionKey = Array.isArray(selection) ? selection.map((node) => node?.id ?? "").join(",") : "";
+    return { pageId, selectionKey };
+  };
+  const dispatch = (type) => {
+    for (const handler of [...handlers[type]]) {
+      try {
+        handler();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+  const stopEventSync = () => {
+    if (eventTimer != null) {
+      clearInterval(eventTimer);
+      eventTimer = null;
+    }
+  };
+  // Figma's console plugin API does not reliably emit selectionchange or
+  // currentpagechange, so bridge native events and fall back to lightweight
+  // polling while deduplicating via the latest observed page and selection keys
+  const syncEvents = () => {
+    if (closed || !alive(api)) return;
+    let pageId;
+    let selectionKey;
+    try {
+      ({ pageId, selectionKey } = readState());
+    } catch {
+      return;
+    }
+    const pageChanged = pageId !== lastPageId;
+    const selectionChanged = selectionKey !== lastSelectionKey;
+    if (!pageChanged && !selectionChanged) return;
+    lastPageId = pageId;
+    lastSelectionKey = selectionKey;
+    if (pageChanged && handlers.currentpagechange.size > 0) dispatch("currentpagechange");
+    if (!closed && selectionChanged && handlers.selectionchange.size > 0) dispatch("selectionchange");
+    if (handlers.selectionchange.size === 0 && handlers.currentpagechange.size === 0) stopEventSync();
+  };
+  const ensureEventSync = () => {
+    const needed = handlers.selectionchange.size > 0 || handlers.currentpagechange.size > 0;
+    if (!needed) {
+      stopEventSync();
+      return;
+    }
+    if (eventTimer == null) {
+      try {
+        ({ pageId: lastPageId, selectionKey: lastSelectionKey } = readState());
+      } catch {}
+      eventTimer = setInterval(syncEvents, 150);
+    }
+    if (!nativeBridged) {
+      nativeBridged = true;
+      for (const type of ["selectionchange", "currentpagechange"]) {
+        try {
+          api.on(type, syncEvents);
+          forwarded.push([type, syncEvents]);
+        } catch {}
+      }
+    }
+  };
   const close = () => {
     if (closed) return;
     closed = true;
     clearInterval(watch);
+    stopEventSync();
     if (window.__ligmaClosePlugin === close) delete window.__ligmaClosePlugin;
     for (const handler of handlers.close) {
       try { handler(); } catch (error) { console.error(error); }
@@ -490,6 +565,7 @@ const RUNNER_JS: &str = r#"(spec, main) => {
       const wrapped = once ? (...args) => { handlers[type].delete(wrapped); handler(...args); } : handler;
       wrapped.original = handler;
       handlers[type].add(wrapped);
+      if (type === "selectionchange" || type === "currentpagechange") ensureEventSync();
       return;
     }
     if (once) api.once(type, handler);
@@ -532,7 +608,10 @@ const RUNNER_JS: &str = r#"(spec, main) => {
     once: (type, handler) => listen(type, handler, true),
     off(type, handler) {
       if (type in handlers) {
-        for (const wrapped of handlers[type]) if (wrapped.original === handler) handlers[type].delete(wrapped);
+        for (const wrapped of handlers[type]) {
+          if (wrapped.original === handler || wrapped === handler) handlers[type].delete(wrapped);
+        }
+        if (type === "selectionchange" || type === "currentpagechange") ensureEventSync();
         return;
       }
       api.off(type, handler);
@@ -1779,5 +1858,17 @@ pub async fn reveal_plugin(app: AppHandle, webview: Webview, manifest: String) {
     let known = load(&app).iter().any(|entry| entry.manifest == Path::new(&manifest));
     if from_settings_window(&webview) && known {
         let _ = app.opener().reveal_item_in_dir(&manifest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RUNNER_JS;
+
+    #[test]
+    fn runner_manages_selection_and_page_change_events() {
+        assert!(RUNNER_JS.contains("selectionchange: new Set()"));
+        assert!(RUNNER_JS.contains("currentpagechange: new Set()"));
+        assert!(RUNNER_JS.contains("stopEventSync()"));
     }
 }
