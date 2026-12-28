@@ -277,7 +277,7 @@ function createCodeBlock(language, codeText, options = {}) {
 
   const lang = document.createElement('span');
   lang.className = 'aui-code-lang aui-md-code-lang';
-  lang.textContent = language || 'code';
+  lang.textContent = language || '代码';
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';

@@ -469,7 +469,7 @@
     const index = window.dropIndex(x, tab.pinned);
     const node = el("div", { className: `tab ghost active${tab.pinned ? " pinned" : ""}` }, ICONS[tab.kind] ?? ICONS.page);
     node.style.setProperty("--accent", ACCENTS[tab.kind] ?? "currentColor");
-    if (!tab.pinned) node.append(el("span", { className: "title", textContent: tab.title || "Loading…" }));
+    if (!tab.pinned) node.append(el("span", { className: "title", textContent: tab.title || "正在加载…" }));
     const before = groupNodes(tab.pinned)[index]
       || (tab.pinned && groupNodes(false)[0])
       || bar.querySelector("#new");
@@ -588,20 +588,20 @@
     const button = bar.querySelector("#update > button");
     if (!button) return;
     button.disabled = false;
-    button.textContent = "Update now";
+    button.textContent = "立即更新";
   };
   const updateButton = (version) => {
     const wrap = el("div", { id: "update" });
     const button = el("button", {
       type: "button",
-      textContent: updating ? "Updating…" : "Update now",
-      title: `Restart into Ligma ${version}`,
+      textContent: updating ? "正在更新…" : "立即更新",
+      title: `重启并更新到 Pigma ${version}`,
       disabled: updating,
     });
     button.addEventListener("click", () => {
       updating = true;
       button.disabled = true;
-      button.textContent = "Updating…";
+      button.textContent = "正在更新…";
       invoke("update_now");
     });
     wrap.append(button);
@@ -653,7 +653,7 @@
       if (tab.pinned) classes.push("pinned");
       // A tab with a preview card has no tooltip too
       const carded = previews && tab.id !== active && !split?.includes(tab.id);
-      const tip = carded ? "" : tab.asleep ? `${tab.title} (asleep)` : tab.title;
+      const tip = carded ? "" : tab.asleep ? `${tab.title}（已休眠）` : tab.title;
       const node = el("div", { className: ["tab", ...classes].join(" "), title: tip });
       node.dataset.id = tab.id;
       node.style.setProperty("--accent", ACCENTS[tab.kind] ?? "currentColor");
@@ -668,12 +668,12 @@
       const icon = node.firstElementChild;
       if (takesEmoji(tab) && tab.id === active && !tab.loading) {
         icon.classList.add("picks");
-        const hint = emoji ? "Change emoji" : "Add emoji";
+        const hint = emoji ? "更改表情" : "添加表情";
         if (icon.tagName === "svg") icon.insertAdjacentHTML("afterbegin", `<title>${hint}</title>`);
         else icon.title = hint;
       }
-      const close = el("div", { className: "close", title: "Close tab" }, ICONS.close);
-      if (!tab.pinned) node.append(el("span", { className: "title", textContent: title || "Loading…" }), close);
+      const close = el("div", { className: "close", title: "关闭标签页" }, ICONS.close);
+      if (!tab.pinned) node.append(el("span", { className: "title", textContent: title || "正在加载…" }), close);
 
       node.addEventListener("pointerenter", () => hoverTab(node));
       node.addEventListener("pointerdown", (e) => {
@@ -695,7 +695,7 @@
       bar.append(node);
     });
 
-    const plus = el("div", { id: "new", title: "New tab" }, ICONS.plus);
+    const plus = el("div", { id: "new", title: "新建标签页" }, ICONS.plus);
     plus.addEventListener("click", () => invoke("open_new_tab"));
     const drag = el("div", { id: "drag" });
     drag.setAttribute("data-tauri-drag-region", "");

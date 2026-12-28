@@ -163,8 +163,8 @@ pub fn on_signal(app: &AppHandle, id: u32, url: &Url) {
     });
 }
 
-pub const START_FAILED: &str = "Figma couldn't start the sign-in. Check your connection and try again.";
-const REDEEM_FAILED: &str = "Figma didn't accept the sign-in. Try Continue with Google again.";
+pub const START_FAILED: &str = "Figma 无法启动登录。请检查网络连接后重试。";
+const REDEEM_FAILED: &str = "Figma 未接受此次登录。请重试使用 Google 登录。";
 
 /// Ends the waiting sign-in, showing `error` if it failed rather than was
 /// cancelled
@@ -175,7 +175,7 @@ pub fn cancel(app: &AppHandle, error: Option<&str>) {
     #[cfg(target_os = "linux")]
     crate::desktop_entry::restore();
     if let Some(error) = error {
-        crate::prompt::show(app, "Sign in with Google", error, &["OK"], |_| {});
+        crate::prompt::show(app, "使用 Google 登录", error, &["确定"], |_| {});
     }
 }
 

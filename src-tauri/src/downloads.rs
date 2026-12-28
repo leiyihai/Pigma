@@ -90,9 +90,9 @@ pub fn on_download(webview: Webview, event: DownloadEvent) -> bool {
             if let Err(error) = result {
                 crate::prompt::show(
                     webview.app_handle(),
-                    "Export Failed",
-                    format!("Couldn't save the export: {error}"),
-                    &["OK"],
+                    "导出失败",
+                    format!("无法保存导出文件：{error}"),
+                    &["确定"],
                     |_| {},
                 );
             }
@@ -191,7 +191,7 @@ fn save(webview: &Webview, pending: &Pending) -> std::io::Result<()> {
                 Contents::Several => {
                     let mut dialog = rfd::FileDialog::new()
                         .set_parent(&webview.window())
-                        .set_title("Export to Folder");
+                        .set_title("导出到文件夹");
                     if let Some(dir) = &pending.dir {
                         dialog = dialog.set_directory(dir);
                     }
@@ -250,18 +250,18 @@ fn save_dialog(webview: &Webview, name: &str, dir: Option<&Path>) -> rfd::FileDi
     }
     if let Some(ext) = extension(name) {
         let label = match ext.as_str() {
-            "png" => "PNG Image".to_owned(),
-            "jpg" | "jpeg" => "JPEG Image".to_owned(),
-            "svg" => "SVG Image".to_owned(),
-            "pdf" => "PDF Document".to_owned(),
-            "gif" => "GIF Image".to_owned(),
-            "webp" => "WebP Image".to_owned(),
-            "zip" => "Zip Archive".to_owned(),
-            other => format!("{} File", other.to_uppercase()),
+            "png" => "PNG 图片".to_owned(),
+            "jpg" | "jpeg" => "JPEG 图片".to_owned(),
+            "svg" => "SVG 图片".to_owned(),
+            "pdf" => "PDF 文档".to_owned(),
+            "gif" => "GIF 图片".to_owned(),
+            "webp" => "WebP 图片".to_owned(),
+            "zip" => "ZIP 压缩包".to_owned(),
+            other => format!("{} 文件", other.to_uppercase()),
         };
         dialog = dialog
             .add_filter(label, &[ext.as_str()])
-            .add_filter("All Files", &["*"]);
+            .add_filter("所有文件", &["*"]);
     }
     dialog
 }

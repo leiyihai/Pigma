@@ -109,7 +109,7 @@ fn show(app: &AppHandle, tab: u32, left: f64, current: String) -> tauri::Result<
     let main = owner;
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("emoji.html".into()))
-        .title("Emoji")
+        .title("表情")
         .inner_size(288.0, 360.0)
         .visible(false)
         .decorations(false)
@@ -246,11 +246,11 @@ fn rename(app: AppHandle, tab: u32, emoji: String) {
 fn failed(app: &AppHandle, tab: u32, status: Option<u16>) {
     crate::tabs::show_pending_emoji(app, tab, None);
     let message = match status {
-        Some(401 | 403) => "Only people who can edit this file can change its emoji",
-        Some(404) => "Figma couldn't find this file. It may have been moved or deleted",
-        _ => "Figma didn't take the new name. Check your connection and try again",
+        Some(401 | 403) => "只有拥有编辑权限的协作者才能更改此文件的表情",
+        Some(404) => "Figma 找不到此文件。它可能已被移动或删除。",
+        _ => "Figma 未接受新名称。请检查网络连接后重试。",
     };
-    crate::prompt::show(app, "Couldn't change the emoji", message, &["OK"], |_| {});
+    crate::prompt::show(app, "无法更改表情", message, &["确定"], |_| {});
 }
 
 /// The tab bar asks for tab `id`'s picker: its left edge is `left` CSS

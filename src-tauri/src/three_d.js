@@ -7952,7 +7952,7 @@
 
   // 3D layers show a cube in the layers panel rather than an image's icon,
   // named 3D model where the icon's named for its tooltip
-  const LABEL = "3D model";
+  const LABEL = "3D 模型";
   const NAMES = ["data-tooltip", "aria-label"];
   const iconOf = (row) => {
     const old = row.querySelector(LAYER_ICON);

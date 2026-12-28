@@ -205,7 +205,7 @@
         const list = window.ligmaReleaseNotes(release.notes);
         const links = window.ligmaReleaseSettings(release.version, (setting) => invoke("prompt_open_setting", { setting }));
         if (single) return [list, links].filter(Boolean);
-        const heading = Object.assign(document.createElement("h2"), { textContent: `Ligma ${release.version}` });
+        const heading = Object.assign(document.createElement("h2"), { textContent: `Pigma ${release.version}` });
         if (release.date) heading.append(Object.assign(document.createElement("span"), { className: "date", textContent: window.ligmaReleaseDate(release.date) }));
         return [heading, list, links].filter(Boolean);
       }));

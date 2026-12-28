@@ -113,7 +113,7 @@ pub const PAGE_JS: &str = r##"(() => {
     const element = document.createElement("span");
     element.className = "ligma-page-person";
     element.setAttribute("role", "button");
-    element.setAttribute("aria-label", `Follow ${name}`);
+    element.setAttribute("aria-label", `跟随 ${name}`);
     element.dataset.session = user.sessionID;
     element.dataset.tooltipType = "text";
     element.dataset.tooltip = name;

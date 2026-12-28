@@ -129,8 +129,8 @@ const PAGE_JS: &str = r##"(() => {
     if (state.on && picked) {
       if (button.dataset.ligmaLassoTip) return;
       button.dataset.ligmaLassoTip = JSON.stringify([button.getAttribute("aria-label"), button.dataset.tooltip, button.dataset.tooltipShortcut]);
-      button.setAttribute("aria-label", "Lasso fill");
-      button.dataset.tooltip = "Lasso fill";
+      button.setAttribute("aria-label", "套索填充");
+      button.dataset.tooltip = "套索填充";
       delete button.dataset.tooltipShortcut;
     } else if (button.dataset.ligmaLassoTip) {
       const [aria, tooltip, shortcut] = JSON.parse(button.dataset.ligmaLassoTip);
@@ -162,7 +162,7 @@ const PAGE_JS: &str = r##"(() => {
     const icon = item.querySelector('svg[data-fpl-icon-size="24"]');
     if (icon) icon.outerHTML = ICON;
     const name = [...item.querySelectorAll("div")].find((node) => node.firstChild?.nodeType === Node.TEXT_NODE && node.firstChild.textContent.trim() === "Pencil");
-    if (name) name.firstChild.textContent = "Lasso fill";
+    if (name) name.firstChild.textContent = "套索填充";
     const shortcut = [...item.querySelectorAll('[aria-hidden="true"]')].find((node) => node.textContent.trim() === "Shift+P");
     if (shortcut) shortcut.textContent = "";
     item.addEventListener("pointerenter", () => item.focus());
@@ -469,7 +469,7 @@ const PAGE_JS: &str = r##"(() => {
     for (const button of heading.querySelectorAll("button")) {
       if (button.getAttribute("aria-haspopup") === "dialog") {
         button.setAttribute(LASSO, `${kind}-styles`);
-        button.setAttribute("aria-label", `${name}, Apply styles and variables`);
+        button.setAttribute("aria-label", `${name}, 应用样式与变量`);
       } else button.setAttribute(LASSO, `${kind}-add`);
     }
     return heading;
@@ -512,8 +512,8 @@ const PAGE_JS: &str = r##"(() => {
     if (!button) return null;
     button.removeAttribute("data-testid");
     button.setAttribute(LASSO, "remove");
-    button.setAttribute("aria-label", "Remove");
-    button.dataset.tooltip = "Remove";
+    button.setAttribute("aria-label", "移除");
+    button.dataset.tooltip = "移除";
     const icon = button.querySelector("svg");
     if (icon) icon.innerHTML = '<path fill="var(--fpl-icon-color, var(--color-icon))" d="M7 11.5h10v1H7z"/>';
     return button;
@@ -596,7 +596,7 @@ const PAGE_JS: &str = r##"(() => {
     styleName = name;
     if (container.dataset.ligmaStyled !== styleRole) container.dataset.ligmaStyled = styleRole;
     strokesShown(styleRole === "stroke");
-    const other = styleRole === "stroke" ? "Fill" : "Stroke";
+    const other = styleRole === "stroke" ? "填充" : "描边";
     let heading = container.querySelector(`:scope > [${LASSO}="other"]`);
     if (heading && heading.querySelector("h2")?.textContent !== other) {
       heading.remove();
@@ -658,7 +658,7 @@ const PAGE_JS: &str = r##"(() => {
     let heading = grid.querySelector(`[${LASSO}="stroke"]`);
     if (!heading) {
       document.querySelectorAll(`[${LASSO}="stroke"]`).forEach((node) => node.remove());
-      heading = makeHeading("stroke", "Stroke");
+      heading = makeHeading("stroke", "描边");
       if (!heading) return;
       grid.append(heading);
     }
@@ -863,7 +863,7 @@ const PAGE_JS: &str = r##"(() => {
       const data = [`M ${n(curves[0][0][0])} ${n(curves[0][0][1])}`, ...curves.map(([, p1, p2, p3]) => `C ${n(p1[0])} ${n(p1[1])} ${n(p2[0])} ${n(p2[1])} ${n(p3[0])} ${n(p3[1])}`), "Z"].join(" ");
       const vector = figma.createVector();
       if (vector.parent !== parent) parent.appendChild(vector);
-      vector.name = "Lasso fill";
+      vector.name = "套索填充";
       vector.x = 0;
       vector.y = 0;
       vector.vectorPaths = [{ windingRule: "NONZERO", data }];
@@ -884,7 +884,7 @@ const PAGE_JS: &str = r##"(() => {
       } catch {}
     } catch {
       try {
-        figma.notify("Couldn't fill the lasso", { timeout: 3000 });
+        figma.notify("无法填充套索区域", { timeout: 3000 });
       } catch {}
     }
   };
@@ -1115,7 +1115,7 @@ const PAGE_JS: &str = r##"(() => {
     html[${LASSO}] [data-testid="Pencil-tool"]::before { content: ""; position: absolute; inset: 0; margin: auto; width: 24px; height: 24px; background-color: var(--fpl-icon-color, var(--color-icon)); -webkit-mask: ${MASK} center / 24px no-repeat; mask: ${MASK} center / 24px no-repeat; }
     html[${LASSO}="active"] canvas[${CANVAS}] { cursor: ${CURSOR} !important; }
     html[${LASSO}="active"] ${PANEL} > :first-child h2 { visibility: hidden; position: relative; }
-    html[${LASSO}="active"] ${PANEL} > :first-child h2::after { content: "Fill"; visibility: visible; position: absolute; left: 0; }
+    html[${LASSO}="active"] ${PANEL} > :first-child h2::after { content: "填充"; visibility: visible; position: absolute; left: 0; }
     html[${LASSO}="active"] ${PANEL} [data-testid="row-grabber"] { visibility: hidden; }
     html[${LASSO}="active"] ${PANEL} [role="grid"] { display: flex; flex-direction: column; }
     html[${LASSO}="active"] ${PANEL} [role="grid"] > [data-ligma-role="fill"] { order: 1; }
@@ -1125,7 +1125,7 @@ const PAGE_JS: &str = r##"(() => {
     html[${LASSO}="active"]:not([${STROKES}]) ${CONTAINER} > :not([data-testid="non-consumed-style-panel"], ${STYLED}, [${LASSO}="other"]) { display: none; }
     html[${LASSO}="active"] ${CONTAINER} > :not([data-testid="non-consumed-style-panel"], ${STYLED}) :is(fieldset fieldset, [class*="advancedStroke"]) { display: none; }
     html[${LASSO}="active"] ${CONTAINER}[data-ligma-styled="fill"] > ${STYLED} > :first-child h2 span { visibility: hidden; position: relative; }
-    html[${LASSO}="active"] ${CONTAINER}[data-ligma-styled="fill"] > ${STYLED} > :first-child h2 span::after { content: "Fill"; visibility: visible; position: absolute; left: 0; }
+    html[${LASSO}="active"] ${CONTAINER}[data-ligma-styled="fill"] > ${STYLED} > :first-child h2 span::after { content: "填充"; visibility: visible; position: absolute; left: 0; }
     [${LASSO}="other"][data-ligma-place="after"] { border-top: 1px solid var(--color-border); margin-top: 8px; }
     [${LASSO}="other"][data-ligma-place="before"] { border-bottom: 1px solid var(--color-border); margin-bottom: 8px; }
     html:not([${LASSO}="active"]) :is([${LASSO}="stroke"], [${LASSO}="remove"], [${LASSO}="other"], [${LASSO}="remove-style"]) { display: none !important; }

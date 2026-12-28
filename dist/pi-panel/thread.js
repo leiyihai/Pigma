@@ -375,7 +375,7 @@ export class ThreadViewport {
         pill.className = 'aui-user-file-pill';
         const badge = document.createElement('span');
         badge.className = 'aui-user-file-badge';
-        const ext = (file.ext || String(file.name || '').split('.').pop() || 'FILE').toUpperCase().slice(0, 6);
+        const ext = (file.ext || String(file.name || '').split('.').pop() || '文件').toUpperCase().slice(0, 6);
         badge.textContent = ext;
         const meta = document.createElement('span');
         meta.className = 'aui-user-file-meta';

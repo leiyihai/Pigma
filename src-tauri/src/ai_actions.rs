@@ -86,7 +86,7 @@ const PAGE_JS: &str = r##"(() => {
       return [];
     }
   };
-  const plural = (count) => `${count} image${count === 1 ? "" : "s"}`;
+  const plural = (count) => `${count} 张图片`;
   // Icons drawn in Figma's icon color
   const STROKE = 'stroke="var(--fpl-icon-color, var(--color-icon))"';
   const FILL = 'fill="var(--fpl-icon-color, var(--color-icon))"';
@@ -276,7 +276,7 @@ const PAGE_JS: &str = r##"(() => {
       if (index >= 0) targets.push({ node, index, hash: fills[index].imageHash });
     }
     if (!targets.length) {
-      figma.notify("No images selected", { timeout: 2000 });
+      figma.notify("未选择图片", { timeout: 2000 });
       return;
     }
     busy = true;
@@ -284,7 +284,7 @@ const PAGE_JS: &str = r##"(() => {
     const stopShimmer = shimmer(figma, targets.map((target) => target.node), "background");
     const controller = new AbortController();
     const { show, hide } = toast(figma, () => controller.abort());
-    show("Removing background…");
+    show("正在移除背景…");
     const cut = new Map();
     let missing = 0;
     let failed = 0;
@@ -336,10 +336,10 @@ const PAGE_JS: &str = r##"(() => {
     hide();
     if (cancelled && !images) return;
     const message = images
-      ? `Background removed${targets.length > 1 ? ` from ${plural(images)}` : ""}${missing ? `, no subject in ${missing}` : ""}${failed ? `, ${failed} failed` : ""}`
+      ? `已移除背景${targets.length > 1 ? `（共 ${plural(images)}）` : ""}${missing ? `，${missing} 张未检测到主体` : ""}${failed ? `，${failed} 张失败` : ""}`
       : missing && !failed
-        ? "No subject found"
-        : "Couldn't remove the background";
+        ? "未检测到主体"
+        : "无法移除背景";
     figma.notify(message, { timeout: 3000 });
   };
 
@@ -420,7 +420,7 @@ const PAGE_JS: &str = r##"(() => {
     try {
       const parent = node.parent;
       parent.insertChild(parent.children.indexOf(node), frame);
-      frame.name = `${node.name} [Vectorized]`;
+      frame.name = `${node.name} [已矢量化]`;
       frame.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, visible: false }];
       frame.clipsContent = true;
       if (node.layoutPositioning === "ABSOLUTE") frame.layoutPositioning = "ABSOLUTE";
@@ -445,7 +445,7 @@ const PAGE_JS: &str = r##"(() => {
     const image = (paint) => paint?.type === "IMAGE" && !!paint.imageHash && paint.visible !== false;
     const nodes = figma.currentPage.selection.filter((node) => fillsOf(node).some(image));
     if (!nodes.length) {
-      figma.notify("No images selected", { timeout: 2000 });
+      figma.notify("未选择图片", { timeout: 2000 });
       return;
     }
     busy = true;
@@ -454,7 +454,7 @@ const PAGE_JS: &str = r##"(() => {
     const stopShimmer = shimmer(figma, nodes, "vectorize");
     const controller = new AbortController();
     const { show, hide } = toast(figma, () => controller.abort());
-    show("Vectorizing…");
+    show("正在矢量化…");
     let frames = [];
     // The layers traced, for each frame
     const traced = [];
@@ -505,10 +505,10 @@ const PAGE_JS: &str = r##"(() => {
     if (frames.length) openRecolor(figma, frames, areas);
     if (cancelled || frames.length === nodes.length) return;
     const message = frames.length
-      ? `Vectorized ${plural(frames.length)}${empty ? `, nothing to trace in ${empty}` : ""}${failed ? `, ${failed} failed` : ""}`
+      ? `已矢量化 ${plural(frames.length)}${empty ? `，${empty} 张无可描摹内容` : ""}${failed ? `，${failed} 张失败` : ""}`
       : empty && !failed
-        ? "Nothing to vectorize"
-        : "Couldn't vectorize the image";
+        ? "没有可矢量化的内容"
+        : "无法矢量化图片";
     figma.notify(message, { timeout: 3000 });
   };
 
@@ -567,9 +567,9 @@ const PAGE_JS: &str = r##"(() => {
   // On <html> while it shows, to hide Figma's own bars
   const RECOLORING = "data-ligma-recoloring";
   const MODES = [
-    ["COLOR", "Full color"],
-    ["GRAYSCALE", "Grayscale"],
-    ["BLACK_AND_WHITE", "Black and white"],
+    ["COLOR", "全彩"],
+    ["GRAYSCALE", "灰度"],
+    ["BLACK_AND_WHITE", "黑白"],
   ];
   const CHECK = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" d="m7.5 12.5 3 3 6-7"/></svg>`;
   // The image bar's classes, from the last time its Vectorize was used
@@ -618,12 +618,12 @@ const PAGE_JS: &str = r##"(() => {
       root.className = barClasses.root;
       bar.className = barClasses.bar;
     }
-    const title = bar.appendChild(Object.assign(document.createElement("span"), { className: "title", textContent: "Vectorize" }));
+    const title = bar.appendChild(Object.assign(document.createElement("span"), { className: "title", textContent: "矢量化" }));
     title.setAttribute("aria-hidden", "true");
     bar.append(Object.assign(document.createElement("span"), { className: "divider" }));
     const modes = bar.appendChild(Object.assign(document.createElement("div"), { className: "modes" }));
     modes.setAttribute("role", "radiogroup");
-    modes.setAttribute("aria-label", "Color mapping mode");
+    modes.setAttribute("aria-label", "色彩映射模式");
     for (const [mode, label] of MODES) {
       const button = modes.appendChild(Object.assign(document.createElement("button"), { type: "button", className: `mode ${mode.toLowerCase()}` }));
       button.setAttribute("role", "radio");
@@ -637,15 +637,15 @@ const PAGE_JS: &str = r##"(() => {
     }
     bar.append(Object.assign(document.createElement("span"), { className: "divider" }));
     const number = bar.appendChild(Object.assign(document.createElement("input"), { type: "text", className: "count", inputMode: "numeric", spellcheck: false }));
-    number.setAttribute("aria-label", "Number of colors");
-    Object.assign(number.dataset, { tooltip: "Number of colors", tooltipType: "text", tooltipShowAbove: "true" });
+    number.setAttribute("aria-label", "颜色数量");
+    Object.assign(number.dataset, { tooltip: "颜色数量", tooltipType: "text", tooltipShowAbove: "true" });
     const slider = bar.appendChild(Object.assign(document.createElement("input"), { type: "range", className: "slider", min: 1, max: colors, step: 1 }));
-    slider.setAttribute("aria-label", "Number of colors");
+    slider.setAttribute("aria-label", "颜色数量");
     slider.disabled = colors < 2;
     bar.append(Object.assign(document.createElement("span"), { className: "divider" }));
     const done = bar.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "done", innerHTML: CHECK }));
-    done.setAttribute("aria-label", "Done");
-    Object.assign(done.dataset, { tooltip: "Done", tooltipType: "text", tooltipShowAbove: "true" });
+    done.setAttribute("aria-label", "完成");
+    Object.assign(done.dataset, { tooltip: "完成", tooltipType: "text", tooltipShowAbove: "true" });
     done.addEventListener("click", closeRecolor);
 
     // Keys typed in the bar, kept from Figma (see below)
@@ -806,7 +806,7 @@ const PAGE_JS: &str = r##"(() => {
     try {
       const parent = node.parent;
       parent.insertChild(parent.children.indexOf(node) + 1, layer);
-      layer.name = `${node.name} [Isolated]`;
+      layer.name = `${node.name} [已抠出]`;
       layer.resize(Math.max(width * node.width, 0.01), Math.max(height * node.height, 0.01));
       layer.fills = [{ type: "IMAGE", imageHash: hash, scaleMode: "FILL" }];
       if (parent.layoutMode && parent.layoutMode !== "NONE") layer.layoutPositioning = "ABSOLUTE";
@@ -842,24 +842,24 @@ const PAGE_JS: &str = r##"(() => {
   // An arrow on a dashed box, as Photoshop's Object Selection has it
   const OBJECT_ICON = icon(`<path ${STROKE} stroke-dasharray="2 2" d="M10.5 16.5h-3a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v3"/><path ${STROKE} stroke-linejoin="round" d="m12.5 12.5 6.5 2.4-2.9 1.2-1.2 2.9z"/>`);
   const TOOLS = [
-    ["object", "Click an object, or drag a box around it", OBJECT_ICON],
-    ["brush", "Paint over what to pick, [ and ] to resize", icon(`<path ${STROKE} stroke-linecap="round" d="m18.5 5.5-6.5 7.5"/><path ${STROKE} stroke-linejoin="round" d="M11.5 12.5c1 .7 1.4 1.7 1 2.8-.6 1.8-2.8 3-6.5 2.7 1.2-.8 1-2 1.4-3.2.5-1.6 2.6-3.1 4.1-2.3z"/>`)],
+    ["object", "点击对象，或框选区域", OBJECT_ICON],
+    ["brush", "涂抹选择区域，按 [ 和 ] 调整大小", icon(`<path ${STROKE} stroke-linecap="round" d="m18.5 5.5-6.5 7.5"/><path ${STROKE} stroke-linejoin="round" d="M11.5 12.5c1 .7 1.4 1.7 1 2.8-.6 1.8-2.8 3-6.5 2.7 1.2-.8 1-2 1.4-3.2.5-1.6 2.6-3.1 4.1-2.3z"/>`)],
     // A loop of rope with its end hanging, as Photoshop's Lasso has it
-    ["lasso", "Draw around what to pick", icon(`<path ${STROKE} stroke-linecap="round" d="M8.5 14.6C6 13.8 4.5 12.2 4.5 10.5c0-2.8 3.4-5 7.5-5s7.5 2.2 7.5 5-3.4 5-7.5 5c-.9 0-1.8-.1-2.6-.3"/><circle ${STROKE} cx="8.5" cy="15.5" r="1.5"/><path ${STROKE} stroke-linecap="round" d="M8 17c-.3 1 0 1.8.8 2.5"/>`)],
+    ["lasso", "绘制套索选择区域", icon(`<path ${STROKE} stroke-linecap="round" d="M8.5 14.6C6 13.8 4.5 12.2 4.5 10.5c0-2.8 3.4-5 7.5-5s7.5 2.2 7.5 5-3.4 5-7.5 5c-.9 0-1.8-.1-2.6-.3"/><circle ${STROKE} cx="8.5" cy="15.5" r="1.5"/><path ${STROKE} stroke-linecap="round" d="M8 17c-.3 1 0 1.8.8 2.5"/>`)],
   ];
   // Photoshop's selection modes: a new selection, added to it and taken
   // away from it
   const PICK_MODES = [
-    ["new", "New selection", icon(`<rect ${STROKE} x="6.5" y="6.5" width="11" height="11" rx="1"/>`)],
-    ["add", `Add to selection, or hold Shift`, icon(`<path ${STROKE} stroke-linejoin="round" d="M5.5 5.5h9v4h4v9h-9v-4h-4z"/>`)],
-    ["subtract", `Take away from selection, or hold ${ALT}`, icon(`<path ${STROKE} stroke-linejoin="round" d="M5.5 5.5h9v4h-5v5h-4z"/><path ${STROKE} stroke-dasharray="2 2" d="M9.5 9.5h9v9h-9z"/>`)],
+    ["new", "新建选区", icon(`<rect ${STROKE} x="6.5" y="6.5" width="11" height="11" rx="1"/>`)],
+    ["add", `添加到选区，或按住 Shift`, icon(`<path ${STROKE} stroke-linejoin="round" d="M5.5 5.5h9v4h4v9h-9v-4h-4z"/>`)],
+    ["subtract", `从选区减去，或按住 ${ALT}`, icon(`<path ${STROKE} stroke-linejoin="round" d="M5.5 5.5h9v4h-5v5h-4z"/><path ${STROKE} stroke-dasharray="2 2" d="M9.5 9.5h9v9h-9z"/>`)],
   ];
   // The bar's number fields: the brush's size, and the edge, in the
   // image's own pixels
   const FIELDS = [
-    ["size", "Size", "Brush size, in pixels", 1, 2000],
-    ["shift", "Expand", "Expand, or contract when negative, in pixels", -200, 200],
-    ["feather", "Feather", "Feather, in pixels", 0, 200],
+    ["size", "大小", "画笔大小（像素）", 1, 2000],
+    ["shift", "扩展", "扩展选区，负值为收缩（像素）", -200, 200],
+    ["feather", "羽化", "羽化半径（像素）", 0, 200],
   ];
 
   const selectObject = async (bar, crop) => {
@@ -868,7 +868,7 @@ const PAGE_JS: &str = r##"(() => {
     const image = (paint) => paint?.type === "IMAGE" && !!paint.imageHash && paint.visible !== false;
     const selection = figma.currentPage.selection;
     if (selection.length !== 1 || !fillsOf(selection[0]).some(image)) {
-      figma.notify(selection.length > 1 ? "Select one image to pick objects in" : "No images selected", { timeout: 2000 });
+      figma.notify(selection.length > 1 ? "请选择单张图片以选择对象" : "未选择图片", { timeout: 2000 });
       return;
     }
     const node = selection[0];
@@ -885,7 +885,7 @@ const PAGE_JS: &str = r##"(() => {
     root.className = barClasses.root;
     const strip = root.appendChild(Object.assign(document.createElement("div"), { className: barClasses.bar }));
     // Only while the image is read, so the bar keeps its width after
-    const hint = strip.appendChild(Object.assign(document.createElement("span"), { className: "hint", textContent: "Reading the image…" }));
+    const hint = strip.appendChild(Object.assign(document.createElement("span"), { className: "hint", textContent: "正在读取图片…" }));
     hint.setAttribute("aria-live", "polite");
     const labelled = (label, icon) => {
       const button = Object.assign(document.createElement("button"), { type: "button", className: crop.className });
@@ -909,9 +909,9 @@ const PAGE_JS: &str = r##"(() => {
       }
       return group;
     };
-    const tools = radios("Tool", TOOLS, "tool");
+    const tools = radios("工具", TOOLS, "tool");
     strip.append(Object.assign(document.createElement("span"), { className: "divider" }));
-    const modes = radios("Selection mode", PICK_MODES, "mode");
+    const modes = radios("选区模式", PICK_MODES, "mode");
     strip.append(Object.assign(document.createElement("span"), { className: "divider" }));
     // Fields, whose labels drag to change them, as Figma's do
     const fields = {};
@@ -938,16 +938,16 @@ const PAGE_JS: &str = r##"(() => {
       fields[key] = { field, input };
     }
     strip.append(Object.assign(document.createElement("span"), { className: "divider" }));
-    const isolateButton = strip.appendChild(labelled("Isolate", ISOLATE_ICON));
-    Object.assign(isolateButton.dataset, { tooltip: "Isolate in a new layer", tooltipType: "text", tooltipShowAbove: "true" });
+    const isolateButton = strip.appendChild(labelled("提取", ISOLATE_ICON));
+    Object.assign(isolateButton.dataset, { tooltip: "提取到新图层", tooltipType: "text", tooltipShowAbove: "true" });
     isolateButton.disabled = true;
     isolateButton.addEventListener("click", () => cut("isolate"));
-    const eraseButton = strip.appendChild(labelled("Erase", ERASE_ICON));
-    Object.assign(eraseButton.dataset, { tooltip: "Erase from the image", tooltipType: "text", tooltipShowAbove: "true" });
+    const eraseButton = strip.appendChild(labelled("擦除", ERASE_ICON));
+    Object.assign(eraseButton.dataset, { tooltip: "从图片中擦除", tooltipType: "text", tooltipShowAbove: "true" });
     eraseButton.disabled = true;
     eraseButton.addEventListener("click", () => cut("erase"));
     strip.append(Object.assign(document.createElement("span"), { className: "divider" }));
-    const cancel = strip.appendChild(labelled("Cancel"));
+    const cancel = strip.appendChild(labelled("取消"));
     cancel.addEventListener("click", () => closePicking());
 
     // The outlines over the image, in the pixels of the image Ligma read
@@ -1032,7 +1032,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (reason) {
       if (picking !== current) return;
       closePicking();
-      if (reason !== "cancelled") figma.notify("Couldn't read the image", { timeout: 3000 });
+      if (reason !== "cancelled") figma.notify("无法读取图片", { timeout: 3000 });
     } finally {
       stopShimmer();
       hide();
@@ -1270,7 +1270,14 @@ const PAGE_JS: &str = r##"(() => {
         figma.commitUndo();
       } catch {}
     } catch (reason) {
-      const message = reason === "empty" ? `Nothing picked to ${op}` : erase ? "Couldn't erase the object" : "Couldn't isolate the object";
+      const message =
+        reason === "empty"
+          ? erase
+            ? "未选择要擦除的区域"
+            : "未选择要提取的对象"
+          : erase
+            ? "无法擦除对象"
+            : "无法提取对象";
       figma.notify(message, { timeout: 3000 });
     }
     stopShimmer();
@@ -1502,8 +1509,8 @@ const PAGE_JS: &str = r##"(() => {
   // painted out from around it, for text or marks on smooth surfaces
   const healOptions = { size: null, mode: "heal" };
   const HEAL_MODES = [
-    ["heal", "Heal", "Copies matching texture from close by"],
-    ["scrub", "Scrub", "Smooths it away from what's around it, for text and marks on smooth surfaces"],
+    ["heal", "修复", "从周围复制匹配纹理"],
+    ["scrub", "抹除", "平滑过渡周围区域，适合平滑表面上的文字和污点"],
   ];
   // How long a heal may take before it's given up, and reading the image
   const HEAL_PATIENCE = 60000;
@@ -1530,7 +1537,7 @@ const PAGE_JS: &str = r##"(() => {
     const image = (paint) => paint?.type === "IMAGE" && !!paint.imageHash && paint.visible !== false;
     const selection = figma.currentPage.selection;
     if (selection.length !== 1 || !fillsOf(selection[0]).some(image) || selection[0].type === "TEXT") {
-      figma.notify(selection.length > 1 ? "Select one image to heal" : "No images selected", { timeout: 2000 });
+      figma.notify(selection.length > 1 ? "请选择单张图片进行局部修复" : "未选择图片", { timeout: 2000 });
       return;
     }
     const node = selection[0];
@@ -1543,11 +1550,11 @@ const PAGE_JS: &str = r##"(() => {
     root.setAttribute("data-fullscreen-prevent-event-capture", "true");
     root.className = bar.closest("[data-secondary-toolbelt]")?.className ?? "";
     const strip = root.appendChild(Object.assign(document.createElement("div"), { className: bar.className }));
-    strip.append(Object.assign(document.createElement("span"), { className: "hint", textContent: "Paint over what to remove" }));
+    strip.append(Object.assign(document.createElement("span"), { className: "hint", textContent: "涂抹要移除的区域" }));
     barDivider(strip);
     const modes = strip.appendChild(Object.assign(document.createElement("div"), { className: "segments" }));
     modes.setAttribute("role", "radiogroup");
-    modes.setAttribute("aria-label", "Mode");
+    modes.setAttribute("aria-label", "模式");
     for (const [value, label, tip] of HEAL_MODES) {
       const button = modes.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: label }));
       button.setAttribute("role", "radio");
@@ -1560,10 +1567,10 @@ const PAGE_JS: &str = r##"(() => {
     }
     barDivider(strip);
     const field = strip.appendChild(Object.assign(document.createElement("label"), { className: "field size" }));
-    Object.assign(field.dataset, { tooltip: "Brush size, in pixels, [ and ] to resize", tooltipType: "text", tooltipShowAbove: "true" });
-    const name = field.appendChild(Object.assign(document.createElement("span"), { textContent: "Size" }));
+    Object.assign(field.dataset, { tooltip: "画笔大小（像素），按 [ 和 ] 调整", tooltipType: "text", tooltipShowAbove: "true" });
+    const name = field.appendChild(Object.assign(document.createElement("span"), { textContent: "大小" }));
     const input = field.appendChild(Object.assign(document.createElement("input"), { type: "text", inputMode: "numeric", spellcheck: false }));
-    input.setAttribute("aria-label", "Brush size, in pixels");
+    input.setAttribute("aria-label", "画笔大小（像素）");
     input.addEventListener("change", () => {
       const value = Number(input.value);
       if (Number.isFinite(value)) setHealSize(value);
@@ -1587,7 +1594,7 @@ const PAGE_JS: &str = r##"(() => {
       name.addEventListener("lostpointercapture", () => name.removeEventListener("pointermove", move), { once: true });
     });
     barDivider(strip);
-    const done = strip.appendChild(barButton(crop, "Done"));
+    const done = strip.appendChild(barButton(crop, "完成"));
     done.addEventListener("click", () => closeHealing());
 
     // The stroke being painted and the brush, over the image, in the
@@ -1881,9 +1888,9 @@ const PAGE_JS: &str = r##"(() => {
       if (reason === "unread") {
         // Read afresh before the next stroke
         Object.assign(current, { opening: null, stale: true });
-        figma.notify("Couldn't read the image, try again", { timeout: 3000 });
+        figma.notify("无法读取图片，请重试", { timeout: 3000 });
       } else if (reason !== "empty" && reason !== "cancelled" && reason !== "closed") {
-        figma.notify("Couldn't heal the image", { timeout: 3000 });
+        figma.notify("无法修复图片", { timeout: 3000 });
       }
     }
     busy = false;
@@ -1918,7 +1925,7 @@ const PAGE_JS: &str = r##"(() => {
         // into the copy is lost with it
         if (current.hash && !ours) {
           Object.assign(current, { dirty: false, stale: true, patched: false });
-          figma.notify("The image changed while healing, heal it again", { timeout: 3000 });
+          figma.notify("修复过程中图片已变更，请重新修复", { timeout: 3000 });
           break;
         }
         node.fills = ours
@@ -1930,7 +1937,7 @@ const PAGE_JS: &str = r##"(() => {
         } catch {}
       }
     } catch {
-      figma.notify("Couldn't heal the image", { timeout: 3000 });
+      figma.notify("无法修复图片", { timeout: 3000 });
     }
     current.committing = false;
   };
@@ -2058,9 +2065,9 @@ const PAGE_JS: &str = r##"(() => {
   // another's chosen for it
   const upscaleOptions = { scale: 2 };
   const QUALITIES = [
-    ["fast", "Fast", "Quicker, and smoother"],
-    ["photo", "Photo", "For photos: keeps texture, grain and noise"],
-    ["illustration", "Illustration", "For drawings, renders and graphics: keeps lines and flat color clean"],
+    ["fast", "快速", "速度更快，画面更平滑"],
+    ["photo", "照片", "适合照片：保留纹理、颗粒和细节"],
+    ["illustration", "插画", "适合绘图、渲染和图形：保持线条与纯色干净利落"],
   ];
 
   // Whether an image looks drawn rather than photographed: drawings,
@@ -2118,7 +2125,7 @@ const PAGE_JS: &str = r##"(() => {
     const node = selection[0];
     const index = selection.length === 1 ? fillsOf(node).findLastIndex(image) : -1;
     if (index < 0) {
-      figma.notify(selection.length > 1 ? "Select one image to upscale" : "No images selected", { timeout: 2000 });
+      figma.notify(selection.length > 1 ? "请选择单张图片进行放大增强" : "未选择图片", { timeout: 2000 });
       return;
     }
     const paint = fillsOf(node)[index];
@@ -2129,14 +2136,14 @@ const PAGE_JS: &str = r##"(() => {
     try {
       size = await figma.getImageByHash(paint.imageHash).getSizeAsync();
     } catch {
-      figma.notify("Couldn't read the image", { timeout: 3000 });
+      figma.notify("无法读取图片", { timeout: 3000 });
       return;
     } finally {
       upscaleOpening = false;
     }
     if (upscaling || figma.currentPage.selection[0] !== node) return;
     if (Math.max(size.width, size.height) >= LARGEST) {
-      figma.notify("The image is as large as Figma keeps images", { timeout: 3000 });
+      figma.notify("图片已达到 Figma 支持的最大尺寸", { timeout: 3000 });
       return;
     }
     const canvas = mainCanvas();
@@ -2150,7 +2157,7 @@ const PAGE_JS: &str = r##"(() => {
     const strip = root.appendChild(Object.assign(document.createElement("div"), { className: bar.className }));
     const scales = strip.appendChild(Object.assign(document.createElement("div"), { className: "segments" }));
     scales.setAttribute("role", "radiogroup");
-    scales.setAttribute("aria-label", "Scale");
+    scales.setAttribute("aria-label", "缩放倍数");
     for (const scale of [2, 4]) {
       const button = scales.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: `${scale}×` }));
       button.setAttribute("role", "radio");
@@ -2162,7 +2169,7 @@ const PAGE_JS: &str = r##"(() => {
     }
     const qualities = strip.appendChild(Object.assign(document.createElement("div"), { className: "segments" }));
     qualities.setAttribute("role", "radiogroup");
-    qualities.setAttribute("aria-label", "Quality");
+    qualities.setAttribute("aria-label", "画质模式");
     for (const [value, label, tip] of QUALITIES) {
       const button = qualities.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: label }));
       button.setAttribute("role", "radio");
@@ -2177,13 +2184,13 @@ const PAGE_JS: &str = r##"(() => {
     const result = strip.appendChild(Object.assign(document.createElement("span"), { className: "hint" }));
     result.setAttribute("aria-live", "polite");
     const goDivider = barDivider(strip);
-    const go = strip.appendChild(barButton(crop, "Upscale", UPSCALE_ICON, "Upscale the image, keeping its texture"));
+    const go = strip.appendChild(barButton(crop, "放大增强", UPSCALE_ICON, "放大图片并保留细节纹理"));
     go.addEventListener("click", () => runUpscale());
-    const apply = strip.appendChild(barButton(crop, "Apply", CHECK, "Keep the upscaled image"));
+    const apply = strip.appendChild(barButton(crop, "应用", CHECK, "保留放大后的图片"));
     apply.classList.add("apply");
     apply.addEventListener("click", () => finishUpscale(true));
     barDivider(strip);
-    const cancel = strip.appendChild(barButton(crop, "Cancel"));
+    const cancel = strip.appendChild(barButton(crop, "取消"));
     cancel.addEventListener("click", () => (upscaling?.comparing ? finishUpscale(false) : closeUpscaling()));
 
     // Read once, to pick a quality by and then to upscale
@@ -2242,7 +2249,7 @@ const PAGE_JS: &str = r##"(() => {
       button.disabled = working;
     }
     const [width, height] = comparing ? [comparing.width, comparing.height] : upscaledSize();
-    result.textContent = comparing ? `Upscaled to ${width} × ${height} px` : `${width} × ${height} px`;
+    result.textContent = comparing ? `已放大至 ${width} × ${height} px` : `${width} × ${height} px`;
     go.hidden = !!comparing;
     goDivider.hidden = false;
     go.disabled = working;
@@ -2280,7 +2287,7 @@ const PAGE_JS: &str = r##"(() => {
     const stopShimmer = shimmer(figma, [node], "objects");
     const controller = new AbortController();
     const { show, hide } = toast(figma, () => controller.abort());
-    show("Upscaling…");
+    show("正在放大增强…");
     let shown = false;
     try {
       // The layer as it is, to compare against, as sharp as its image is,
@@ -2310,8 +2317,8 @@ const PAGE_JS: &str = r##"(() => {
       current.bytes = null;
       shown = true;
     } catch (reason) {
-      if (reason === "large") figma.notify("The image is as large as Figma keeps images", { timeout: 3000 });
-      else if (reason !== "cancelled") figma.notify("Couldn't upscale the image", { timeout: 3000 });
+      if (reason === "large") figma.notify("图片已达到 Figma 支持的最大尺寸", { timeout: 3000 });
+      else if (reason !== "cancelled") figma.notify("无法放大图片", { timeout: 3000 });
     }
     hide();
     stopShimmer();
@@ -2329,11 +2336,14 @@ const PAGE_JS: &str = r##"(() => {
     const frame = layer.appendChild(Object.assign(document.createElement("div"), { className: "frame" }));
     const url = URL.createObjectURL(new Blob([beforeBytes], { type: "image/png" }));
     const before = frame.appendChild(Object.assign(document.createElement("img"), { className: "original", src: url, alt: "", draggable: false }));
-    const labels = ["Before", "After"].map((text) => frame.appendChild(Object.assign(document.createElement("span"), { className: `label ${text.toLowerCase()}`, textContent: text })));
+    const labels = [
+      ["before", "原图"],
+      ["after", "放大后"],
+    ].map(([kind, text]) => frame.appendChild(Object.assign(document.createElement("span"), { className: `label ${kind}`, textContent: text })));
     const line = frame.appendChild(Object.assign(document.createElement("div"), { className: "line" }));
     const handle = line.appendChild(Object.assign(document.createElement("div"), { className: "handle", innerHTML: COMPARE_HANDLE }));
     handle.setAttribute("role", "slider");
-    handle.setAttribute("aria-label", "Compare before and after");
+    handle.setAttribute("aria-label", "对比放大前后效果");
     handle.setAttribute("aria-valuemin", "0");
     handle.setAttribute("aria-valuemax", "100");
     current.comparing = { fills, layer, frame, before, labels, line, handle, url, width, height, split: 1, drag: false, raf: 0 };
@@ -2413,7 +2423,7 @@ const PAGE_JS: &str = r##"(() => {
     // where the layer was, as nothing moves the pointer to clear it
     document.documentElement.removeAttribute("data-ligma-compare-pointer");
     closeUpscaling();
-    if (keep) figma.notify(`Upscaled to ${compare.width} × ${compare.height} px`, { timeout: 2000 });
+    if (keep) figma.notify(`已放大至 ${compare.width} × ${compare.height} px`, { timeout: 2000 });
     tidy();
   };
 
@@ -2498,21 +2508,21 @@ const PAGE_JS: &str = r##"(() => {
     {
       attribute: "data-ligma-select-object",
       on: () => state.objects,
-      label: "Select object",
+      label: "选择对象",
       icon: OBJECT_ICON,
       run: (bar, crop) => selectObject(bar, crop),
     },
     {
       attribute: "data-ligma-background",
       on: () => state.local,
-      label: "Remove background",
+      label: "移除背景",
       icon: `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M5.5 8.5v-2a1 1 0 0 1 1-1h2m7 0h2a1 1 0 0 1 1 1v2m0 7v2a1 1 0 0 1-1 1h-2m-7 0h-2a1 1 0 0 1-1-1v-2"/><circle ${STROKE} cx="12" cy="10" r="2.5"/><path ${STROKE} d="M8.5 17a3.5 3.5 0 0 1 7 0"/></svg>`,
       run: () => removeBackground(),
     },
     {
       attribute: "data-ligma-vectorize",
       on: () => state.vectorize,
-      label: "Vectorize",
+      label: "矢量化",
       // Figma's, from its More menu
       icon: `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${FILL} d="M6.5 5.001c.654 0 1.208.42 1.413 1.004L8 6h5.5a.5.5 0 0 1 0 1H8q-.045 0-.089.004a1.5 1.5 0 0 1-.907.907L7 8.001v8q0 .045.004.088c.423.15.756.485.907.907q.045.005.09.005h8q.044 0 .087-.005c.151-.422.486-.756.907-.907Q17 16.046 17 16v-5.5a.5.5 0 0 1 1 0V16l-.005.085a1.5 1.5 0 1 1-1.91 1.91L16 18H8l-.086-.005a1.5 1.5 0 1 1-1.91-1.91L6 16V8q.001-.044.004-.086A1.5 1.5 0 0 1 6.5 5.001m0 12a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1m11 0a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1m-7.776-5.418a.5.5 0 0 1 .629.065l3.5 3.5a.5.5 0 0 1-.707.707l-3.112-3.112a.05.05 0 0 0-.07 0l-1.111 1.111a.5.5 0 0 1-.707-.706l1.5-1.5zm3.775-2.582a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3m0 1a.5.5 0 1 0 .001 1 .5.5 0 0 0 0-1m3.516-5.563c.126-.505.843-.505.97 0l.315 1.26 1.26.314c.505.126.505.844 0 .97l-1.26.315-.315 1.26c-.127.504-.844.504-.97 0l-.316-1.26-1.26-.315c-.504-.126-.503-.844 0-.97l1.26-.315zM6.499 6A.5.5 0 1 0 6.5 7.002a.5.5 0 0 0 0-1.001"/></svg>`,
       run: (bar) => {
@@ -2523,14 +2533,14 @@ const PAGE_JS: &str = r##"(() => {
     {
       attribute: "data-ligma-heal-image",
       on: () => state.heal,
-      label: "Heal",
+      label: "局部修复",
       icon: HEAL_ICON,
       run: (bar, crop) => healImage(bar, crop),
     },
     {
       attribute: "data-ligma-upscale-image",
       on: () => state.upscale,
-      label: "Upscale",
+      label: "放大增强",
       icon: UPSCALE_ICON,
       run: (bar, crop) => upscaleImage(bar, crop),
     },

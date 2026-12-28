@@ -248,11 +248,11 @@ mod download {
     pub static BACKGROUND: Model = Model {
         name: "background",
         files: &[&BIREFNET],
-        doing: "Removing backgrounds",
+        doing: "移除背景",
         model: "BiRefNet",
-        title: "Download Background Model",
-        progress: "Downloading the background model…",
-        after: "Removing background…",
+        title: "下载抠图模型",
+        progress: "正在下载抠图模型…",
+        after: "正在移除背景…",
         downloading: Mutex::new(None),
         cancels: AtomicU32::new(0),
         watchers: Mutex::new(Vec::new()),
@@ -261,11 +261,11 @@ mod download {
     pub static OBJECTS: Model = Model {
         name: "objects",
         files: &[&SAM_ENCODER, &SAM_ENCODER_DATA, &SAM_DECODER, &SAM_DECODER_DATA],
-        doing: "Selecting objects",
+        doing: "选择对象",
         model: "SAM 2.1",
-        title: "Download Object Model",
-        progress: "Downloading the object model…",
-        after: "Reading the image…",
+        title: "下载对象选择模型",
+        progress: "正在下载对象选择模型…",
+        after: "正在分析图片…",
         downloading: Mutex::new(None),
         cancels: AtomicU32::new(0),
         watchers: Mutex::new(Vec::new()),
@@ -274,11 +274,11 @@ mod download {
     pub static UPSCALE: Model = Model {
         name: "upscale",
         files: &[&NOMOS],
-        doing: "Upscaling photos",
+        doing: "照片高清放大",
         model: "4xNomosWebPhoto",
-        title: "Download Photo Upscale Model",
-        progress: "Downloading the photo upscale model…",
-        after: "Upscaling…",
+        title: "下载照片放大模型",
+        progress: "正在下载照片放大模型…",
+        after: "正在放大…",
         downloading: Mutex::new(None),
         cancels: AtomicU32::new(0),
         watchers: Mutex::new(Vec::new()),
@@ -287,11 +287,11 @@ mod download {
     pub static UPSCALE_FAST: Model = Model {
         name: "upscale-fast",
         files: &[&REAL_ESRGAN],
-        doing: "Fast upscaling",
+        doing: "快速放大",
         model: "Real-ESRGAN",
-        title: "Download Fast Upscale Model",
-        progress: "Downloading the fast upscale model…",
-        after: "Upscaling…",
+        title: "下载快速放大模型",
+        progress: "正在下载快速放大模型…",
+        after: "正在放大…",
         downloading: Mutex::new(None),
         cancels: AtomicU32::new(0),
         watchers: Mutex::new(Vec::new()),
@@ -300,11 +300,11 @@ mod download {
     pub static UPSCALE_ART: Model = Model {
         name: "upscale-art",
         files: &[&REAL_ESRGAN_ART],
-        doing: "Upscaling illustrations",
+        doing: "插画高清放大",
         model: "Real-ESRGAN",
-        title: "Download Illustration Upscale Model",
-        progress: "Downloading the illustration upscale model…",
-        after: "Upscaling…",
+        title: "下载插画放大模型",
+        progress: "正在下载插画放大模型…",
+        after: "正在放大…",
         downloading: Mutex::new(None),
         cancels: AtomicU32::new(0),
         watchers: Mutex::new(Vec::new()),
@@ -462,8 +462,8 @@ mod download {
         }
 
         fn download_failed(&self, app: &AppHandle, error: &str) {
-            let name = self.title.trim_start_matches("Download ").to_lowercase();
-            crate::prompt::show(app, "Download Failed", format!("Couldn't download the {name}: {error}"), &["OK"], |_| {});
+            let name = self.title.trim_start_matches("下载");
+            crate::prompt::show(app, "下载失败", format!("无法下载{name}：{error}"), &["确定"], |_| {});
         }
 
         /// Whether the person agrees to download it, and ONNX Runtime with
@@ -478,19 +478,19 @@ mod download {
             // Upscale's model is on GitHub, the others on Hugging Face
             let host = if self.files.iter().all(|download| download.url.starts_with("https://github.com/")) { "GitHub" } else { "Hugging Face" };
             let message = if !cfg!(target_os = "macos") {
-                let device = if cfg!(windows) { "this PC" } else { "this computer" };
-                format!("{doing} on {device} needs {model}, a {own} MB model that Ligma downloads once from {host}. You can remove it in Settings.")
+                let device = if cfg!(windows) { "此电脑" } else { "此设备" };
+                format!("在{device}上使用{doing}需要 {model}（{own} MB），Pigma 将从 {host} 下载一次。你可以在设置中随时移除。")
             } else if runtime {
+                let hosts = if host == "GitHub" { "GitHub" } else { "Hugging Face 和 GitHub" };
                 format!(
-                    "{doing} with {model} needs the {own} MB model and ONNX Runtime to run it, {} MB in all, that Ligma downloads once from {}. You can remove them in Settings.",
+                    "使用 {model} 进行{doing}需要下载 {own} MB 模型和 ONNX Runtime（共 {} MB），Pigma 将从 {hosts} 下载一次。你可以在设置中随时移除。",
                     megabytes(missing),
-                    if host == "GitHub" { "GitHub" } else { "Hugging Face and GitHub" }
                 )
             } else {
-                format!("{doing} with {model} needs a {own} MB model that Ligma downloads once from {host}. You can remove it in Settings.")
+                format!("使用 {model} 进行{doing}需要下载 {own} MB 模型，Pigma 将从 {host} 下载一次。你可以在设置中随时移除。")
             };
             let (send, receive) = mpsc::channel();
-            crate::prompt::show(app, self.title, message, &["Cancel", "Download"], move |choice| {
+            crate::prompt::show(app, self.title, message, &["取消", "下载"], move |choice| {
                 let _ = send.send(choice == Some(1));
             });
             receive.recv().unwrap_or(false)
@@ -578,7 +578,7 @@ mod download {
                 }
                 file.sync_all().map_err(|e| error(&e))?;
                 if format!("{:x}", hash.finalize()) != download.sha256 {
-                    return Err(Some("the file didn't match".to_owned()));
+                    return Err(Some("文件校验不匹配".to_owned()));
                 }
                 Ok(())
             });
@@ -610,7 +610,7 @@ mod download {
                     return std::fs::rename(&temp, path).map_err(|error| error.to_string());
                 }
             }
-            Err("ONNX Runtime wasn't in the download".to_owned())
+            Err("下载内容中缺少 ONNX Runtime".to_owned())
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temp);

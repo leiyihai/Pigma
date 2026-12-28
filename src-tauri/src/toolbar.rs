@@ -300,7 +300,7 @@ pub fn page_js() -> String {
 pub const SIGNAL_HOST: &str = "toolbar.ligma.invalid";
 
 /// The menu's items, in the switch's order: their actions and text
-const MODES: [(&str, &str); 4] = [("draw", "Draw"), ("design", "Design"), ("motion", "Motion"), ("dev", "Dev Mode")];
+const MODES: [(&str, &str); 4] = [("draw", "绘图"), ("design", "设计"), ("motion", "动效"), ("dev", "Dev Mode")];
 
 /// The setting that shows mode `action` (see `MODES`)
 fn shows<'a>(settings: &'a mut Settings, action: &str) -> Option<&'a mut bool> {

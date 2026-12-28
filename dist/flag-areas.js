@@ -8,13 +8,13 @@
 // words. What matches neither is Other
 (() => {
   const AREAS = [
-    { id: "canvas", name: "Canvas & editing",
+    { id: "canvas", name: "画布与编辑",
       prefixes: ["fullscreen", "vec", "vem", "viewer", "render", "webgpu", "image", "shader", "font", "selection", "colorspace", "editor", "scenecursor", "text", "tl", "ce", "canvas", "vector"],
       words: ["canvas", "vector", "vectors", "pen", "text", "font", "fonts", "image", "images", "shader", "shaders", "render", "rendering", "renderer", "webgpu", "webgl", "selection", "layers", "layer", "frame", "frames", "stroke", "fill", "fills", "boolops", "brush", "export", "color", "colors", "zoom", "auto", "layout", "flexbox", "grid", "align", "paste", "copy", "undo", "toolbar", "tool", "tools", "viewport", "effects", "blur", "gradient", "raster"] },
-    { id: "ds", name: "Design systems",
+    { id: "ds", name: "设计系统",
       prefixes: ["ds", "dsm", "dse", "dsp", "dsa", "sp", "library", "variable", "variables", "asset"],
       words: ["variable", "variables", "library", "libraries", "component", "components", "instance", "instances", "slot", "slots", "styles", "style", "tokens", "token", "ds", "swap", "props", "prop", "modes", "extract"] },
-    { id: "proto", name: "Prototyping & motion",
+    { id: "proto", name: "原型与动效",
       prefixes: ["prototype", "proto", "mix", "panama", "transitions"],
       words: ["prototype", "prototyping", "proto", "transition", "transitions", "animation", "animations", "animate", "motion", "interactions", "interaction", "video", "keyframe", "keyframes", "timeline"] },
     { id: "dev", name: "Dev Mode",
@@ -29,31 +29,31 @@
     { id: "figjam", name: "FigJam",
       prefixes: ["figjam", "jam"],
       words: ["figjam", "whiteboard", "sticky", "stickies"] },
-    { id: "slides", name: "Slides",
+    { id: "slides", name: "Figma Slides",
       prefixes: ["slides", "deck"],
       words: ["slides", "slide", "deck", "presenter"] },
-    { id: "sites", name: "Sites",
+    { id: "sites", name: "Figma Sites",
       prefixes: ["sites", "sts", "cms", "payload", "payloadcms"],
       words: ["sites", "site", "cms", "webpage"] },
-    { id: "buzz", name: "Buzz",
+    { id: "buzz", name: "Figma Buzz",
       prefixes: ["buzz"],
       words: ["buzz"] },
-    { id: "files", name: "Files & sharing",
+    { id: "files", name: "文件与共享",
       prefixes: ["file", "fb", "folder", "search", "team", "branching", "comment", "comments", "share", "recents"],
       words: ["file", "files", "folder", "folders", "browser", "search", "recents", "drafts", "team", "teams", "project", "projects", "branching", "branch", "comment", "comments", "share", "sharing", "invite", "invites", "notifications", "notification", "email", "version", "versions", "history"] },
-    { id: "community", name: "Community & plugins",
+    { id: "community", name: "社区与插件",
       prefixes: ["cmty", "community", "curator", "gallery", "ext", "plugin", "plugins", "widget"],
       words: ["community", "plugin", "plugins", "widget", "widgets", "publish", "publishing", "marketplace", "template", "templates", "extensions", "ext"] },
-    { id: "ui", name: "Interface & onboarding",
+    { id: "ui", name: "界面与引导",
       prefixes: ["ui3", "ui3p", "i18n", "nux", "onboarding"],
       words: ["ui", "ui3", "panel", "panels", "modal", "modals", "popover", "nux", "onboarding", "tooltip", "tooltips", "help", "i18n", "l10n", "menu", "menus", "banner", "banners", "theme", "loading", "keyboard", "shortcut", "shortcuts", "a11y", "accessibility", "header", "sidebar", "tab", "tabs", "dialog", "toast", "learning", "pseudolocales", "promo", "marketing", "survey", "feedback", "tos"] },
-    { id: "billing", name: "Plans & admin",
+    { id: "billing", name: "套餐与管理",
       prefixes: ["billing", "metronome", "admin", "org", "ff", "seat", "saml", "edu", "antiabuse", "waf", "ip", "scim", "checkout"],
       words: ["billing", "admin", "org", "orgs", "seat", "seats", "plan", "plans", "pricing", "checkout", "payment", "payments", "invoice", "credits", "credit", "saml", "scim", "sso", "enterprise", "trial", "subscription", "upgrade", "paywall", "license", "domain", "guest", "workspace", "stripe", "edu", "k12", "abuse", "antiabuse", "security", "permissions", "compliance"] },
-    { id: "apps", name: "Desktop & mobile",
+    { id: "apps", name: "桌面与移动端",
       prefixes: ["desktop", "mobile", "figment"],
       words: ["desktop", "mobile", "ios", "android", "electron", "ipad", "app"] },
-    { id: "internal", name: "Performance & internals",
+    { id: "internal", name: "性能与内部机制",
       prefixes: ["livegraph", "datadog", "autoperf", "perf", "tanstack", "statsig", "chunked", "initial", "defer", "loaf", "veru", "test", "qa", "internal", "sentry", "copy_paste_sg", "force", "recover", "skip", "use", "labmate", "sprig"],
       words: ["livegraph", "datadog", "logging", "log", "logs", "perf", "performance", "telemetry", "metrics", "statsig", "sentry", "tanstack", "preload", "prefetch", "cache", "caching", "worker", "wasm", "chunked", "killswitch", "kill", "debug", "migration", "migrator", "backfill", "holdout", "latency", "memory", "tracing", "trace", "telemetry", "validation", "rollout", "shadow", "experiment", "exposure", "throttle", "retry", "websocket", "multiplayer", "sync", "server", "profiling", "instrumentation", "analytics", "crash", "diagnostics", "error", "errors", "report", "flush", "materializer", "dirtying", "memo", "refactor", "logger", "event", "events", "reads", "writes", "auth", "sandbox", "routing", "revision", "oob", "dependency", "bus", "tracker", "heat"] },
   ];
@@ -62,7 +62,7 @@
   const byId = Object.fromEntries(AREAS.map((area) => [area.id, area]));
   const matching = MATCH.map((id) => byId[id]);
 
-  window.LIGMA_FLAG_AREAS = [...AREAS.map(({ id, name }) => ({ id, name })), { id: "other", name: "Other" }];
+  window.LIGMA_FLAG_AREAS = [...AREAS.map(({ id, name }) => ({ id, name })), { id: "other", name: "其他" }];
 
   // The area's id for flag `name`
   window.ligmaFlagArea = (name) => {

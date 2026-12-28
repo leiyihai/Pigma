@@ -63,15 +63,15 @@ enum Ui {
 
 /// Reads and checks the manifest at `path`
 fn read_manifest(path: &Path) -> Result<Manifest, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| format!("Can't read manifest.json: {error}"))?;
-    let json: Value = serde_json::from_str(&text).map_err(|error| format!("manifest.json isn't valid JSON: {error}"))?;
+    let text = std::fs::read_to_string(path).map_err(|error| format!("无法读取 manifest.json：{error}"))?;
+    let json: Value = serde_json::from_str(&text).map_err(|error| format!("manifest.json 不是有效的 JSON：{error}"))?;
     let dir = path.parent().unwrap_or(Path::new(""));
     let name = json["name"].as_str().filter(|name| !name.trim().is_empty());
-    let name = name.ok_or("manifest.json has no name")?.trim().to_owned();
+    let name = name.ok_or("manifest.json 缺少 name 字段")?.trim().to_owned();
     if json["containsWidget"].as_bool() == Some(true) || json.get("widgetApi").is_some() {
-        return Err("Widgets aren't supported, only plugins".into());
+        return Err("暂不支持小组件，仅支持插件".into());
     }
-    let main = json["main"].as_str().ok_or("manifest.json has no main")?;
+    let main = json["main"].as_str().ok_or("manifest.json 缺少 main 字段")?;
     let ui = match &json["ui"] {
         Value::String(page) => Ui::Page(dir.join(page)),
         Value::Object(pages) => Ui::Pages(
@@ -122,14 +122,14 @@ fn flatten_menu(menu: &[Value], prefix: &str, commands: &mut Vec<Option<(String,
 fn problem(manifest: &Manifest) -> Option<String> {
     let file = |path: &Path| path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     if !manifest.main.is_file() {
-        return Some(format!("{} not found. Build the plugin first.", file(&manifest.main)));
+        return Some(format!("找不到 {}。请先构建该插件。", file(&manifest.main)));
     }
     let pages = match &manifest.ui {
         Ui::None => vec![],
         Ui::Page(page) => vec![page],
         Ui::Pages(pages) => pages.iter().map(|(_, page)| page).collect(),
     };
-    pages.into_iter().find(|page| !page.is_file()).map(|page| format!("{} not found", file(page)))
+    pages.into_iter().find(|page| !page.is_file()).map(|page| format!("找不到 {}", file(page)))
 }
 
 fn path(app: &AppHandle) -> Option<PathBuf> {
@@ -144,7 +144,7 @@ fn load(app: &AppHandle) -> Vec<Entry> {
 }
 
 fn save(app: &AppHandle, entries: &[Entry]) -> Result<(), String> {
-    let path = path(app).ok_or("No config folder")?;
+    let path = path(app).ok_or("找不到配置文件夹")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -263,7 +263,7 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
                     return;
                 };
                 if let Err(error) = import(&app, &window).await {
-                    crate::prompt::show(&app, "Couldn't import plugin", error, &["OK"], |_| {});
+                    crate::prompt::show(&app, "无法导入插件", error, &["确定"], |_| {});
                 }
             });
         }
@@ -275,7 +275,7 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
 /// given
 fn script(manifest: &Manifest, command: Option<String>) -> Result<String, String> {
     let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|error| format!("Can't read {}: {error}", path.display()))
+        std::fs::read_to_string(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))
     };
     let code = read(&manifest.main)?;
     let (html, ui_files) = match &manifest.ui {
@@ -315,10 +315,10 @@ fn eval_plugin(app: &AppHandle, tab: u32, name: &str, script: String) {
     let result = webview.eval_with_callback(script, move |result| {
         let message = match serde_json::from_str::<Value>(&result).ok().as_ref().and_then(Value::as_str) {
             Some("ok") => return,
-            Some("unavailable") => "Plugins run in files you can edit, once they've loaded, and not while another plugin is running.",
-            Some("reload") => "Figma's plugin connection in this tab was closed. Reload the tab (right-click it, then Reload) and try again.",
+            Some("unavailable") => "插件仅可在已加载且可编辑的文件中运行，且不能与其他插件同时运行",
+            Some("reload") => "此标签页中的 Figma 插件连接已关闭。请重新加载标签页（右键点击标签页后选择“重新加载”）再试。",
             // A syntax error stops the whole script, so nothing comes back
-            _ => "Its code couldn't be loaded. Check that main in manifest.json points to built JavaScript.",
+            _ => "无法加载插件代码。请检查 manifest.json 中的 main 是否指向已构建的 JavaScript 文件。",
         };
         fail(&handle, &name_owned, message);
     });
@@ -331,7 +331,7 @@ fn eval_plugin(app: &AppHandle, tab: u32, name: &str, script: String) {
 fn run(app: &AppHandle, tab: u32, manifest_path: &Path, command: Option<String>) {
     let manifest = match read_manifest(manifest_path) {
         Ok(manifest) => manifest,
-        Err(error) => return fail(app, "this plugin", &error),
+        Err(error) => return fail(app, "此插件", &error),
     };
     if let Some(problem) = problem(&manifest) {
         return fail(app, &manifest.name, &problem);
@@ -385,7 +385,7 @@ pub fn run_builtin(
 
 fn fail(app: &AppHandle, name: &str, message: &str) {
     log::warn!("Plugin {name} didn't run: {message}");
-    crate::prompt::show(app, &format!("Couldn't run {name}"), message, &["OK"], |_| {});
+    crate::prompt::show(app, &format!("无法运行 {name}"), message, &["确定"], |_| {});
 }
 
 /// Finds Figma's own code that closes the console plugin API and makes a
@@ -456,7 +456,7 @@ const RUNNER_JS: &str = r#"(spec, main) => {
   const begin = (api) => {
   const PRODUCTS = { figma: "Figma Design", figjam: "FigJam", dev: "Dev Mode", slides: "Figma Slides", buzz: "Figma Buzz" };
   if (!spec.editorTypes.includes(api.editorType)) {
-    api.notify(`${spec.name} doesn't run in ${PRODUCTS[api.editorType] ?? api.editorType}`, { error: true });
+    api.notify(`${spec.name} 不支持在 ${PRODUCTS[api.editorType] ?? api.editorType} 中运行`, { error: true });
     return "ok";
   }
 
@@ -810,7 +810,7 @@ const PAGE_JS: &str = r##"(() => {
     #ligma-dev-plugins { display: flex; flex-direction: column; }
     :has(> #ligma-dev-plugins.ligma-only) > :not(#ligma-dev-plugins) { display: none !important; }
     html.ligma-dev-filter #extensions-filter-dropdown-button div > span:first-child { display: none; }
-    html.ligma-dev-filter #extensions-filter-dropdown-button div::before { content: "Development"; white-space: nowrap; }
+    html.ligma-dev-filter #extensions-filter-dropdown-button div::before { content: "开发中"; white-space: nowrap; }
     html.ligma-dev-filter #extensions-filter-dropdown-menu [role="menuitem"][aria-checked="true"]:not([data-ligma-dev]) > svg { visibility: hidden; }
     /* Where Figma's 20px plugin icons go, with their 2px margin */
     .ligma-icon { flex: none; box-sizing: border-box; width: 20px; height: 20px; margin: 2px; color: var(--color-icon-tertiary, var(--color-text-tertiary)); }
@@ -1008,7 +1008,7 @@ const PAGE_JS: &str = r##"(() => {
     closeActions();
   };
   const commandItems = (plugin) => (plugin.commands ?? []).map((command) => command && [command[0], () => run(plugin, command[1])]);
-  const devOptions = (plugin) => [["Remove", () => signal("remove", { manifest: plugin.manifest })]];
+  const devOptions = (plugin) => [["移除", () => signal("remove", { manifest: plugin.manifest })]];
 
   const selectable = (node) => {
     node.addEventListener("mouseenter", () => select(rows().indexOf(node)));
@@ -1025,7 +1025,7 @@ const PAGE_JS: &str = r##"(() => {
     const name = el("div", CLASSES.name);
     name.textContent = plugin.problem ? `⚠  ${plugin.name}` : plugin.name;
     if (plugin.problem) node.title = plugin.problem;
-    nameLine.append(name, Object.assign(el("span", "ligma-badge"), { textContent: "Development" }));
+    nameLine.append(name, Object.assign(el("span", "ligma-badge"), { textContent: "开发中" }));
     const commands = plugin.commands ?? [];
     if (commands.length) nameLine.append(el("span", CLASSES.chevron, ICONS.chevron));
     text.append(nameLine);
@@ -1038,9 +1038,9 @@ const PAGE_JS: &str = r##"(() => {
       openMenu(text, commandItems(plugin), node, { byKeyboard: e.detail === 0 });
     });
     const trail = el("div", "ligma-trail");
-    if (!devOnly && !onAll) trail.append(Object.assign(el("span", "ligma-kind"), { textContent: "Plugin" }));
+    if (!devOnly && !onAll) trail.append(Object.assign(el("span", "ligma-kind"), { textContent: "插件" }));
     const options = el("button", "ligma-options", ICONS.dots);
-    options.setAttribute("aria-label", `More options for ${plugin.name}`);
+    options.setAttribute("aria-label", `${plugin.name} 的更多选项`);
     options.addEventListener("click", (e) => {
       e.stopPropagation();
       openMenu(options, devOptions(plugin), node, { alignEnd: true });
@@ -1056,7 +1056,7 @@ const PAGE_JS: &str = r##"(() => {
     const node = selectable(el("div", `${CLASSES.row} ligma-row`));
     const button = rowButton(ICONS.import);
     const text = el("div", CLASSES.nameWrap);
-    text.append(Object.assign(el("div", CLASSES.name), { textContent: "Import from manifest…" }));
+    text.append(Object.assign(el("div", CLASSES.name), { textContent: "从 manifest 导入…" }));
     button.append(text);
     button.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1091,7 +1091,7 @@ const PAGE_JS: &str = r##"(() => {
     }
     if (option.getAttribute("aria-checked") !== String(devOnly) || !option.firstChild) {
       option.setAttribute("aria-checked", String(devOnly));
-      option.innerHTML = (devOnly ? ICONS.check : `<span class="${CLASSES.check}"></span>`) + `<div class="${CLASSES.filterLabel}">Development</div>`;
+      option.innerHTML = (devOnly ? ICONS.check : `<span class="${CLASSES.check}"></span>`) + `<div class="${CLASSES.filterLabel}">开发中</div>`;
     }
   };
   // Figma's own filter options turn Development off
@@ -1475,8 +1475,8 @@ const PAGE_JS: &str = r##"(() => {
       if (!commands) return runSaved(plugin, savedAction(core, plugin));
       openMenu(button, commands, button, { beside: true, byKeyboard });
     }, () => [
-      ["View details", () => viewDetails(plugin)],
-      ...(plugin.installed_by === "user" ? [null, ["Remove", () => removeSaved(plugin)]] : []),
+      ["查看详情", () => viewDetails(plugin)],
+      ...(plugin.installed_by === "user" ? [null, ["移除", () => removeSaved(plugin)]] : []),
     ]);
   };
   let railDrawn = "";
@@ -1750,14 +1750,14 @@ fn describe(entry: &Entry) -> Plugin {
         .manifest
         .parent()
         .and_then(Path::file_name)
-        .map_or_else(|| "Plugin".to_owned(), |name| name.to_string_lossy().into_owned());
+        .map_or_else(|| "插件".to_owned(), |name| name.to_string_lossy().into_owned());
     let (name, editors, problem) = match read_manifest(&entry.manifest) {
         Ok(manifest) => {
             let editors = manifest
                 .editor_types
                 .iter()
                 .filter_map(|t| match t.as_str() {
-                    "figma" => Some("Design"),
+                    "figma" => Some("设计"),
                     "figjam" => Some("FigJam"),
                     "dev" => Some("Dev Mode"),
                     "slides" => Some("Slides"),
@@ -1797,8 +1797,8 @@ pub async fn get_plugins(app: AppHandle, webview: Webview) -> Vec<Plugin> {
 async fn import(app: &AppHandle, window: &Window) -> Result<bool, String> {
     let picked = rfd::AsyncFileDialog::new()
         .set_parent(window)
-        .set_title("Import Plugin from Manifest")
-        .add_filter("Plugin manifest", &["json"])
+        .set_title("从 manifest 导入插件")
+        .add_filter("插件 manifest", &["json"])
         .pick_file()
         .await;
     let Some(picked) = picked else {
@@ -1806,12 +1806,12 @@ async fn import(app: &AppHandle, window: &Window) -> Result<bool, String> {
     };
     let manifest = picked.path().to_path_buf();
     if manifest.file_name().is_some_and(|name| name != "manifest.json") {
-        return Err("Pick the plugin's manifest.json".into());
+        return Err("请选择插件的 manifest.json 文件".into());
     }
     let name = read_manifest(&manifest)?.name;
     let mut entries = load(app);
     match entries.iter_mut().find(|entry| entry.manifest == manifest) {
-        Some(entry) if entry.enabled => return Err(format!("{name} is already imported")),
+        Some(entry) if entry.enabled => return Err(format!("{name} 已导入")),
         // Imported but switched off: switch it back on
         Some(entry) => entry.enabled = true,
         None => entries.push(Entry { manifest, enabled: true }),

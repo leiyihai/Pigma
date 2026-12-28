@@ -535,7 +535,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       cancelOpen();
       if (run) throw error;
-      figma.notify("Couldn't make the effect", { timeout: 2000 });
+      figma.notify("无法生成效果", { timeout: 2000 });
     }
   };
 
@@ -570,16 +570,16 @@ const PAGE_JS: &str = r##"(() => {
   const EFFECTS = [
     {
       id: "repeater",
-      name: "Repeater",
+      name: "重复器",
       kind: "vector",
-      about: "Repeat a layer in a trail, ring or grid",
+      about: "按路径、环形或网格重复图层",
       icon: REPEATER_ICON,
       of: (node) => repeaterOf(node),
       saved: (group) => savedSettings(group, SETTINGS, DEFAULTS),
       summary: (s) => {
-        if (s.mode === "grid") return `Grid · ${s.columns} × ${s.rows}`;
+        if (s.mode === "grid") return `网格 · ${s.columns} × ${s.rows}`;
         const copies = s.both ? Math.min(s.copies, MAX_COPIES / 2) : s.copies;
-        return `${s.mode === "radial" ? "Radial" : "Trail"} · ${copies} ${copies === 1 ? "copy" : "copies"}${s.both ? " each side" : ""}`;
+        return `${s.mode === "radial" ? "环形" : "拖尾"} · ${s.both ? `每侧 ${copies} 个副本` : `${copies} 个副本`}`;
       },
       open: guarded((figma, edit, run) => openRepeater(figma, edit, run)),
       thumb: () => repeaterThumb(),
@@ -587,23 +587,23 @@ const PAGE_JS: &str = r##"(() => {
     },
     {
       id: "disintegrate",
-      name: "Disintegrate",
-      about: "Snap it into dust, or shatter it like glass",
+      name: "消散",
+      about: "化作尘埃消散，或如玻璃般碎裂",
       icon: DISINTEGRATE_ICON,
       of: (node) => disintegrateOf(node),
       saved: (group) => savedSettings(group, DISINTEGRATE, DISINTEGRATE_DEFAULTS),
-      summary: (s) => `${s.mode === "snap" ? "Snap" : "Shatter"} · ${s.pieces} pieces`,
+      summary: (s) => `${s.mode === "snap" ? "响指" : "碎裂"} · ${s.pieces} 块碎片`,
       open: guarded((figma, edit, run) => openDisintegrate(figma, edit, run)),
       thumb: () => disintegrateThumb(),
     },
     {
       id: "bitcrush",
-      name: "Bitcrush",
-      about: "Pixelate, posterize, dither and glitch it",
+      name: "位深破碎",
+      about: "像素化、色调分离、抖动与故障效果",
       icon: BITCRUSH_ICON,
       of: (node) => bitcrushOf(node),
       saved: (group) => savedSettings(group, BITCRUSH, BITCRUSH_DEFAULTS),
-      summary: (s) => `${s.pixelSize}pt · ${s.bitDepth}-bit`,
+      summary: (s) => `${s.pixelSize}pt · ${s.bitDepth} 位`,
       open: guarded((figma, edit, run) => openBitcrush(figma, edit, run)),
       thumb: () => bitcrushThumb(),
     },
@@ -643,10 +643,10 @@ const PAGE_JS: &str = r##"(() => {
   // The library's tabs, the one chosen last kept, and the favourites, in
   // this browser's storage, shared by its Figma tabs
   const TABS = [
-    ["all", "All"],
-    ["raster", "Raster"],
-    ["vector", "Vector"],
-    ["favorites", "Favorites"],
+    ["all", "全部"],
+    ["raster", "位图"],
+    ["vector", "矢量"],
+    ["favorites", "收藏"],
   ];
   const TAB_KEY = "ligma-effects-tab";
   const FAVORITES_KEY = "ligma-effects-favorites";
@@ -687,14 +687,14 @@ const PAGE_JS: &str = r##"(() => {
     menu = document.createElement("div");
     menu.setAttribute(ROOT, "menu");
     menu.setAttribute("role", "dialog");
-    menu.setAttribute("aria-label", "Effects");
+    menu.setAttribute("aria-label", "效果");
     const top = menu.appendChild(element("div", { className: "top" }));
     const search = top.appendChild(element("label", { className: "search", innerHTML: SEARCH }));
-    const input = search.appendChild(element("input", { type: "search", placeholder: "Search effects", spellcheck: false, autocomplete: "off" }));
-    input.setAttribute("aria-label", "Search effects");
+    const input = search.appendChild(element("input", { type: "search", placeholder: "搜索效果", spellcheck: false, autocomplete: "off" }));
+    input.setAttribute("aria-label", "搜索效果");
     const tabList = top.appendChild(element("div", { className: "tabs" }));
     tabList.setAttribute("role", "tablist");
-    tabList.setAttribute("aria-label", "Effect types");
+    tabList.setAttribute("aria-label", "效果类型");
     let tab = TABS.some(([id]) => id === stored(TAB_KEY, "all")) ? stored(TAB_KEY, "all") : "all";
     const favorites = new Set(stored(FAVORITES_KEY, []));
     const tabs = TABS.map(([id, label]) => {
@@ -719,23 +719,23 @@ const PAGE_JS: &str = r##"(() => {
     if (applied || owner) {
       editing = body.appendChild(element("div"));
       if (applied) {
-        const item = element("button", { type: "button", className: "item", innerHTML: `${applied.icon}<span class="name">Edit ${applied.name}</span><span class="about">Change the effect already applied</span>` });
+        const item = element("button", { type: "button", className: "item", innerHTML: `${applied.icon}<span class="name">编辑${applied.name}</span><span class="about">修改已应用的效果</span>` });
         item.addEventListener("click", pick(() => applied.open(figma, true)));
-        editing.append(element("div", { className: "heading", textContent: "This layer" }), item);
+        editing.append(element("div", { className: "heading", textContent: "当前图层" }), item);
       }
       if (owner) {
-        const item = element("button", { type: "button", className: "item", innerHTML: `${owner.icon}<span class="name">Edit ${owner.name}</span><span class="about">Change it in the main component</span>` });
+        const item = element("button", { type: "button", className: "item", innerHTML: `${owner.icon}<span class="name">编辑${owner.name}</span><span class="about">在主组件中修改</span>` });
         item.addEventListener(
           "click",
           pick(() =>
             goTo(figma, main)
               .then(() => owner.open(figma, true))
-              .catch(() => figma.notify("Couldn't go to the main component", { timeout: 2000 })),
+              .catch(() => figma.notify("无法跳转到主组件", { timeout: 2000 })),
           ),
         );
-        editing.append(element("div", { className: "heading", textContent: "Main component" }), item);
+        editing.append(element("div", { className: "heading", textContent: "主组件" }), item);
       }
-      editing.append(element("div", { className: "separator" }), element("div", { className: "heading", textContent: applied ? "Add an effect on top" : "Add an effect" }));
+      editing.append(element("div", { className: "separator" }), element("div", { className: "heading", textContent: applied ? "在上方叠加效果" : "添加效果" }));
     }
     const grid = body.appendChild(element("div", { className: "grid" }));
     const empty = body.appendChild(element("div", { className: "empty", hidden: true }));
@@ -749,8 +749,8 @@ const PAGE_JS: &str = r##"(() => {
       const marked = () => {
         const on = favorites.has(effect.id);
         star.setAttribute("aria-pressed", String(on));
-        star.setAttribute("aria-label", `${on ? "Remove" : "Add"} ${effect.name} ${on ? "from" : "to"} favorites`);
-        star.title = on ? "Remove from favorites" : "Add to favorites";
+        star.setAttribute("aria-label", on ? `从收藏中移除${effect.name}` : `将${effect.name}添加到收藏`);
+        star.title = on ? "从收藏中移除" : "添加到收藏";
       };
       marked();
       star.addEventListener("click", () => {
@@ -779,8 +779,8 @@ const PAGE_JS: &str = r##"(() => {
       if (none)
         empty.replaceChildren(
           ...(tab === "favorites" && !words.length
-            ? [element("span", { textContent: "No favorites yet" }), element("span", { className: "hint", textContent: "Hover an effect and click its star" })]
-            : [element("span", { textContent: "No effects match" })]),
+            ? [element("span", { textContent: "暂无收藏" }), element("span", { className: "hint", textContent: "悬停在效果上并点击星标" })]
+            : [element("span", { textContent: "没有匹配的效果" })]),
         );
     };
     input.addEventListener("input", filter);
@@ -1248,10 +1248,10 @@ const PAGE_JS: &str = r##"(() => {
     if (!mine) {
       made.type = "button";
       made.setAttribute(BUTTON, "");
-      made.setAttribute("aria-label", "Effects");
+      made.setAttribute("aria-label", "效果");
       made.setAttribute("aria-haspopup", "dialog");
       made.setAttribute("aria-expanded", "false");
-      Object.assign(made.dataset, { tooltip: "Effects", tooltipType: "text", tooltipShowAbove: "true" });
+      Object.assign(made.dataset, { tooltip: "效果", tooltipType: "text", tooltipShowAbove: "true" });
       made.innerHTML = ICON;
       made.addEventListener("click", () => (menu ? closeMenu() : openMenu()));
     }
@@ -1309,13 +1309,13 @@ const PAGE_JS: &str = r##"(() => {
     const root = element("div");
     root.setAttribute(ROOT, "picker");
     root.setAttribute("role", "dialog");
-    root.setAttribute("aria-label", anchor.title || "Color");
+    root.setAttribute("aria-label", anchor.title || "颜色");
     const area = root.appendChild(element("div", { className: "area" }));
-    area.setAttribute("aria-label", "Saturation and brightness");
+    area.setAttribute("aria-label", "饱和度与亮度");
     const spot = area.appendChild(element("span", { className: "knob" }));
     const strip = root.appendChild(element("div", { className: "strip" }));
     if ("EyeDropper" in window) {
-      const dropper = strip.appendChild(element("button", { type: "button", className: "icon-button", title: "Pick a color from the screen", innerHTML: EYEDROPPER }));
+      const dropper = strip.appendChild(element("button", { type: "button", className: "icon-button", title: "从屏幕取色", innerHTML: EYEDROPPER }));
       dropper.addEventListener("click", async () => {
         try {
           const { sRGBHex } = await new window.EyeDropper().open();
@@ -1328,12 +1328,12 @@ const PAGE_JS: &str = r##"(() => {
       });
     }
     const hue = strip.appendChild(element("div", { className: "hue" }));
-    hue.setAttribute("aria-label", "Hue");
+    hue.setAttribute("aria-label", "色相");
     const hueKnob = hue.appendChild(element("span", { className: "knob" }));
     const values = root.appendChild(element("div", { className: "values" }));
-    values.append(element("span", { className: "format", textContent: "Hex" }));
+    values.append(element("span", { className: "format", textContent: "十六进制" }));
     const hex = values.appendChild(element("input", { type: "text", spellcheck: false, maxLength: 7 }));
-    hex.setAttribute("aria-label", "Hex");
+    hex.setAttribute("aria-label", "十六进制");
     // What's shown, then the color set, at most once a frame while dragged
     let frame = 0;
     const show = () => {
@@ -1493,7 +1493,7 @@ const PAGE_JS: &str = r##"(() => {
     const input = element("input", { type: "range", min: 0, max: 1000, step: 1 });
     input.setAttribute("aria-label", label);
     const value = element("input", { type: "text", className: "value", inputMode: "decimal", spellcheck: false });
-    value.setAttribute("aria-label", `${label} value`);
+    value.setAttribute("aria-label", `${label}数值`);
     input.addEventListener("input", () => change(key, clamp(toValue(shape, Number(input.value) / 1000)), fresh(key)));
     value.addEventListener("change", () => {
       const number = parseFloat(value.value);
@@ -1580,7 +1580,7 @@ const PAGE_JS: &str = r##"(() => {
     root.setAttribute(ROOT, "panel");
     root.setAttribute("role", "dialog");
     root.setAttribute("aria-label", name);
-    const close = element("button", { type: "button", className: "icon-button", title: "Cancel" });
+    const close = element("button", { type: "button", className: "icon-button", title: "取消" });
     close.innerHTML = CLOSE;
     close.addEventListener("click", onClose);
     const title = element("div", { className: "title" }, element("span", { textContent: name }), close);
@@ -1631,7 +1631,7 @@ const PAGE_JS: &str = r##"(() => {
       const chip = chips.appendChild(element("button", { type: "button", className: "chip", textContent: name }));
       chip.addEventListener("click", () => pick(values));
     }
-    return element("section", {}, element("div", { className: "caption", textContent: "Presets" }), chips);
+    return element("section", {}, element("div", { className: "caption", textContent: "预设" }), chips);
   };
 
   // A row with a label and a checkbox, and anything else given
@@ -1792,15 +1792,15 @@ const PAGE_JS: &str = r##"(() => {
   // Distances are in sizes of the layer, `u` its larger side, so a
   // preset fits a small icon and a large frame alike
   const PRESETS = [
-    ["Trail", (u) => ({ mode: "trail", copies: 8, stepX: u * 0.6, stepY: 0, curve: 0, turn: 0, endScale: 100, endOpacity: 100 })],
-    ["Fade out", (u) => ({ mode: "trail", copies: 6, stepX: u * 0.2, stepY: u * 0.1, curve: 0, turn: 0, endScale: 100, endOpacity: 0 })],
-    ["Spiral", (u) => ({ mode: "trail", copies: 30, stepX: u * 0.45, stepY: 0, curve: 20, turn: 20, endScale: 25, endOpacity: 100, ease: "out" })],
-    ["Arc", (u) => ({ mode: "trail", copies: 10, stepX: u * 0.5, stepY: 0, curve: 8, turn: 8, endScale: 100, endOpacity: 100 })],
-    ["Centered", (u) => ({ mode: "trail", both: true, copies: 2, stepX: u * 1.1, stepY: 0, curve: 8, turn: 8, endScale: 100, endOpacity: 100 })],
-    ["Ring", (u) => ({ mode: "radial", copies: 11, radius: u * 1.2, start: 0, sweep: 360, orient: true, endScale: 100, endOpacity: 100 })],
-    ["Fan", (u) => ({ mode: "radial", copies: 6, radius: u * 2, start: -90, sweep: 90, orient: true, endScale: 100, endOpacity: 100 })],
-    ["Grid", (u) => ({ mode: "grid", columns: 4, rows: 3, gapX: u * 0.15, gapY: u * 0.15, endScale: 100, endOpacity: 100 })],
-    ["Echo", () => ({ mode: "trail", copies: 5, stepX: 0, stepY: 0, curve: 0, turn: 0, endScale: 160, endOpacity: 0, ease: "out" })],
+    ["拖尾", (u) => ({ mode: "trail", copies: 8, stepX: u * 0.6, stepY: 0, curve: 0, turn: 0, endScale: 100, endOpacity: 100 })],
+    ["渐隐", (u) => ({ mode: "trail", copies: 6, stepX: u * 0.2, stepY: u * 0.1, curve: 0, turn: 0, endScale: 100, endOpacity: 0 })],
+    ["螺旋", (u) => ({ mode: "trail", copies: 30, stepX: u * 0.45, stepY: 0, curve: 20, turn: 20, endScale: 25, endOpacity: 100, ease: "out" })],
+    ["弧线", (u) => ({ mode: "trail", copies: 10, stepX: u * 0.5, stepY: 0, curve: 8, turn: 8, endScale: 100, endOpacity: 100 })],
+    ["居中对称", (u) => ({ mode: "trail", both: true, copies: 2, stepX: u * 1.1, stepY: 0, curve: 8, turn: 8, endScale: 100, endOpacity: 100 })],
+    ["环形", (u) => ({ mode: "radial", copies: 11, radius: u * 1.2, start: 0, sweep: 360, orient: true, endScale: 100, endOpacity: 100 })],
+    ["扇形", (u) => ({ mode: "radial", copies: 6, radius: u * 2, start: -90, sweep: 90, orient: true, endScale: 100, endOpacity: 100 })],
+    ["网格", (u) => ({ mode: "grid", columns: 4, rows: 3, gapX: u * 0.15, gapY: u * 0.15, endScale: 100, endOpacity: 100 })],
+    ["回声", () => ({ mode: "trail", copies: 5, stepX: 0, stepY: 0, curve: 0, turn: 0, endScale: 160, endOpacity: 0, ease: "out" })],
   ];
   // Whole pixels for distances, as Figma's fields have them
   const fit = (values) => {
@@ -1835,7 +1835,7 @@ const PAGE_JS: &str = r##"(() => {
     if (repeating || disintegrating || crushing || filtering || filling || vectoring) return;
     const selected = figma.currentPage.selection;
     if (selected.length !== 1) {
-      figma.notify(selected.length ? "Select one layer to repeat" : "Select a layer to repeat", { timeout: 2000 });
+      figma.notify(selected.length ? "请选择一个图层以重复" : "请先选择一个图层以重复", { timeout: 2000 });
       return;
     }
     let group = edit ? repeaterOf(selected[0]) : null;
@@ -1850,7 +1850,7 @@ const PAGE_JS: &str = r##"(() => {
     } else {
       source = selected[0];
       if (source.type === "SECTION" || !("clone" in source)) {
-        figma.notify("Sections can't be repeated", { timeout: 2000 });
+        figma.notify("分区不支持重复", { timeout: 2000 });
         return;
       }
       // Starting as the Trail preset, sized to the layer
@@ -2076,7 +2076,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       if (repeating === current) closeRepeater(current, false);
       if (quiet) throw error;
-      current.figma.notify("Couldn't make the copies", { timeout: 2000 });
+      current.figma.notify("无法生成副本", { timeout: 2000 });
     }
   };
 
@@ -2089,7 +2089,7 @@ const PAGE_JS: &str = r##"(() => {
       const nodes = [source, ...current.clones];
       if (!result || result.removed) {
         result = figma.group(nodes, parent, parent.children.indexOf(source));
-        result.name = `Repeater · ${plainName(source.name)}`;
+        result.name = `重复器 · ${plainName(source.name)}`;
       } else {
         for (const clone of current.clones) if (clone.parent !== result) result.appendChild(clone);
       }
@@ -2116,7 +2116,7 @@ const PAGE_JS: &str = r##"(() => {
     const count = current.clones.length;
     closeRepeater(current, true);
     if (current.group && settings.editable) restackAbove(figma, current.group);
-    if (!quiet) figma.notify(`${count} ${count === 1 ? "copy" : "copies"} made`, { timeout: 1500 });
+    if (!quiet) figma.notify(`已生成 ${count} 个副本`, { timeout: 1500 });
   };
 
   const closeRepeater = (current, applied) => {
@@ -2157,29 +2157,29 @@ const PAGE_JS: &str = r##"(() => {
   const near = (u, least, times) => Math.max(least, Math.round(u * times));
   const ROWS = {
     trail: [
-      ["copies", "Copies", "", () => ({ min: 1, max: 60 })],
-      ["stepX", "Step right", "px", (u) => ({ min: -near(u, 50, 1.5), max: near(u, 50, 1.5), shape: "curve" })],
-      ["stepY", "Step down", "px", (u) => ({ min: -near(u, 50, 1.5), max: near(u, 50, 1.5), shape: "curve" })],
-      ["turn", "Turn each step", "°", () => ({ min: -180, max: 180, shape: "curve" })],
-      ["curve", "Curve each step", "°", () => ({ min: -90, max: 90, shape: "curve" })],
+      ["copies", "副本数", "", () => ({ min: 1, max: 60 })],
+      ["stepX", "向右步进", "px", (u) => ({ min: -near(u, 50, 1.5), max: near(u, 50, 1.5), shape: "curve" })],
+      ["stepY", "向下步进", "px", (u) => ({ min: -near(u, 50, 1.5), max: near(u, 50, 1.5), shape: "curve" })],
+      ["turn", "每步旋转", "°", () => ({ min: -180, max: 180, shape: "curve" })],
+      ["curve", "每步弯曲", "°", () => ({ min: -90, max: 90, shape: "curve" })],
     ],
     radial: [
-      ["copies", "Copies", "", () => ({ min: 1, max: 60 })],
-      ["radius", "Radius", "px", (u) => ({ min: 0, max: near(u, 100, 4), shape: "curve" })],
-      ["start", "Start angle", "°", () => ({ min: -180, max: 180 })],
-      ["sweep", "Sweep", "°", () => ({ min: -360, max: 360 })],
+      ["copies", "副本数", "", () => ({ min: 1, max: 60 })],
+      ["radius", "半径", "px", (u) => ({ min: 0, max: near(u, 100, 4), shape: "curve" })],
+      ["start", "起始角度", "°", () => ({ min: -180, max: 180 })],
+      ["sweep", "扫过角度", "°", () => ({ min: -360, max: 360 })],
     ],
     grid: [
-      ["columns", "Columns", "", () => ({ min: 1, max: 20 })],
-      ["rows", "Rows", "", () => ({ min: 1, max: 20 })],
-      ["gapX", "Gap across", "px", (u) => ({ min: 0, max: near(u, 40, 1), shape: "curve" })],
-      ["gapY", "Gap down", "px", (u) => ({ min: 0, max: near(u, 40, 1), shape: "curve" })],
+      ["columns", "列数", "", () => ({ min: 1, max: 20 })],
+      ["rows", "行数", "", () => ({ min: 1, max: 20 })],
+      ["gapX", "横向间距", "px", (u) => ({ min: 0, max: near(u, 40, 1), shape: "curve" })],
+      ["gapY", "纵向间距", "px", (u) => ({ min: 0, max: near(u, 40, 1), shape: "curve" })],
     ],
     end: [
-      ["endScale", "End size", "%", () => ({ min: 1, max: 300, middle: 100 })],
-      ["endOpacity", "End opacity", "%", () => ({ min: 0, max: 100 })],
+      ["endScale", "末端缩放", "%", () => ({ min: 1, max: 300, middle: 100 })],
+      ["endOpacity", "末端不透明度", "%", () => ({ min: 0, max: 100 })],
     ],
-    blend: [["blendAmount", "Blend amount", "%", () => ({ min: 0, max: 100 })]],
+    blend: [["blendAmount", "混合强度", "%", () => ({ min: 0, max: 100 })]],
   };
   // How much dragging a value changes it, a pixel at a time
   const SCRUB = { copies: 0.2, columns: 0.1, rows: 0.1 };
@@ -2307,11 +2307,11 @@ const PAGE_JS: &str = r##"(() => {
 
     // How it repeats
     const mode = select(
-      "Repeat as",
+      "重复方式",
       [
-        ["trail", "Trail, step by step"],
-        ["radial", "Radial, around a ring"],
-        ["grid", "Grid, rows and columns"],
+        ["trail", "拖尾，逐步排布"],
+        ["radial", "环形，围绕圆周"],
+        ["grid", "网格，按行列排布"],
       ],
       () => s.mode,
       // Blended copies are tinted for where they fall, which a new layout
@@ -2323,29 +2323,29 @@ const PAGE_JS: &str = r##"(() => {
     for (const name of ["trail", "radial", "grid"]) groups[name] = element("div", { className: "rows" }, ...ROWS[name].map(slider));
     const orient = element("input", { type: "checkbox" });
     orient.addEventListener("change", () => change("orient", orient.checked));
-    groups.radial.append(checkRow("Turn copies with the ring", orient));
+    groups.radial.append(checkRow("副本随圆环旋转", orient));
     const sides = segments(
-      "Spread",
+      "分布方向",
       [
-        ["one", "One side", "Copies out to one side of the original"],
-        ["both", "Both sides", "Copies out to both sides of the original, mirrored, so it's in the middle"],
+        ["one", "单侧", "副本向原图层一侧延伸"],
+        ["both", "双侧", "副本向原图层两侧镜像延伸，原图层居中"],
       ],
       () => (s.both ? "both" : "one"),
       (value) => change("both", value === "both", s.blend),
     );
-    const spread = element("div", { className: "row" }, element("span", { className: "label", textContent: "Spread" }), sides);
+    const spread = element("div", { className: "row" }, element("span", { className: "label", textContent: "分布方向" }), sides);
     // Copies counts each side's when there are two
     const counts = [groups.trail, groups.radial].map((group) => group.firstChild);
-    const repeat = element("section", {}, element("label", { className: "row" }, element("span", { className: "label", textContent: "Repeat as" }), mode), groups.trail, groups.radial, groups.grid, spread);
+    const repeat = element("section", {}, element("label", { className: "row" }, element("span", { className: "label", textContent: "重复方式" }), mode), groups.trail, groups.radial, groups.grid, spread);
 
     // Toward the last copy
     const ease = select(
-      "Progression",
+      "渐变曲线",
       [
-        ["even", "Even"],
-        ["in", "Ease in"],
-        ["out", "Ease out"],
-        ["inOut", "Ease in and out"],
+        ["even", "均匀"],
+        ["in", "缓入"],
+        ["out", "缓出"],
+        ["inOut", "缓入缓出"],
       ],
       () => s.ease,
       (value) => change("ease", value, s.blend),
@@ -2353,24 +2353,24 @@ const PAGE_JS: &str = r##"(() => {
     ease.classList.add("wide");
     const blend = element("input", { type: "checkbox" });
     blend.addEventListener("change", () => change("blend", blend.checked, true));
-    const { swatch } = colorSwatch(() => s.blendColor, (value) => change("blendColor", value, true), "Blend color");
-    const blendRow = element("label", { className: "row check" }, element("span", { className: "label", textContent: "Blend toward a color" }), swatch, blend);
+    const { swatch } = colorSwatch(() => s.blendColor, (value) => change("blendColor", value, true), "混合颜色");
+    const blendRow = element("label", { className: "row check" }, element("span", { className: "label", textContent: "向指定颜色混合" }), swatch, blend);
     const blendAmount = element("div", { className: "rows" }, ...ROWS.blend.map(slider));
     const toward = element(
       "section",
       {},
       element("div", { className: "rows" }, ...ROWS.end.map(slider)),
-      element("label", { className: "row" }, element("span", { className: "label", textContent: "Progression" }), ease),
+      element("label", { className: "row" }, element("span", { className: "label", textContent: "渐变曲线" }), ease),
       blendRow,
       blendAmount,
     );
 
     // The result
     const order = segments(
-      "Copies go",
+      "副本层级",
       [
-        ["below", "Below"],
-        ["above", "Above"],
+        ["below", "在下方"],
+        ["above", "在上方"],
       ],
       () => (s.below ? "below" : "above"),
       (value) => change("below", value === "below"),
@@ -2380,11 +2380,11 @@ const PAGE_JS: &str = r##"(() => {
     const result = element(
       "section",
       {},
-      element("div", { className: "row" }, element("span", { className: "label", textContent: "Copies go" }), order),
-      checkRow("Keep editable", editable, "Kept in a group Repeater can change later, the copies made again from the original as it is then"),
+      element("div", { className: "row" }, element("span", { className: "label", textContent: "副本层级" }), order),
+      checkRow("保持可编辑", editable, "保存在编组中以便后续由重复器修改，副本会根据原图层变化重新生成"),
     );
 
-    const reset = element("button", { type: "button", className: "link", textContent: "Reset" });
+    const reset = element("button", { type: "button", className: "link", textContent: "重置" });
     reset.addEventListener("click", () => {
       Object.assign(s, { ...DEFAULTS, below: s.below, editable: s.editable }, fit(PRESETS[0][1](unit)));
       schedule(current, true);
@@ -2394,24 +2394,24 @@ const PAGE_JS: &str = r##"(() => {
 
     // Footer
     const name = element("div", { className: "source", textContent: current.source.name });
-    const cancel = element("button", { type: "button", className: "button", textContent: "Cancel" });
+    const cancel = element("button", { type: "button", className: "button", textContent: "取消" });
     cancel.addEventListener("click", () => closeRepeater(current, false));
     const go = element("button", { type: "button", className: "button primary" });
     go.addEventListener("click", () => apply(current));
     const footer = element("div", { className: "footer" }, name, element("div", { className: "actions" }, cancel, go));
 
-    const root = makePanel(current.group ? `Repeater · ${plainName(current.source.name)}` : "Repeater", () => closeRepeater(current, false), canvas, scroll, footer);
+    const root = makePanel(current.group ? `重复器 · ${plainName(current.source.name)}` : "重复器", () => closeRepeater(current, false), canvas, scroll, footer);
 
     const show = () => {
       mode.show();
       for (const [key, group] of Object.entries(groups)) group.hidden = s.mode !== key;
       spread.hidden = s.mode === "grid";
       sides.show();
-      const copies = s.both ? "Copies each side" : "Copies";
+      const copies = s.both ? "每侧副本数" : "副本数";
       for (const row of counts) {
         row.querySelector(".label").textContent = copies;
         row.querySelector('input[type="range"]').setAttribute("aria-label", copies);
-        row.querySelector(".value").setAttribute("aria-label", `${copies} value`);
+        row.querySelector(".value").setAttribute("aria-label", `${copies}数值`);
       }
       for (const row of rows) row.show();
       orient.checked = s.orient;
@@ -2428,7 +2428,7 @@ const PAGE_JS: &str = r##"(() => {
     current.panel = {
       update: () => {
         const n = current.clones.length;
-        go.textContent = current.group ? `Update ${n} ${n === 1 ? "copy" : "copies"}` : `Place ${n} ${n === 1 ? "copy" : "copies"}`;
+        go.textContent = current.group ? `更新 ${n} 个副本` : `放置 ${n} 个副本`;
         drawPreview(current);
       },
       close: () => {
@@ -2491,57 +2491,57 @@ const PAGE_JS: &str = r##"(() => {
     // Matched against Thanos snaps made with AE's Shatter: a figure's side
     // dissolving into dust that lifts away, and a wipe across the top of
     // a phone mockup, sweeping off to the right
-    ["Dissolve", () => ({ mode: "snap", pattern: "glass", pieces: 1800, force1: force(66, 36, 0, 23, 0.5), force2: force(64, 72, 0, 14, 0.4), time: 1, rotation: 1, tumble: "free", randomness: 0.5, viscosity: 0.4, mass: 50, gravity: 9, gravityDirection: -80, spread: 1.6, ragged: 40, softness: 12, fade: 15, shrink: 5, lighten: 0 })],
-    ["Wipe", () => ({ mode: "snap", pattern: "cells", pieces: 7000, force1: force(32, 0, 0, 33, 0.4), force2: force(76, 14, 0, 35, 0.4), time: 1.25, rotation: 0.4, tumble: "free", randomness: 0.75, viscosity: 0.4, mass: 50, gravity: 9, gravityDirection: 15, spread: 1.3, ragged: 50, softness: 20, fade: 0, shrink: 0, lighten: 0 })],
-    ["Snap", () => ({ mode: "snap", pattern: "glass", pieces: 6000, force1: force(100, 50, 0, 110, 0.3), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 1, tumble: "free", randomness: 0.5, viscosity: 0.4, mass: 50, gravity: 5, gravityDirection: -15, spread: 1.8, ragged: 60, softness: 30, fade: 75, shrink: 30, lighten: 30 })],
-    ["Dust", () => ({ mode: "snap", pattern: "glass", pieces: 12000, force1: force(80, 35, 0, 120, 0.6), force2: force(25, 70, 0, 60, 0.4), time: 1.4, rotation: 1.5, tumble: "free", randomness: 0.8, viscosity: 0.6, mass: 60, gravity: 3, gravityDirection: -40, spread: 1.8, ragged: 75, softness: 45, fade: 90, shrink: 50, lighten: 50 })],
-    ["Glass", () => ({ mode: "shatter", pattern: "glass", pieces: 400, force1: force(50, 50, 10, 40, 5), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 0.2, tumble: "free", randomness: 0.1, viscosity: 0.1, mass: 30, gravity: 3, gravityDirection: 90 })],
-    ["Corner", () => ({ mode: "shatter", pattern: "glass", pieces: 200, force1: force(88, 22, 10, 50, 4), force2: force(25, 30, 10, 25, 5, false), time: 0.5, rotation: 0.2, tumble: "free", randomness: 0.3, viscosity: 0.1, mass: 30, gravity: 0, gravityDirection: 90 })],
-    ["Crack", () => ({ mode: "shatter", pattern: "glass", pieces: 500, force1: force(55, 45, 10, 35, 1.5), force2: force(25, 30, 10, 25, 5, false), time: 0.4, rotation: 0.1, tumble: "free", randomness: 0.2, viscosity: 0.3, mass: 30, gravity: 1, gravityDirection: 90 })],
-    ["Explode", () => ({ mode: "shatter", pattern: "glass", pieces: 600, force1: force(50, 50, 5, 90, 12), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 0.6, tumble: "free", randomness: 0.3, viscosity: 0.05, mass: 30, gravity: 3, gravityDirection: 90 })],
-    ["Bricks", () => ({ mode: "shatter", pattern: "bricks", pieces: 120, force1: force(50, 60, 10, 50, 4), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 0.2, tumble: "free", randomness: 0.1, viscosity: 0.1, mass: 30, gravity: 6, gravityDirection: 90 })],
+    ["溶解", () => ({ mode: "snap", pattern: "glass", pieces: 1800, force1: force(66, 36, 0, 23, 0.5), force2: force(64, 72, 0, 14, 0.4), time: 1, rotation: 1, tumble: "free", randomness: 0.5, viscosity: 0.4, mass: 50, gravity: 9, gravityDirection: -80, spread: 1.6, ragged: 40, softness: 12, fade: 15, shrink: 5, lighten: 0 })],
+    ["擦除", () => ({ mode: "snap", pattern: "cells", pieces: 7000, force1: force(32, 0, 0, 33, 0.4), force2: force(76, 14, 0, 35, 0.4), time: 1.25, rotation: 0.4, tumble: "free", randomness: 0.75, viscosity: 0.4, mass: 50, gravity: 9, gravityDirection: 15, spread: 1.3, ragged: 50, softness: 20, fade: 0, shrink: 0, lighten: 0 })],
+    ["响指", () => ({ mode: "snap", pattern: "glass", pieces: 6000, force1: force(100, 50, 0, 110, 0.3), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 1, tumble: "free", randomness: 0.5, viscosity: 0.4, mass: 50, gravity: 5, gravityDirection: -15, spread: 1.8, ragged: 60, softness: 30, fade: 75, shrink: 30, lighten: 30 })],
+    ["尘埃", () => ({ mode: "snap", pattern: "glass", pieces: 12000, force1: force(80, 35, 0, 120, 0.6), force2: force(25, 70, 0, 60, 0.4), time: 1.4, rotation: 1.5, tumble: "free", randomness: 0.8, viscosity: 0.6, mass: 60, gravity: 3, gravityDirection: -40, spread: 1.8, ragged: 75, softness: 45, fade: 90, shrink: 50, lighten: 50 })],
+    ["玻璃", () => ({ mode: "shatter", pattern: "glass", pieces: 400, force1: force(50, 50, 10, 40, 5), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 0.2, tumble: "free", randomness: 0.1, viscosity: 0.1, mass: 30, gravity: 3, gravityDirection: 90 })],
+    ["边角", () => ({ mode: "shatter", pattern: "glass", pieces: 200, force1: force(88, 22, 10, 50, 4), force2: force(25, 30, 10, 25, 5, false), time: 0.5, rotation: 0.2, tumble: "free", randomness: 0.3, viscosity: 0.1, mass: 30, gravity: 0, gravityDirection: 90 })],
+    ["裂纹", () => ({ mode: "shatter", pattern: "glass", pieces: 500, force1: force(55, 45, 10, 35, 1.5), force2: force(25, 30, 10, 25, 5, false), time: 0.4, rotation: 0.1, tumble: "free", randomness: 0.2, viscosity: 0.3, mass: 30, gravity: 1, gravityDirection: 90 })],
+    ["爆炸", () => ({ mode: "shatter", pattern: "glass", pieces: 600, force1: force(50, 50, 5, 90, 12), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 0.6, tumble: "free", randomness: 0.3, viscosity: 0.05, mass: 30, gravity: 3, gravityDirection: 90 })],
+    ["砖块", () => ({ mode: "shatter", pattern: "bricks", pieces: 120, force1: force(50, 60, 10, 50, 4), force2: force(25, 30, 10, 25, 5, false), time: 1, rotation: 0.2, tumble: "free", randomness: 0.1, viscosity: 0.1, mass: 30, gravity: 6, gravityDirection: 90 })],
   ];
   const PATTERNS = [
-    ["glass", "Glass"],
-    ["cells", "Cells"],
-    ["squares", "Squares"],
-    ["triangles", "Triangles"],
-    ["bricks", "Bricks"],
-    ["planks", "Planks"],
-    ["hexagons", "Hexagons"],
+    ["glass", "玻璃"],
+    ["cells", "细胞"],
+    ["squares", "方块"],
+    ["triangles", "三角形"],
+    ["bricks", "砖块"],
+    ["planks", "木板"],
+    ["hexagons", "六边形"],
   ];
   const TUMBLES = [
-    ["free", "Free"],
-    ["spin", "Spin only"],
-    ["none", "None"],
+    ["free", "自由"],
+    ["spin", "仅自转"],
+    ["none", "无"],
   ];
   // Rows, each [key, label, unit, range]; a force's keys are "force1.x"
   // and so on
   const forceRows = (n) => [
-    [`force${n}.x`, "Position X", "%", () => ({ min: 0, max: 100 })],
-    [`force${n}.y`, "Position Y", "%", () => ({ min: 0, max: 100 })],
-    [`force${n}.depth`, "Depth", "%", () => ({ min: 0, max: 100, shape: "curve" })],
-    [`force${n}.radius`, "Radius", "%", () => ({ min: 0, max: 150, shape: "curve" })],
-    [`force${n}.strength`, "Strength", "", () => ({ min: -20, max: 20, shape: "curve", digits: 1 })],
+    [`force${n}.x`, "位置 X", "%", () => ({ min: 0, max: 100 })],
+    [`force${n}.y`, "位置 Y", "%", () => ({ min: 0, max: 100 })],
+    [`force${n}.depth`, "深度", "%", () => ({ min: 0, max: 100, shape: "curve" })],
+    [`force${n}.radius`, "半径", "%", () => ({ min: 0, max: 150, shape: "curve" })],
+    [`force${n}.strength`, "强度", "", () => ({ min: -20, max: 20, shape: "curve", digits: 1 })],
   ];
   const DISINTEGRATE_ROWS = {
-    shape: [["pieces", "Pieces", "", () => ({ min: 10, max: 20000, shape: "curve" })]],
-    time: [["time", "Time", "s", () => ({ min: 0, max: 5, digits: 2 })]],
+    shape: [["pieces", "碎片数", "", () => ({ min: 10, max: 20000, shape: "curve" })]],
+    time: [["time", "时间", "s", () => ({ min: 0, max: 5, digits: 2 })]],
     physics: [
-      ["rotation", "Rotation speed", "", () => ({ min: 0, max: 5, shape: "curve", digits: 2 })],
-      ["randomness", "Randomness", "", () => ({ min: 0, max: 1, digits: 2 })],
-      ["viscosity", "Viscosity", "", () => ({ min: 0, max: 1, digits: 2 })],
-      ["mass", "Mass variance", "%", () => ({ min: 0, max: 100 })],
-      ["gravity", "Gravity", "", () => ({ min: 0, max: 20, shape: "curve", digits: 1 })],
-      ["gravityDirection", "Gravity direction", "°", () => ({ min: -180, max: 180 })],
+      ["rotation", "旋转速度", "", () => ({ min: 0, max: 5, shape: "curve", digits: 2 })],
+      ["randomness", "随机性", "", () => ({ min: 0, max: 1, digits: 2 })],
+      ["viscosity", "阻力", "", () => ({ min: 0, max: 1, digits: 2 })],
+      ["mass", "质量差异", "%", () => ({ min: 0, max: 100 })],
+      ["gravity", "重力", "", () => ({ min: 0, max: 20, shape: "curve", digits: 1 })],
+      ["gravityDirection", "重力方向", "°", () => ({ min: -180, max: 180 })],
     ],
     snap: [
-      ["spread", "Spread time", "s", () => ({ min: 0.05, max: 5, digits: 2 })],
-      ["ragged", "Raggedness", "%", () => ({ min: 0, max: 100 })],
-      ["softness", "Edge softness", "%", () => ({ min: 0, max: 100 })],
-      ["fade", "Fade", "%", () => ({ min: 0, max: 100 })],
-      ["shrink", "Shrink", "%", () => ({ min: 0, max: 100 })],
-      ["lighten", "Lighten", "%", () => ({ min: 0, max: 100 })],
+      ["spread", "扩散时间", "s", () => ({ min: 0.05, max: 5, digits: 2 })],
+      ["ragged", "参差度", "%", () => ({ min: 0, max: 100 })],
+      ["softness", "边缘柔和", "%", () => ({ min: 0, max: 100 })],
+      ["fade", "淡出", "%", () => ({ min: 0, max: 100 })],
+      ["shrink", "缩小", "%", () => ({ min: 0, max: 100 })],
+      ["lighten", "提亮", "%", () => ({ min: 0, max: 100 })],
     ],
   };
   const forceLimits = (n) => ({
@@ -3330,7 +3330,7 @@ const PAGE_JS: &str = r##"(() => {
   const pickedSource = (current, own, what) => {
     const picked = current.figma.currentPage.selection.filter((node) => !own.has(node.id));
     if (picked.length !== 1) {
-      current.figma.notify(`Select one ${what} first`, { timeout: 2000 });
+      current.figma.notify(`请先选择一个${what}`, { timeout: 2000 });
       return null;
     }
     const [node] = picked;
@@ -3443,7 +3443,7 @@ const PAGE_JS: &str = r##"(() => {
     if (repeating || disintegrating || crushing || filtering || filling || vectoring) return;
     const selected = figma.currentPage.selection;
     if (selected.length !== 1) {
-      figma.notify(selected.length ? "Select one layer to disintegrate" : "Select a layer to disintegrate", { timeout: 2000 });
+      figma.notify(selected.length ? "请选择一个图层以应用消散" : "请先选择一个图层以应用消散", { timeout: 2000 });
       return;
     }
     let group = edit ? disintegrateOf(selected[0]) : null;
@@ -3466,7 +3466,7 @@ const PAGE_JS: &str = r##"(() => {
       source = selected[0];
     }
     if (source.type === "SECTION" || !("exportAsync" in source)) {
-      figma.notify("Sections can't be disintegrated", { timeout: 2000 });
+      figma.notify("分区不支持消散效果", { timeout: 2000 });
       return;
     }
     if (!group) Object.assign(settings, structuredClone(DISINTEGRATE_PRESETS[0][1]()));
@@ -3500,7 +3500,7 @@ const PAGE_JS: &str = r##"(() => {
         current.root?.remove();
         removeEventListener("keydown", current.keys, true);
         disintegrating = null;
-        figma.notify("Couldn't read the layer", { timeout: 2000 });
+        figma.notify("无法读取该图层", { timeout: 2000 });
       }
       return;
     }
@@ -3513,14 +3513,14 @@ const PAGE_JS: &str = r##"(() => {
       current.home = { parent, index: parent.children.indexOf(source) };
       try {
         current.wrap = figma.group([source], parent, current.home.index);
-        current.wrap.name = `Disintegrate · ${plainName(source.name)}`;
+        current.wrap.name = `消散 · ${plainName(source.name)}`;
       } catch {
         current.wrap = null;
       }
     }
     if (!current.result) {
       current.result = figma.createRectangle();
-      current.result.name = `${source.name} disintegrated`;
+      current.result.name = `${source.name} 消散`;
       const holder = source.parent;
       holder.insertChild(holder.children.indexOf(source) + 1, current.result);
       if ("layoutMode" in holder && holder.layoutMode !== "NONE") current.result.layoutPositioning = "ABSOLUTE";
@@ -3680,7 +3680,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       if (disintegrating === current) closeDisintegrate(current, false);
       if (current.run) throw error;
-      current.figma.notify("Couldn't make the effect", { timeout: 2000 });
+      current.figma.notify("无法生成效果", { timeout: 2000 });
     }
   };
 
@@ -3703,7 +3703,7 @@ const PAGE_JS: &str = r##"(() => {
       if (!result || result.removed) {
         const parent = source.parent;
         result = figma.group([source, current.result], parent, parent.children.indexOf(source));
-        result.name = `Disintegrate · ${plainName(source.name)}`;
+        result.name = `消散 · ${plainName(source.name)}`;
       }
       source.setSharedPluginData(PLUGIN, ROLE, "source");
       result.setSharedPluginData(PLUGIN, DISINTEGRATE, JSON.stringify(settings));
@@ -3725,7 +3725,7 @@ const PAGE_JS: &str = r##"(() => {
       if (holder && !holder.removed && holder.type === "GROUP") figma.ungroup(holder);
       if (!source.removed) source.remove();
       fitHolder(holder);
-      image.name = image.name.replace(/ disintegrated$/, "");
+      image.name = image.name.replace(/ (?:消散|disintegrated)$/, "");
       figma.currentPage.selection = [image];
     }
     // The layer pictures load on goes before the commit, so its removal
@@ -3791,7 +3791,7 @@ const PAGE_JS: &str = r##"(() => {
     };
     const slider = makeSlider({ s: view, unit: current.unit, rows, change, limits: DISINTEGRATE_LIMITS, scrub: { pieces: 5 } });
     const canvas = element("canvas", { className: "preview" });
-    canvas.setAttribute("aria-label", "Preview: drag a force's dot to move it, or its ring to change its radius");
+    canvas.setAttribute("aria-label", "预览：拖动作用力圆点移动位置，拖动圆环调整半径");
     current.preview = canvas;
     dragForces(current, canvas, (key, value) => {
       view[key] = Math.min(DISINTEGRATE_LIMITS[key][1], Math.max(DISINTEGRATE_LIMITS[key][0], value));
@@ -3807,10 +3807,10 @@ const PAGE_JS: &str = r##"(() => {
     const presets = makeChips(DISINTEGRATE_PRESETS, pick);
     // Picking a mode starts from its first preset
     const mode = segments(
-      "Mode",
+      "模式",
       [
-        ["snap", "Snap"],
-        ["shatter", "Shatter"],
+        ["snap", "响指"],
+        ["shatter", "碎裂"],
       ],
       () => s.mode,
       (value) => {
@@ -3821,20 +3821,20 @@ const PAGE_JS: &str = r##"(() => {
         show();
       },
     );
-    const pattern = select("Pattern", PATTERNS, () => s.pattern, (value) => change("pattern", value));
-    const shuffle = element("button", { type: "button", className: "chip", textContent: "Shuffle" });
+    const pattern = select("图案", PATTERNS, () => s.pattern, (value) => change("pattern", value));
+    const shuffle = element("button", { type: "button", className: "chip", textContent: "随机" });
     shuffle.addEventListener("click", () => change("seed", (s.seed % 9999) + 1));
     shuffle.style.gridColumn = "span 2";
     shuffle.style.justifySelf = "start";
     const shape = element(
       "section",
       {},
-      element("div", { className: "row" }, element("span", { className: "label", textContent: "Mode" }), mode),
-      element("label", { className: "row" }, element("span", { className: "label", textContent: "Pattern" }), pattern),
+      element("div", { className: "row" }, element("span", { className: "label", textContent: "模式" }), mode),
+      element("label", { className: "row" }, element("span", { className: "label", textContent: "图案" }), pattern),
       element("div", { className: "rows" }, ...DISINTEGRATE_ROWS.shape.map(slider)),
-      element("div", { className: "row" }, element("span", { className: "label", textContent: "Variation" }), shuffle),
+      element("div", { className: "row" }, element("span", { className: "label", textContent: "变体" }), shuffle),
     );
-    const force1 = element("section", {}, element("div", { className: "caption", textContent: "Force 1" }), element("div", { className: "rows" }, ...forceRows(1).map(slider)));
+    const force1 = element("section", {}, element("div", { className: "caption", textContent: "作用力 1" }), element("div", { className: "rows" }, ...forceRows(1).map(slider)));
     const second = element("input", { type: "checkbox" });
     second.addEventListener("change", () => {
       s.force2.on = second.checked;
@@ -3842,35 +3842,35 @@ const PAGE_JS: &str = r##"(() => {
       show();
     });
     const force2Rows = element("div", { className: "rows" }, ...forceRows(2).map(slider));
-    const force2 = element("section", {}, checkRow("Force 2", second), force2Rows);
+    const force2 = element("section", {}, checkRow("作用力 2", second), force2Rows);
     const time = element("section", {}, element("div", { className: "rows" }, ...DISINTEGRATE_ROWS.time.map(slider)));
-    const tumble = select("Tumble axis", TUMBLES, () => s.tumble, (value) => change("tumble", value));
+    const tumble = select("翻滚轴", TUMBLES, () => s.tumble, (value) => change("tumble", value));
     const physics = element(
       "section",
       {},
-      element("div", { className: "caption", textContent: "Physics" }),
+      element("div", { className: "caption", textContent: "物理" }),
       element("div", { className: "rows" }, ...DISINTEGRATE_ROWS.physics.map(slider)),
-      element("label", { className: "row" }, element("span", { className: "label", textContent: "Tumble axis" }), tumble),
+      element("label", { className: "row" }, element("span", { className: "label", textContent: "翻滚轴" }), tumble),
     );
-    const wind = element("section", {}, element("div", { className: "caption", textContent: "Snap" }), element("div", { className: "rows" }, ...DISINTEGRATE_ROWS.snap.map(slider)));
+    const wind = element("section", {}, element("div", { className: "caption", textContent: "响指" }), element("div", { className: "rows" }, ...DISINTEGRATE_ROWS.snap.map(slider)));
     const editable = element("input", { type: "checkbox" });
     editable.addEventListener("change", () => change("editable", editable.checked));
     const crop = element("input", { type: "checkbox" });
     crop.addEventListener("change", () => change("crop", crop.checked));
-    const result = element("section", {}, checkRow("Crop to bounds", crop, "Cut off what's thrown past the layer's own bounds"), checkRow("Keep editable", editable, "The original kept, hidden, in a group Disintegrate can change later"));
+    const result = element("section", {}, checkRow("裁剪至边界", crop, "裁掉超出原图层边界的碎片"), checkRow("保持可编辑", editable, "将原图层隐藏保留在编组中，便于后续由消散修改"));
 
-    const reset = element("button", { type: "button", className: "link", textContent: "Reset" });
+    const reset = element("button", { type: "button", className: "link", textContent: "重置" });
     reset.addEventListener("click", () => pick(DISINTEGRATE_PRESETS.find(([, values]) => values().mode === s.mode)[1]));
     const scroll = element("div", { className: "scroll" }, presets, shape, time, force1, force2, physics, wind, result, element("div", { className: "under" }, reset));
 
     const name = element("div", { className: "source", textContent: current.source.name });
-    const cancel = element("button", { type: "button", className: "button", textContent: "Cancel" });
+    const cancel = element("button", { type: "button", className: "button", textContent: "取消" });
     cancel.addEventListener("click", () => closeDisintegrate(current, false));
-    const go = element("button", { type: "button", className: "button primary", textContent: current.group ? "Update" : "Disintegrate" });
+    const go = element("button", { type: "button", className: "button primary", textContent: current.group ? "更新" : "应用消散" });
     go.addEventListener("click", () => !current.busy && applyDisintegrate(current));
     const footer = element("div", { className: "footer" }, name, element("div", { className: "actions" }, cancel, go));
 
-    const root = makePanel(current.group ? `Disintegrate · ${plainName(current.source.name)}` : "Disintegrate", () => closeDisintegrate(current, false), canvas, scroll, footer);
+    const root = makePanel(current.group ? `消散 · ${plainName(current.source.name)}` : "消散", () => closeDisintegrate(current, false), canvas, scroll, footer);
     const show = () => {
       mode.show();
       pattern.show();
@@ -3889,7 +3889,7 @@ const PAGE_JS: &str = r##"(() => {
     current.panel = {
       busy: (on) => {
         go.disabled = on;
-        go.textContent = on ? "Making…" : current.group ? "Update" : "Disintegrate";
+        go.textContent = on ? "生成中…" : current.group ? "更新" : "应用消散";
       },
       close: () => {
         pattern.close();
@@ -3932,36 +3932,36 @@ const PAGE_JS: &str = r##"(() => {
     editable: true,
   };
   const BITCRUSH_PRESETS = [
-    ["Classic", () => ({ ...BITCRUSH_DEFAULTS })],
+    ["经典", () => ({ ...BITCRUSH_DEFAULTS })],
     ["Game Boy", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 4, bitDepth: 2, colorMode: 1, ditherMode: 1, ditherStrength: 0.6, ditherScale: 4, glitchAmount: 0, noiseAmount: 0, contrastAmount: 1.2 })],
-    ["8-bit", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 6, bitDepth: 2, ditherMode: 1, ditherStrength: 0.5, ditherScale: 6, glitchAmount: 0, noiseAmount: 0, saturationAmount: 1.3 })],
-    ["Glitch", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 3, bitDepth: 5, ditherMode: 2, ditherStrength: 0.3, glitchBlockSize: 32, glitchDisplacement: 60, glitchAmount: 0.25, splitDistance: 6, splitAngle: 0, noiseAmount: 0.04 })],
-    ["Dither", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 1, bitDepth: 1, colorMode: 1, ditherMode: 1, ditherStrength: 1, ditherScale: 2, glitchAmount: 0, noiseAmount: 0, contrastAmount: 1.3 })],
+    ["8 位", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 6, bitDepth: 2, ditherMode: 1, ditherStrength: 0.5, ditherScale: 6, glitchAmount: 0, noiseAmount: 0, saturationAmount: 1.3 })],
+    ["故障", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 3, bitDepth: 5, ditherMode: 2, ditherStrength: 0.3, glitchBlockSize: 32, glitchDisplacement: 60, glitchAmount: 0.25, splitDistance: 6, splitAngle: 0, noiseAmount: 0.04 })],
+    ["抖动", () => ({ ...BITCRUSH_DEFAULTS, pixelSize: 1, bitDepth: 1, colorMode: 1, ditherMode: 1, ditherStrength: 1, ditherScale: 2, glitchAmount: 0, noiseAmount: 0, contrastAmount: 1.3 })],
   ];
   const BITCRUSH_ROWS = {
     pixels: [
-      ["pixelSize", "Pixel size", "pt", () => ({ min: 1, max: 100, shape: "curve" })],
-      ["pixelAspect", "Pixel aspect", "", () => ({ min: 0.25, max: 4, middle: 1, digits: 2 })],
-      ["bitDepth", "Color bit depth", "", () => ({ min: 1, max: 8 })],
+      ["pixelSize", "像素大小", "pt", () => ({ min: 1, max: 100, shape: "curve" })],
+      ["pixelAspect", "像素宽高比", "", () => ({ min: 0.25, max: 4, middle: 1, digits: 2 })],
+      ["bitDepth", "色彩位深", "", () => ({ min: 1, max: 8 })],
     ],
     dither: [
-      ["ditherStrength", "Strength", "", () => ({ min: 0, max: 2, digits: 2 })],
-      ["ditherScale", "Scale", "pt", () => ({ min: 1, max: 48, shape: "curve" })],
+      ["ditherStrength", "强度", "", () => ({ min: 0, max: 2, digits: 2 })],
+      ["ditherScale", "缩放", "pt", () => ({ min: 1, max: 48, shape: "curve" })],
     ],
     glitch: [
-      ["glitchBlockSize", "Block size", "pt", () => ({ min: 4, max: 400, shape: "curve" })],
-      ["glitchDisplacement", "Displacement", "pt", () => ({ min: 0, max: 400, shape: "curve" })],
-      ["glitchAmount", "Amount", "", () => ({ min: 0, max: 1, digits: 2 })],
+      ["glitchBlockSize", "块大小", "pt", () => ({ min: 4, max: 400, shape: "curve" })],
+      ["glitchDisplacement", "错位", "pt", () => ({ min: 0, max: 400, shape: "curve" })],
+      ["glitchAmount", "数量", "", () => ({ min: 0, max: 1, digits: 2 })],
     ],
     split: [
-      ["splitDistance", "Distance", "pt", () => ({ min: 0, max: 100, shape: "curve", digits: 1 })],
-      ["splitAngle", "Angle", "°", () => ({ min: -180, max: 180 })],
+      ["splitDistance", "距离", "pt", () => ({ min: 0, max: 100, shape: "curve", digits: 1 })],
+      ["splitAngle", "角度", "°", () => ({ min: -180, max: 180 })],
     ],
     tone: [
-      ["noiseAmount", "Noise", "", () => ({ min: 0, max: 1, shape: "curve", digits: 3 })],
-      ["contrastAmount", "Contrast", "", () => ({ min: 0, max: 3, middle: 1, digits: 2 })],
-      ["saturationAmount", "Saturation", "", () => ({ min: 0, max: 3, middle: 1, digits: 2 })],
-      ["effectMix", "Mix", "", () => ({ min: 0, max: 1, digits: 2 })],
+      ["noiseAmount", "噪点", "", () => ({ min: 0, max: 1, shape: "curve", digits: 3 })],
+      ["contrastAmount", "对比度", "", () => ({ min: 0, max: 3, middle: 1, digits: 2 })],
+      ["saturationAmount", "饱和度", "", () => ({ min: 0, max: 3, middle: 1, digits: 2 })],
+      ["effectMix", "混合", "", () => ({ min: 0, max: 1, digits: 2 })],
     ],
   };
   const BITCRUSH_LIMITS = {
@@ -4245,20 +4245,20 @@ const PAGE_JS: &str = r##"(() => {
     };
     const presets = makeChips(BITCRUSH_PRESETS, pick);
     const colorMode = segments(
-      "Color mode",
+      "色彩模式",
       [
         ["0", "RGB"],
-        ["1", "Grayscale"],
+        ["1", "灰度"],
       ],
       () => String(s.colorMode),
       (value) => change("colorMode", Number(value)),
     );
     const ditherMode = select(
-      "Dither pattern",
+      "抖动图案",
       [
-        ["0", "Off"],
-        ["1", "Ordered Bayer"],
-        ["2", "Noise"],
+        ["0", "关闭"],
+        ["1", "有序拜耳"],
+        ["2", "噪点"],
       ],
       () => String(s.ditherMode),
       (value) => change("ditherMode", Number(value)),
@@ -4266,28 +4266,28 @@ const PAGE_JS: &str = r##"(() => {
     const caption = (text) => element("div", { className: "caption", textContent: text });
     const rowsOf = (list) => element("div", { className: "rows" }, ...list.map(slider));
     const labelled = (text, control) => element("div", { className: "row" }, element("span", { className: "label", textContent: text }), control);
-    const shuffle = element("button", { type: "button", className: "chip", textContent: "Shuffle" });
+    const shuffle = element("button", { type: "button", className: "chip", textContent: "随机" });
     shuffle.addEventListener("click", () => change("randomSeed", Math.floor(Math.random() * 65536)));
     shuffle.style.gridColumn = "span 2";
     shuffle.style.justifySelf = "start";
-    const pixels = element("section", {}, caption("Pixels"), rowsOf(BITCRUSH_ROWS.pixels), labelled("Color mode", colorMode));
-    const dither = element("section", {}, caption("Dither"), labelled("Pattern", ditherMode), rowsOf(BITCRUSH_ROWS.dither));
-    const glitch = element("section", {}, caption("Glitch"), rowsOf(BITCRUSH_ROWS.glitch), labelled("Random seed", shuffle));
-    const split = element("section", {}, caption("RGB split"), rowsOf(BITCRUSH_ROWS.split));
-    const tone = element("section", {}, caption("Tone"), rowsOf(BITCRUSH_ROWS.tone));
+    const pixels = element("section", {}, caption("像素"), rowsOf(BITCRUSH_ROWS.pixels), labelled("色彩模式", colorMode));
+    const dither = element("section", {}, caption("抖动"), labelled("图案", ditherMode), rowsOf(BITCRUSH_ROWS.dither));
+    const glitch = element("section", {}, caption("故障"), rowsOf(BITCRUSH_ROWS.glitch), labelled("随机种子", shuffle));
+    const split = element("section", {}, caption("RGB 分离"), rowsOf(BITCRUSH_ROWS.split));
+    const tone = element("section", {}, caption("色调"), rowsOf(BITCRUSH_ROWS.tone));
     const editable = element("input", { type: "checkbox" });
     editable.addEventListener("change", () => change("editable", editable.checked));
-    const result = element("section", {}, checkRow("Keep editable", editable, "The original kept, hidden, in a group Bitcrush can change later"));
-    const reset = element("button", { type: "button", className: "link", textContent: "Reset" });
+    const result = element("section", {}, checkRow("保持可编辑", editable, "将原图层隐藏保留在编组中，便于后续由位深破碎修改"));
+    const reset = element("button", { type: "button", className: "link", textContent: "重置" });
     reset.addEventListener("click", () => pick(BITCRUSH_PRESETS[0][1]));
     const scroll = element("div", { className: "scroll" }, presets, pixels, dither, glitch, split, tone, result, element("div", { className: "under" }, reset));
     const name = element("div", { className: "source", textContent: current.source.name });
-    const cancel = element("button", { type: "button", className: "button", textContent: "Cancel" });
+    const cancel = element("button", { type: "button", className: "button", textContent: "取消" });
     cancel.addEventListener("click", () => closeBitcrush(current, false));
-    const go = element("button", { type: "button", className: "button primary", textContent: current.group ? "Update" : "Bitcrush" });
+    const go = element("button", { type: "button", className: "button primary", textContent: current.group ? "更新" : "应用位深破碎" });
     go.addEventListener("click", () => !current.busy && applyBitcrush(current));
     const footer = element("div", { className: "footer" }, name, element("div", { className: "actions" }, cancel, go));
-    const root = makePanel(current.group ? `Bitcrush · ${plainName(current.source.name)}` : "Bitcrush", () => closeBitcrush(current, false), canvas, scroll, footer);
+    const root = makePanel(current.group ? `位深破碎 · ${plainName(current.source.name)}` : "位深破碎", () => closeBitcrush(current, false), canvas, scroll, footer);
     const show = () => {
       colorMode.show();
       ditherMode.show();
@@ -4301,7 +4301,7 @@ const PAGE_JS: &str = r##"(() => {
     current.panel = {
       busy: (on) => {
         go.disabled = on;
-        go.textContent = on ? "Making…" : current.group ? "Update" : "Bitcrush";
+        go.textContent = on ? "生成中…" : current.group ? "更新" : "应用位深破碎";
       },
       close: () => ditherMode.close(),
     };
@@ -4324,7 +4324,7 @@ const PAGE_JS: &str = r##"(() => {
     if (repeating || disintegrating || crushing || filtering || filling || vectoring) return;
     const selected = figma.currentPage.selection;
     if (selected.length !== 1) {
-      figma.notify(selected.length ? "Select one layer to bitcrush" : "Select a layer to bitcrush", { timeout: 2000 });
+      figma.notify(selected.length ? "请选择一个图层以应用位深破碎" : "请先选择一个图层以应用位深破碎", { timeout: 2000 });
       return;
     }
     let group = edit ? bitcrushOf(selected[0]) : null;
@@ -4346,7 +4346,7 @@ const PAGE_JS: &str = r##"(() => {
       source = selected[0];
     }
     if (source.type === "SECTION" || !("exportAsync" in source)) {
-      figma.notify("Sections can't be bitcrushed", { timeout: 2000 });
+      figma.notify("分区不支持位深破碎", { timeout: 2000 });
       return;
     }
     if (run) Object.assign(settings, structuredClone(run), { editable: true });
@@ -4380,7 +4380,7 @@ const PAGE_JS: &str = r##"(() => {
         current.root?.remove();
         removeEventListener("keydown", current.keys, true);
         crushing = null;
-        figma.notify("Couldn't read the layer", { timeout: 2000 });
+        figma.notify("无法读取该图层", { timeout: 2000 });
       }
       return;
     }
@@ -4392,14 +4392,14 @@ const PAGE_JS: &str = r##"(() => {
       current.home = { parent, index: parent.children.indexOf(source) };
       try {
         current.wrap = figma.group([source], parent, current.home.index);
-        current.wrap.name = `Bitcrush · ${plainName(source.name)}`;
+        current.wrap.name = `位深破碎 · ${plainName(source.name)}`;
       } catch {
         current.wrap = null;
       }
     }
     if (!current.result) {
       current.result = figma.createRectangle();
-      current.result.name = `${source.name} bitcrushed`;
+      current.result.name = `${source.name} 位深破碎`;
       const holder = source.parent;
       holder.insertChild(holder.children.indexOf(source) + 1, current.result);
       if ("layoutMode" in holder && holder.layoutMode !== "NONE") current.result.layoutPositioning = "ABSOLUTE";
@@ -4452,7 +4452,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       if (crushing === current) closeBitcrush(current, false);
       if (current.run) throw error;
-      current.figma.notify("Couldn't make the effect", { timeout: 2000 });
+      current.figma.notify("无法生成效果", { timeout: 2000 });
     }
   };
 
@@ -4475,7 +4475,7 @@ const PAGE_JS: &str = r##"(() => {
       if (!result || result.removed) {
         const parent = source.parent;
         result = figma.group([source, current.result], parent, parent.children.indexOf(source));
-        result.name = `Bitcrush · ${plainName(source.name)}`;
+        result.name = `位深破碎 · ${plainName(source.name)}`;
       }
       source.setSharedPluginData(PLUGIN, ROLE, "source");
       result.setSharedPluginData(PLUGIN, BITCRUSH, JSON.stringify(settings));
@@ -4497,7 +4497,7 @@ const PAGE_JS: &str = r##"(() => {
       if (holder && !holder.removed && holder.type === "GROUP") figma.ungroup(holder);
       if (!source.removed) source.remove();
       fitHolder(holder);
-      image.name = image.name.replace(/ bitcrushed$/, "");
+      image.name = image.name.replace(/ (?:位深破碎|bitcrushed)$/, "");
       figma.currentPage.selection = [image];
     }
     // The layer pictures load on goes before the commit, so its removal
@@ -5171,7 +5171,7 @@ const PAGE_JS: &str = r##"(() => {
       color: (key, label) => {
         const { swatch, paint } = colorSwatch(() => s[key], (value) => change(key, value), label);
         const hex = element("input", { type: "text", spellcheck: false, maxLength: 7 });
-        hex.setAttribute("aria-label", `${label}, hex`);
+        hex.setAttribute("aria-label", `${label}，十六进制`);
         hex.addEventListener("change", () => {
           const parsed = parseHex(hex.value);
           if (parsed) change(key, parsed);
@@ -5185,8 +5185,8 @@ const PAGE_JS: &str = r##"(() => {
         });
         return element("div", { className: "row" }, element("span", { className: "label", textContent: label }), element("div", { className: "color-field" }, swatch, hex));
       },
-      shuffle: (key, label = "Random seed") => {
-        const button = element("button", { type: "button", className: "chip", textContent: "Shuffle" });
+      shuffle: (key, label = "随机种子") => {
+        const button = element("button", { type: "button", className: "chip", textContent: "随机" });
         button.addEventListener("click", () => change(key, Math.floor(Math.random() * 65536)));
         button.style.gridColumn = "span 2";
         button.style.justifySelf = "start";
@@ -5221,14 +5221,14 @@ const PAGE_JS: &str = r##"(() => {
     editable.addEventListener("change", () => change("editable", editable.checked));
     const crop = element("input", { type: "checkbox" });
     crop.addEventListener("change", () => change("crop", crop.checked));
-    const result = element("section", {}, ...(spec.grows ? [checkRow("Crop to bounds", crop, "Cut off what the effect spreads past the layer's own bounds")] : []), checkRow("Keep editable", editable, `The original kept, hidden, in a group ${spec.name} can change later`));
-    const reset = element("button", { type: "button", className: "link", textContent: "Reset" });
+    const result = element("section", {}, ...(spec.grows ? [checkRow("裁剪至边界", crop, "裁掉超出原图层边界的效果部分")] : []), checkRow("保持可编辑", editable, `将原图层隐藏保留在编组中，便于后续由${spec.name}修改`));
+    const reset = element("button", { type: "button", className: "link", textContent: "重置" });
     reset.addEventListener("click", () => pick(() => ({}), true));
     const scroll = element("div", { className: "scroll" }, ...[presets, ...sections].filter(Boolean), result, element("div", { className: "under" }, reset));
     const name = element("div", { className: "source", textContent: current.source.name });
-    const cancel = element("button", { type: "button", className: "button", textContent: "Cancel" });
+    const cancel = element("button", { type: "button", className: "button", textContent: "取消" });
     cancel.addEventListener("click", () => closeFilter(current, false));
-    const label = current.group ? "Update" : spec.verb;
+    const label = current.group ? "更新" : spec.verb;
     const go = element("button", { type: "button", className: "button primary", textContent: label });
     go.addEventListener("click", () => !current.busy && applyFilter(current));
     const footer = element("div", { className: "footer" }, name, element("div", { className: "actions" }, cancel, go));
@@ -5245,7 +5245,7 @@ const PAGE_JS: &str = r##"(() => {
     current.panel = {
       busy: (on) => {
         go.disabled = on;
-        go.textContent = on ? "Making…" : label;
+        go.textContent = on ? "生成中…" : label;
       },
       close: () => closes.forEach((fn) => fn()),
       show,
@@ -5555,7 +5555,7 @@ const PAGE_JS: &str = r##"(() => {
     if (repeating || disintegrating || crushing || filtering || filling || vectoring) return;
     const selected = figma.currentPage.selection;
     if (selected.length !== 1) {
-      figma.notify(selected.length ? `Select one layer for ${spec.name}` : `Select a layer for ${spec.name}`, { timeout: 2000 });
+      figma.notify(selected.length ? `请选择一个图层以应用${spec.name}` : `请先选择一个图层以应用${spec.name}`, { timeout: 2000 });
       return;
     }
     let group = edit ? filterOf(spec, selected[0]) : null;
@@ -5576,7 +5576,7 @@ const PAGE_JS: &str = r##"(() => {
       source = selected[0];
     }
     if (source.type === "SECTION" || !("exportAsync" in source)) {
-      figma.notify("Sections can't take effects", { timeout: 2000 });
+      figma.notify("分区不支持添加效果", { timeout: 2000 });
       return;
     }
     if (run) Object.assign(settings, structuredClone(run), { editable: true });
@@ -5608,7 +5608,7 @@ const PAGE_JS: &str = r##"(() => {
         removeEventListener("keydown", current.keys, true);
         stopFilterWorker(current);
         filtering = null;
-        if (!run) figma.notify("Couldn't read the layer", { timeout: 2000 });
+        if (!run) figma.notify("无法读取该图层", { timeout: 2000 });
       }
       if (run) throw error;
       return;
@@ -5681,7 +5681,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       if (filtering === current) closeFilter(current, false);
       if (current.run) throw error;
-      current.figma.notify("Couldn't make the effect", { timeout: 2000 });
+      current.figma.notify("无法生成效果", { timeout: 2000 });
     }
   };
 
@@ -5801,73 +5801,73 @@ const PAGE_JS: &str = r##"(() => {
     ["stucki", "Stucki"],
     ["burkes", "Burkes"],
     ["sierra", "Sierra"],
-    ["sierra2", "Two-row Sierra"],
+    ["sierra2", "双行 Sierra"],
     ["sierraLite", "Sierra Lite"],
-    ["bayer2", "Bayer 2×2"],
-    ["bayer4", "Bayer 4×4"],
-    ["bayer8", "Bayer 8×8"],
-    ["cluster", "Clustered dots"],
-    ["random", "Random"],
-    ["threshold", "Threshold"],
+    ["bayer2", "拜耳 2×2"],
+    ["bayer4", "拜耳 4×4"],
+    ["bayer8", "拜耳 8×8"],
+    ["cluster", "聚集网点"],
+    ["random", "随机"],
+    ["threshold", "阈值"],
   ];
   const DITHER_PALETTES = [
-    ["mono", "Black and white"],
-    ["duo", "Two colors"],
-    ["gray", "Grays"],
-    ["green", "Handheld green"],
-    ["sepia", "Sepia"],
-    ["cga", "Cyan and magenta"],
-    ["color", "Posterized color"],
+    ["mono", "黑白"],
+    ["duo", "双色"],
+    ["gray", "灰度"],
+    ["green", "掌机绿"],
+    ["sepia", "复古棕"],
+    ["cga", "青与品红"],
+    ["color", "色调分离彩色"],
   ];
   pictureEffect({
     id: "dither",
     // Cells at least three pixels across, so the pattern is the one applied
     detail: (s) => 3 / Math.max(0.1, s.pixelSize),
     thumb: { sample: "orbOnBlack", backdrop: "stage", blend: "lighten", settings: { palette: "duo", pixelSize: 2.5, ink: "#000000", paper: "#f6f2ea" } },
-    name: "Dither",
-    about: "Error diffusion, Bayer and more, in a palette",
+    name: "抖动",
+    about: "使用调色板进行误差扩散、拜耳等抖动处理",
     icon: DITHER_ICON,
-    verb: "Dither",
+    verb: "应用抖动",
     sharp: true,
     defaults: { algorithm: "floyd", palette: "mono", levels: 4, pixelSize: 2, strength: 100, serpentine: true, brightness: 0, contrast: 100, gamma: 1, ink: "#1a1a2e", paper: "#f4efe1", seed: 7, editable: true },
     presets: [
-      ["Classic", () => ({})],
+      ["经典", () => ({})],
       ["Atkinson", () => ({ algorithm: "atkinson", pixelSize: 1.5, contrast: 115 })],
-      ["Bayer", () => ({ algorithm: "bayer4", pixelSize: 3 })],
-      ["Handheld", () => ({ algorithm: "bayer4", palette: "green", pixelSize: 3, contrast: 110 })],
-      ["Newsprint", () => ({ algorithm: "cluster", palette: "duo", pixelSize: 1.5, ink: "#222222", paper: "#ece6d6" })],
-      ["Retro color", () => ({ algorithm: "floyd", palette: "color", levels: 3, pixelSize: 3 })],
+      ["拜耳", () => ({ algorithm: "bayer4", pixelSize: 3 })],
+      ["掌机", () => ({ algorithm: "bayer4", palette: "green", pixelSize: 3, contrast: 110 })],
+      ["新闻纸", () => ({ algorithm: "cluster", palette: "duo", pixelSize: 1.5, ink: "#222222", paper: "#ece6d6" })],
+      ["复古彩色", () => ({ algorithm: "floyd", palette: "color", levels: 3, pixelSize: 3 })],
       ["CGA", () => ({ algorithm: "bayer8", palette: "cga", pixelSize: 3 })],
     ],
     limits: { pixelSize: [0.25, 400], levels: [2, 16], strength: [0, 200], brightness: [-100, 100], contrast: [0, 400], gamma: [0.1, 5] },
-    summary: (s) => `${DITHER_ALGORITHMS.find(([value]) => value === s.algorithm)?.[1] ?? "Dither"} · ${s.pixelSize}pt`,
+    summary: (s) => `${DITHER_ALGORITHMS.find(([value]) => value === s.algorithm)?.[1] ?? "抖动"} · ${s.pixelSize}pt`,
     panel: (ui) => {
       const { s } = ui;
       const diffusing = () => !/^(bayer|cluster|random|threshold)/.test(s.algorithm);
       const levelled = () => s.palette === "gray" || s.palette === "color";
       return [
         ui.section(
-          "Dither",
-          ui.select("algorithm", "Algorithm", DITHER_ALGORITHMS),
+          "抖动",
+          ui.select("algorithm", "算法", DITHER_ALGORITHMS),
           ui.sliders([
-            ["pixelSize", "Pixel size", "pt", (u) => ({ min: 0.5, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
-            ["strength", "Strength", "%", () => ({ min: 0, max: 200, middle: 100 })],
+            ["pixelSize", "像素大小", "pt", (u) => ({ min: 0.5, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
+            ["strength", "强度", "%", () => ({ min: 0, max: 200, middle: 100 })],
           ]),
-          ui.when(ui.check("serpentine", "Serpentine", "Each row the other way from the last, which breaks up the diffusion's worms"), diffusing),
+          ui.when(ui.check("serpentine", "蛇形扫描", "每行反向扫描，减少误差扩散产生的条纹"), diffusing),
           ui.when(ui.shuffle("seed"), () => s.algorithm === "random"),
         ),
         ui.section(
-          "Palette",
-          ui.select("palette", "Colors", DITHER_PALETTES),
-          ui.when(ui.sliders([["levels", "Levels", "", () => ({ min: 2, max: 16 })]]), levelled),
-          ui.when(element("div", {}, ui.color("ink", "Ink"), ui.color("paper", "Paper")), () => s.palette === "duo"),
+          "调色板",
+          ui.select("palette", "色彩", DITHER_PALETTES),
+          ui.when(ui.sliders([["levels", "色阶数", "", () => ({ min: 2, max: 16 })]]), levelled),
+          ui.when(element("div", {}, ui.color("ink", "油墨"), ui.color("paper", "纸张")), () => s.palette === "duo"),
         ),
         ui.section(
-          "Tone",
+          "色调",
           ui.sliders([
-            ["brightness", "Brightness", "", () => ({ min: -100, max: 100 })],
-            ["contrast", "Contrast", "%", () => ({ min: 0, max: 300, middle: 100 })],
-            ["gamma", "Gamma", "", () => ({ min: 0.2, max: 3, middle: 1, digits: 2 })],
+            ["brightness", "亮度", "", () => ({ min: -100, max: 100 })],
+            ["contrast", "对比度", "%", () => ({ min: 0, max: 300, middle: 100 })],
+            ["gamma", "伽马", "", () => ({ min: 0.2, max: 3, middle: 1, digits: 2 })],
           ]),
         ),
       ];
@@ -6066,53 +6066,53 @@ const PAGE_JS: &str = r##"(() => {
   };
   PIXEL_HELPERS.halftoneCoverage = halftoneCoverage;
   const HALFTONE_SHAPES = [
-    ["dot", "Dots"],
-    ["line", "Lines"],
-    ["square", "Squares"],
-    ["diamond", "Diamonds"],
-    ["cross", "Crosses"],
+    ["dot", "圆点"],
+    ["line", "线条"],
+    ["square", "方块"],
+    ["diamond", "菱形"],
+    ["cross", "十字"],
   ];
   pictureEffect({
     id: "halftone",
     // Cells at least eight pixels across, so dots keep their shape
     detail: (s) => 8 / Math.max(0.1, s.cell),
     thumb: { sample: "orbOnBlack", backdrop: "stage", blend: "lighten", settings: { mode: "cmyk", cell: 6 } },
-    name: "Halftone",
-    about: "Print it in dots, lines or four inks",
+    name: "半调",
+    about: "以网点、线条或四色油墨印制图像",
     icon: HALFTONE_ICON,
-    verb: "Halftone",
+    verb: "应用半调",
     defaults: { mode: "mono", shape: "dot", cell: 6, angle: 45, size: 100, softness: 30, brightness: 0, contrast: 100, ink: "#111111", paper: "#ffffff", showPaper: true, editable: true },
     presets: [
-      ["Dots", () => ({})],
-      ["Comic", () => ({ mode: "cmyk", cell: 5, angle: 15, contrast: 120 })],
-      ["Lines", () => ({ shape: "line", cell: 4, angle: 30 })],
-      ["Newspaper", () => ({ cell: 3, angle: 45, ink: "#222222", paper: "#efe9db", contrast: 110 })],
-      ["Pop", () => ({ cell: 12, angle: 0, ink: "#e4002b", paper: "#ffe14d", contrast: 130 })],
-      ["Crosses", () => ({ shape: "cross", cell: 8, angle: 0 })],
+      ["网点", () => ({})],
+      ["漫画", () => ({ mode: "cmyk", cell: 5, angle: 15, contrast: 120 })],
+      ["线条", () => ({ shape: "line", cell: 4, angle: 30 })],
+      ["报纸", () => ({ cell: 3, angle: 45, ink: "#222222", paper: "#efe9db", contrast: 110 })],
+      ["波普", () => ({ cell: 12, angle: 0, ink: "#e4002b", paper: "#ffe14d", contrast: 130 })],
+      ["十字", () => ({ shape: "cross", cell: 8, angle: 0 })],
     ],
     limits: { cell: [1, 1000], angle: [-360, 360], size: [0, 400], softness: [0, 100], brightness: [-100, 100], contrast: [0, 400] },
     summary: (s) => `${s.mode === "cmyk" ? "CMYK" : HALFTONE_SHAPES.find(([value]) => value === s.shape)?.[1]} · ${s.cell}pt`,
     panel: (ui) => [
       ui.section(
-        "Screen",
-        ui.segments("mode", "Inks", [
-          ["mono", "One ink"],
-          ["cmyk", "CMYK", "Cyan, magenta, yellow and black, each on its own angle"],
+        "网屏",
+        ui.segments("mode", "油墨", [
+          ["mono", "单色油墨"],
+          ["cmyk", "CMYK", "青、品红、黄、黑四色分别按独立角度套印"],
         ]),
-        ui.select("shape", "Shape", HALFTONE_SHAPES),
+        ui.select("shape", "形状", HALFTONE_SHAPES),
         ui.sliders([
-          ["cell", "Cell size", "pt", (u) => ({ min: 1, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
-          ["angle", "Angle", "°", () => ({ min: -90, max: 90 })],
-          ["size", "Dot size", "%", () => ({ min: 0, max: 200, middle: 100 })],
-          ["softness", "Softness", "%", () => ({ min: 0, max: 100 })],
+          ["cell", "网点间距", "pt", (u) => ({ min: 1, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
+          ["angle", "角度", "°", () => ({ min: -90, max: 90 })],
+          ["size", "网点大小", "%", () => ({ min: 0, max: 200, middle: 100 })],
+          ["softness", "柔和度", "%", () => ({ min: 0, max: 100 })],
         ]),
       ),
-      ui.section("Colors", ui.when(ui.color("ink", "Ink"), () => ui.s.mode === "mono"), ui.color("paper", "Paper"), ui.check("showPaper", "Show paper", "Paper under the ink, or only the ink, the rest left clear")),
+      ui.section("颜色", ui.when(ui.color("ink", "油墨"), () => ui.s.mode === "mono"), ui.color("paper", "纸张"), ui.check("showPaper", "显示纸底", "在油墨下方显示纸张底色，关闭则仅保留油墨")),
       ui.section(
-        "Tone",
+        "色调",
         ui.sliders([
-          ["brightness", "Brightness", "", () => ({ min: -100, max: 100 })],
-          ["contrast", "Contrast", "%", () => ({ min: 0, max: 300, middle: 100 })],
+          ["brightness", "亮度", "", () => ({ min: -100, max: 100 })],
+          ["contrast", "对比度", "%", () => ({ min: 0, max: 300, middle: 100 })],
         ]),
       ),
     ],
@@ -6217,50 +6217,50 @@ const PAGE_JS: &str = r##"(() => {
     detail: (s) => 6 / Math.max(0.1, s.spacing),
     handles: [{ x: "centerX", y: "centerY", when: (s) => s.mode === "rings" }],
     thumb: { sample: "orbOnWhite", backdrop: "stage", blend: "lighten", clip: "orb", settings: { mode: "waves", spacing: 7, ink: "#f6f2ea", paper: "#000000" } },
-    name: "Modulate",
-    about: "Draw it in lines, waves or rings",
+    name: "调制",
+    about: "以线条、波浪或圆环描绘图像",
     icon: MODULATE_ICON,
-    verb: "Modulate",
+    verb: "应用调制",
     defaults: { mode: "lines", spacing: 5, angle: 0, weight: 90, amplitude: 60, frequency: 0.5, centerX: 50, centerY: 50, softness: 30, brightness: 0, contrast: 100, ink: "#111111", paper: "#ffffff", showPaper: true, editable: true },
     presets: [
-      ["Lines", () => ({})],
-      ["Engraving", () => ({ spacing: 3, angle: 30, weight: 100, contrast: 120 })],
-      ["Waves", () => ({ mode: "waves", spacing: 6, amplitude: 70, frequency: 0.6, weight: 70 })],
-      ["Signal", () => ({ mode: "waves", spacing: 4, amplitude: 90, frequency: 1.4, weight: 50, ink: "#39ff7a", paper: "#06140b" })],
-      ["Rings", () => ({ mode: "rings", spacing: 5 })],
+      ["线条", () => ({})],
+      ["版画", () => ({ spacing: 3, angle: 30, weight: 100, contrast: 120 })],
+      ["波浪", () => ({ mode: "waves", spacing: 6, amplitude: 70, frequency: 0.6, weight: 70 })],
+      ["信号", () => ({ mode: "waves", spacing: 4, amplitude: 90, frequency: 1.4, weight: 50, ink: "#39ff7a", paper: "#06140b" })],
+      ["圆环", () => ({ mode: "rings", spacing: 5 })],
     ],
     limits: { spacing: [1, 1000], angle: [-360, 360], weight: [1, 200], amplitude: [0, 400], frequency: [0.02, 20], centerX: [-200, 300], centerY: [-200, 300], softness: [0, 100], brightness: [-100, 100], contrast: [0, 400] },
-    summary: (s) => `${s.mode === "waves" ? "Waves" : s.mode === "rings" ? "Rings" : "Lines"} · ${s.spacing}pt`,
+    summary: (s) => `${s.mode === "waves" ? "波浪" : s.mode === "rings" ? "圆环" : "线条"} · ${s.spacing}pt`,
     panel: (ui) => {
       const { s } = ui;
       return [
         ui.section(
-          "Lines",
-          ui.segments("mode", "Draw as", [
-            ["lines", "Lines"],
-            ["waves", "Waves"],
-            ["rings", "Rings"],
+          "线条",
+          ui.segments("mode", "绘制方式", [
+            ["lines", "线条"],
+            ["waves", "波浪"],
+            ["rings", "圆环"],
           ]),
           ui.sliders([
-            ["spacing", "Spacing", "pt", (u) => ({ min: 1, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
-            ["weight", "Weight", "%", () => ({ min: 5, max: 150, middle: 90 })],
-            ["softness", "Softness", "%", () => ({ min: 0, max: 100 })],
+            ["spacing", "间距", "pt", (u) => ({ min: 1, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
+            ["weight", "粗细", "%", () => ({ min: 5, max: 150, middle: 90 })],
+            ["softness", "柔和度", "%", () => ({ min: 0, max: 100 })],
           ]),
-          ui.when(ui.sliders([["angle", "Angle", "°", () => ({ min: -90, max: 90 })]]), () => s.mode !== "rings"),
+          ui.when(ui.sliders([["angle", "角度", "°", () => ({ min: -90, max: 90 })]]), () => s.mode !== "rings"),
           ui.when(
             ui.sliders([
-              ["amplitude", "Amplitude", "%", () => ({ min: 0, max: 200 })],
-              ["frequency", "Frequency", "", () => ({ min: 0.05, max: 4, shape: "curve", digits: 2 })],
+              ["amplitude", "振幅", "%", () => ({ min: 0, max: 200 })],
+              ["frequency", "频率", "", () => ({ min: 0.05, max: 4, shape: "curve", digits: 2 })],
             ]),
             () => s.mode === "waves",
           ),
         ),
-        ui.section("Colors", ui.color("ink", "Ink"), ui.color("paper", "Paper"), ui.check("showPaper", "Show paper", "Paper under the lines, or only the lines, the rest left clear")),
+        ui.section("颜色", ui.color("ink", "油墨"), ui.color("paper", "纸张"), ui.check("showPaper", "显示纸底", "在线条下方显示纸张底色，关闭则仅保留线条")),
         ui.section(
-          "Tone",
+          "色调",
           ui.sliders([
-            ["brightness", "Brightness", "", () => ({ min: -100, max: 100 })],
-            ["contrast", "Contrast", "%", () => ({ min: 0, max: 300, middle: 100 })],
+            ["brightness", "亮度", "", () => ({ min: -100, max: 100 })],
+            ["contrast", "对比度", "%", () => ({ min: 0, max: 300, middle: 100 })],
           ]),
         ),
       ];
@@ -6335,45 +6335,45 @@ const PAGE_JS: &str = r##"(() => {
   // center, more toward the edges, as a lens does, or all one way
   const CHROMATIC_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><circle ${STROKE} cx="10" cy="12" r="5.5"/><circle ${STROKE} cx="14" cy="12" r="5.5"/></svg>`;
   const FRINGES = [
-    ["rb", "Red and blue"],
-    ["rc", "Red and cyan"],
-    ["gm", "Green and magenta"],
-    ["spectrum", "Spectrum"],
+    ["rb", "红与蓝"],
+    ["rc", "红与青"],
+    ["gm", "绿与品红"],
+    ["spectrum", "光谱"],
   ];
   pictureEffect({
     id: "chromatic",
     grows: true,
     handles: [{ x: "centerX", y: "centerY", when: (s) => s.mode === "lens" }],
     thumb: { sample: "rings", backdrop: "stage", settings: { amount: 10 } },
-    name: "Chromatic Aberration",
-    about: "Split its colors as a lens does",
+    name: "色差",
+    about: "模拟镜头色散分离色彩通道",
     icon: CHROMATIC_ICON,
-    verb: "Split",
+    verb: "应用色差",
     defaults: { mode: "lens", fringe: "rb", amount: 4, angle: 0, centerX: 50, centerY: 50, falloff: 1.5, editable: true },
     presets: [
-      ["Lens", () => ({})],
-      ["Subtle", () => ({ amount: 1.5 })],
-      ["Strong", (u) => ({ amount: upTo(u, 0.03, 8), falloff: 1 })],
-      ["Shift", () => ({ mode: "shift", amount: 3, fringe: "rc" })],
-      ["Spectrum", (u) => ({ fringe: "spectrum", amount: upTo(u, 0.025, 6) })],
+      ["镜头", () => ({})],
+      ["轻微", () => ({ amount: 1.5 })],
+      ["强烈", (u) => ({ amount: upTo(u, 0.03, 8), falloff: 1 })],
+      ["平移", () => ({ mode: "shift", amount: 3, fringe: "rc" })],
+      ["光谱", (u) => ({ fringe: "spectrum", amount: upTo(u, 0.025, 6) })],
     ],
     limits: { amount: [0, 2000], angle: [-360, 360], centerX: [-200, 300], centerY: [-200, 300], falloff: [0.2, 6] },
-    summary: (s) => `${s.mode === "shift" ? "Shift" : "Lens"} · ${s.amount}pt`,
+    summary: (s) => `${s.mode === "shift" ? "平移" : "镜头"} · ${s.amount}pt`,
     panel: (ui) => {
       const { s } = ui;
       return [
         ui.section(
-          "Aberration",
-          ui.segments("mode", "Split", [
-            ["lens", "From a center", "Out from a center, more toward the edges, as a lens"],
-            ["shift", "One way"],
+          "色差",
+          ui.segments("mode", "分离方式", [
+            ["lens", "中心发散", "从中心向外发散，边缘色散更明显"],
+            ["shift", "单向平移"],
           ]),
-          ui.select("fringe", "Colors", FRINGES),
-          ui.sliders([["amount", "Amount", "pt", (u) => ({ min: 0, max: upTo(u, 0.08, 20), shape: "curve", digits: 1 })]]),
-          ui.when(ui.sliders([["angle", "Angle", "°", () => ({ min: -180, max: 180 })]]), () => s.mode === "shift"),
+          ui.select("fringe", "色彩", FRINGES),
+          ui.sliders([["amount", "强度", "pt", (u) => ({ min: 0, max: upTo(u, 0.08, 20), shape: "curve", digits: 1 })]]),
+          ui.when(ui.sliders([["angle", "角度", "°", () => ({ min: -180, max: 180 })]]), () => s.mode === "shift"),
           ui.when(
             ui.sliders([
-              ["falloff", "Falloff", "", () => ({ min: 0.2, max: 4, middle: 1, digits: 2 })],
+              ["falloff", "衰减", "", () => ({ min: 0.2, max: 4, middle: 1, digits: 2 })],
             ]),
             () => s.mode === "lens",
           ),
@@ -6467,29 +6467,29 @@ const PAGE_JS: &str = r##"(() => {
     id: "fisheye",
     handles: [{ x: "centerX", y: "centerY", radius: "radius" }],
     thumb: { sample: "checks", settings: { strength: 80 } },
-    name: "Fisheye",
-    about: "Bulge or pinch it as a lens",
+    name: "鱼眼",
+    about: "如镜头般鼓胀或挤压画面",
     icon: FISHEYE_ICON,
-    verb: "Warp",
+    verb: "应用鱼眼",
     defaults: { strength: 60, radius: 100, zoom: 100, centerX: 50, centerY: 50, circle: false, editable: true },
     presets: [
-      ["Fisheye", () => ({})],
-      ["Lens circle", () => ({ strength: 80, circle: true })],
-      ["Bulge", () => ({ strength: 45, radius: 55 })],
-      ["Pinch", () => ({ strength: -60, radius: 70 })],
-      ["Peephole", () => ({ strength: 95, circle: true, zoom: 115 })],
+      ["鱼眼", () => ({})],
+      ["镜头圆框", () => ({ strength: 80, circle: true })],
+      ["凸起", () => ({ strength: 45, radius: 55 })],
+      ["挤压", () => ({ strength: -60, radius: 70 })],
+      ["猫眼", () => ({ strength: 95, circle: true, zoom: 115 })],
     ],
     limits: { strength: [-100, 100], radius: [1, 1000], zoom: [10, 1000], centerX: [-200, 300], centerY: [-200, 300] },
-    summary: (s) => `${s.strength < 0 ? "Pinch" : "Bulge"} · ${Math.abs(s.strength)}%`,
+    summary: (s) => `${s.strength < 0 ? "挤压" : "凸起"} · ${Math.abs(s.strength)}%`,
     panel: (ui) => [
       ui.section(
-        "Lens",
+        "镜头",
         ui.sliders([
-          ["strength", "Strength", "%", () => ({ min: -100, max: 100 })],
-          ["radius", "Radius", "%", () => ({ min: 5, max: 200, middle: 100 })],
-          ["zoom", "Zoom", "%", () => ({ min: 25, max: 400, middle: 100 })],
+          ["strength", "强度", "%", () => ({ min: -100, max: 100 })],
+          ["radius", "半径", "%", () => ({ min: 5, max: 200, middle: 100 })],
+          ["zoom", "缩放", "%", () => ({ min: 25, max: 400, middle: 100 })],
         ]),
-        ui.check("circle", "Lens circle", "Only what's in the lens's circle, the rest left clear"),
+        ui.check("circle", "镜头圆框", "仅保留镜头圆形区域内画面，其余透明"),
       ),
     ],
     process: (image, s) => {
@@ -6538,20 +6538,20 @@ const PAGE_JS: &str = r##"(() => {
   // size
   const LIQUIFY_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M12 12.5a1 1 0 1 1 1-1.5 2.5 2.5 0 0 1-2.5 3.5A3.5 3.5 0 0 1 7 11a5 5 0 0 1 5-5 6 6 0 0 1 6 6 7 7 0 0 1-7 7"/></svg>`;
   const LIQUIFY_MODES = [
-    ["none", "None, brushes only"],
-    ["twirl", "Twirl"],
-    ["pinch", "Pinch"],
-    ["ripple", "Ripple"],
-    ["zigzag", "Zigzag"],
-    ["wave", "Wave"],
+    ["none", "无，仅使用画笔"],
+    ["twirl", "旋转"],
+    ["pinch", "挤压"],
+    ["ripple", "水波"],
+    ["zigzag", "锯齿波"],
+    ["wave", "波浪"],
   ];
   const brushIcon = (paths) => `<svg width="24" height="24" fill="none" viewBox="0 0 24 24">${paths}</svg>`;
   const BRUSH_TOOLS = [
-    ["push", "Push: drag to push it along", brushIcon(`<circle ${STROKE} cx="7.5" cy="12" r="2.5"/><path ${STROKE} d="M11 12h7.5m-3-3 3 3-3 3"/>`)],
-    ["twirl", "Twirl: hold or drag to turn it, with Alt the other way", brushIcon(`<path ${STROKE} d="M12 12.5a1 1 0 1 1 1-1.5 2.5 2.5 0 0 1-2.5 3.5A3.5 3.5 0 0 1 7 11a5 5 0 0 1 5-5 6 6 0 0 1 6 6 7 7 0 0 1-7 7"/>`)],
-    ["pinch", "Pinch: hold or drag to pull it in, with Alt to puff it out", brushIcon(`<path ${STROKE} d="m5.5 5.5 4 4m0-3v3h-3m12-4-4 4m0-3v3h3m-12 9 4-4m0 3v-3h-3m12 4-4-4m0 3v-3h3"/>`)],
-    ["bloat", "Bloat: hold or drag to puff it out, with Alt to pull it in", brushIcon(`<path ${STROKE} d="m9.5 9.5-4-4m0 3v-3h3m6 4 4-4m0 3v-3h-3m-6 9-4 4m0-3v3h3m6-4 4 4m0-3v3h-3"/>`)],
-    ["restore", "Restore: brush it back as it was", brushIcon(`<path ${STROKE} d="M6.5 9.5a6 6 0 1 1 0 5"/><path ${STROKE} d="M6.5 5.5v4h4"/>`)],
+    ["push", "推移：拖动以推移像素", brushIcon(`<circle ${STROKE} cx="7.5" cy="12" r="2.5"/><path ${STROKE} d="M11 12h7.5m-3-3 3 3-3 3"/>`)],
+    ["twirl", "旋转：按住或拖动旋转像素，按住 Alt 反向", brushIcon(`<path ${STROKE} d="M12 12.5a1 1 0 1 1 1-1.5 2.5 2.5 0 0 1-2.5 3.5A3.5 3.5 0 0 1 7 11a5 5 0 0 1 5-5 6 6 0 0 1 6 6 7 7 0 0 1-7 7"/>`)],
+    ["pinch", "褶皱：按住或拖动向内收缩，按住 Alt 向外膨胀", brushIcon(`<path ${STROKE} d="m5.5 5.5 4 4m0-3v3h-3m12-4-4 4m0-3v3h3m-12 9 4-4m0 3v-3h-3m12 4-4-4m0 3v-3h3"/>`)],
+    ["bloat", "膨胀：按住或拖动向外膨胀，按住 Alt 向内收缩", brushIcon(`<path ${STROKE} d="m9.5 9.5-4-4m0 3v-3h3m6 4 4-4m0 3v-3h-3m-6 9-4 4m0-3v3h3m6-4 4 4m0-3v3h-3"/>`)],
+    ["restore", "还原：涂抹恢复原状", brushIcon(`<path ${STROKE} d="M6.5 9.5a6 6 0 1 1 0 5"/><path ${STROKE} d="M6.5 5.5v4h4"/>`)],
   ];
   const UNDO_ICON = brushIcon(`<path ${STROKE} d="M8.5 9.5h6.5a3.5 3.5 0 0 1 0 7h-5"/><path ${STROKE} d="m11 6.5-3 3 3 3"/>`);
   const CLEAR_ICON = brushIcon(`<path ${STROKE} d="M6.5 8.5h11M10 8.5V6.5h4v2m-6 0 .7 9.1a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-9.1"/>`);
@@ -6564,11 +6564,11 @@ const PAGE_JS: &str = r##"(() => {
     root.setAttribute("data-fullscreen-prevent-event-capture", "true");
     const strip = root.appendChild(element("div"));
     strip.setAttribute("role", "toolbar");
-    strip.setAttribute("aria-label", "Liquify brushes");
+    strip.setAttribute("aria-label", "液化画笔");
     const tip = (node, text) => Object.assign(node.dataset, { tooltip: text, tooltipType: "text", tooltipShowAbove: "true" });
     const tools = strip.appendChild(element("div", { className: "group" }));
     tools.setAttribute("role", "radiogroup");
-    tools.setAttribute("aria-label", "Brush");
+    tools.setAttribute("aria-label", "画笔");
     for (const [value, name, svg] of BRUSH_TOOLS) {
       const button = tools.appendChild(element("button", { type: "button", className: "icon", innerHTML: svg }));
       button.setAttribute("role", "radio");
@@ -6580,8 +6580,8 @@ const PAGE_JS: &str = r##"(() => {
     strip.append(element("span", { className: "divider" }));
     // Fields, whose labels drag to change them, as Figma's do
     for (const [key, label, text, min, max, per] of [
-      ["brushSize", "Size", "Brush size, in points, [ and ] to change it", 1, 4000, 1],
-      ["brushStrength", "Strength", "Brush strength, in percent", 1, 100, 2],
+      ["brushSize", "大小", "画笔大小（pt），按 [ 和 ] 调整", 1, 4000, 1],
+      ["brushStrength", "强度", "画笔强度（%）", 1, 100, 2],
     ]) {
       const field = strip.appendChild(element("label", { className: "field" }));
       tip(field, text);
@@ -6605,8 +6605,8 @@ const PAGE_JS: &str = r##"(() => {
     }
     strip.append(element("span", { className: "divider" }));
     for (const [svg, text, act] of [
-      [UNDO_ICON, "Undo stroke", () => ui.change("strokes", s.strokes.slice(0, -1))],
-      [CLEAR_ICON, "Clear strokes", () => ui.change("strokes", [])],
+      [UNDO_ICON, "撤销笔画", () => ui.change("strokes", s.strokes.slice(0, -1))],
+      [CLEAR_ICON, "清除笔画", () => ui.change("strokes", [])],
     ]) {
       const button = strip.appendChild(element("button", { type: "button", className: "icon", innerHTML: svg }));
       button.setAttribute("aria-label", text);
@@ -6616,8 +6616,8 @@ const PAGE_JS: &str = r##"(() => {
     }
     strip.append(element("span", { className: "divider" }));
     const finish = strip.appendChild(element("button", { type: "button", className: "icon done", innerHTML: DONE_ICON }));
-    finish.setAttribute("aria-label", "Done painting");
-    tip(finish, "Done painting");
+    finish.setAttribute("aria-label", "完成绘制");
+    tip(finish, "完成绘制");
     finish.addEventListener("click", done);
     return root;
   };
@@ -6648,14 +6648,14 @@ const PAGE_JS: &str = r##"(() => {
         },
       });
     });
-    const undo = element("button", { type: "button", className: "chip", textContent: "Undo stroke" });
+    const undo = element("button", { type: "button", className: "chip", textContent: "撤销笔画" });
     undo.addEventListener("click", () => ui.change("strokes", s.strokes.slice(0, -1)));
-    const clear = element("button", { type: "button", className: "chip", textContent: "Clear" });
+    const clear = element("button", { type: "button", className: "chip", textContent: "清除" });
     clear.addEventListener("click", () => ui.change("strokes", []));
     const count = element("span", { className: "label" });
     ui.onShow(() => {
-      paint.textContent = current.painting ? "Stop painting" : "Paint on canvas";
-      count.textContent = s.strokes.length ? `${s.strokes.length} ${s.strokes.length === 1 ? "stroke" : "strokes"}` : "No strokes yet";
+      paint.textContent = current.painting ? "停止绘制" : "在画布上涂抹";
+      count.textContent = s.strokes.length ? `${s.strokes.length} 笔` : "尚无笔画";
       undo.disabled = clear.disabled = !s.strokes.length;
     });
     const chips = element("div", { className: "chips" }, undo, clear);
@@ -6664,7 +6664,7 @@ const PAGE_JS: &str = r##"(() => {
     strokes.style.gridTemplateColumns = "1fr auto";
     strokes.style.marginTop = "8px";
     paint.style.width = "100%";
-    return ui.section("Brushes", paint, strokes);
+    return ui.section("画笔", paint, strokes);
   };
   pictureEffect({
     id: "liquify",
@@ -6672,45 +6672,45 @@ const PAGE_JS: &str = r##"(() => {
     handles: [{ x: "centerX", y: "centerY", radius: "radius", when: (s) => s.mode !== "wave" && s.mode !== "none" }],
     keep: ["strokes", "brushTool", "brushSize", "brushStrength"],
     thumb: { sample: "bands", settings: { twirl: 240 } },
-    name: "Liquify",
-    about: "Twirl, pinch, ripple or wave it, or brush it around",
+    name: "液化",
+    about: "旋转、挤压、波纹扭曲，或直接用画笔涂抹变形",
     icon: LIQUIFY_ICON,
-    verb: "Warp",
+    verb: "应用液化",
     defaults: { mode: "twirl", twirl: 180, pinch: 50, amplitude: 6, wavelength: 24, angle: 0, radius: 100, centerX: 50, centerY: 50, strokes: [], brushTool: "push", brushSize: 40, brushStrength: 50, editable: true },
     presets: [
-      ["Twirl", () => ({})],
-      ["Whirlpool", () => ({ twirl: 540, radius: 80 })],
-      ["Pinch", () => ({ mode: "pinch", pinch: 60 })],
-      ["Puff", () => ({ mode: "pinch", pinch: -60 })],
-      ["Pond", () => ({ mode: "ripple", amplitude: 4, wavelength: 16 })],
-      ["Zigzag", () => ({ mode: "zigzag", amplitude: 10, wavelength: 20 })],
-      ["Wave", () => ({ mode: "wave", amplitude: 8, wavelength: 60 })],
-      ["Brushes only", () => ({ mode: "none" })],
+      ["旋转", () => ({})],
+      ["漩涡", () => ({ twirl: 540, radius: 80 })],
+      ["挤压", () => ({ mode: "pinch", pinch: 60 })],
+      ["膨胀", () => ({ mode: "pinch", pinch: -60 })],
+      ["涟漪", () => ({ mode: "ripple", amplitude: 4, wavelength: 16 })],
+      ["锯齿波", () => ({ mode: "zigzag", amplitude: 10, wavelength: 20 })],
+      ["波浪", () => ({ mode: "wave", amplitude: 8, wavelength: 60 })],
+      ["仅用画笔", () => ({ mode: "none" })],
     ],
     limits: { twirl: [-3600, 3600], pinch: [-100, 100], amplitude: [0, 1000], wavelength: [1, 4000], angle: [-360, 360], radius: [1, 1000], brushSize: [1, 4000], brushStrength: [1, 100] },
     summary: (s) => {
-      const warp = { twirl: `Twirl · ${s.twirl}°`, pinch: `${s.pinch < 0 ? "Puff" : "Pinch"} · ${Math.abs(s.pinch)}%`, ripple: `Ripple · ${s.amplitude}pt`, zigzag: `Zigzag · ${s.amplitude}pt`, wave: `Wave · ${s.amplitude}pt` }[s.mode];
-      const strokes = s.strokes?.length ? `${s.strokes.length} ${s.strokes.length === 1 ? "stroke" : "strokes"}` : "";
-      return [warp, strokes].filter(Boolean).join(" · ") || "Nothing yet";
+      const warp = { twirl: `旋转 · ${s.twirl}°`, pinch: `${s.pinch < 0 ? "膨胀" : "挤压"} · ${Math.abs(s.pinch)}%`, ripple: `水波 · ${s.amplitude}pt`, zigzag: `锯齿波 · ${s.amplitude}pt`, wave: `波浪 · ${s.amplitude}pt` }[s.mode];
+      const strokes = s.strokes?.length ? `${s.strokes.length} 笔` : "";
+      return [warp, strokes].filter(Boolean).join(" · ") || "暂无效果";
     },
     panel: (ui) => {
       const { s } = ui;
       const waving = () => ["ripple", "zigzag", "wave"].includes(s.mode);
       return [
         ui.section(
-          "Warp",
-          ui.select("mode", "Warp", LIQUIFY_MODES),
-          ui.when(ui.sliders([["twirl", "Angle", "°", () => ({ min: -720, max: 720 })]]), () => s.mode === "twirl"),
-          ui.when(ui.sliders([["pinch", "Amount", "%", () => ({ min: -100, max: 100 })]]), () => s.mode === "pinch"),
+          "扭曲",
+          ui.select("mode", "扭曲方式", LIQUIFY_MODES),
+          ui.when(ui.sliders([["twirl", "角度", "°", () => ({ min: -720, max: 720 })]]), () => s.mode === "twirl"),
+          ui.when(ui.sliders([["pinch", "强度", "%", () => ({ min: -100, max: 100 })]]), () => s.mode === "pinch"),
           ui.when(
             ui.sliders([
-              ["amplitude", "Amplitude", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
-              ["wavelength", "Wavelength", "pt", (u) => ({ min: 2, max: upTo(u, 0.5, 64), shape: "curve" })],
+              ["amplitude", "振幅", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
+              ["wavelength", "波长", "pt", (u) => ({ min: 2, max: upTo(u, 0.5, 64), shape: "curve" })],
             ]),
             waving,
           ),
-          ui.when(ui.sliders([["angle", "Angle", "°", () => ({ min: -180, max: 180 })]]), () => s.mode === "wave"),
-          ui.when(ui.sliders([["radius", "Radius", "%", () => ({ min: 5, max: 200, middle: 100 })]]), () => s.mode !== "wave" && s.mode !== "none"),
+          ui.when(ui.sliders([["angle", "角度", "°", () => ({ min: -180, max: 180 })]]), () => s.mode === "wave"),
+          ui.when(ui.sliders([["radius", "半径", "%", () => ({ min: 5, max: 200, middle: 100 })]]), () => s.mode !== "wave" && s.mode !== "none"),
         ),
         liquifyBrushes(ui),
       ];
@@ -7038,19 +7038,19 @@ const PAGE_JS: &str = r##"(() => {
   };
   Object.assign(PIXEL_HELPERS, { noiseAt, patternAt, mapGrays });
   const DISPLACE_MAPS = [
-    ["noise", "Noise"],
-    ["turbulence", "Turbulence"],
-    ["cells", "Cells"],
-    ["marble", "Marble"],
-    ["waves", "Waves"],
-    ["self", "Its own tones"],
-    ["image", "An image"],
+    ["noise", "噪点"],
+    ["turbulence", "湍流"],
+    ["cells", "细胞"],
+    ["marble", "大理石"],
+    ["waves", "波浪"],
+    ["self", "自身明暗"],
+    ["image", "自定义图片"],
   ];
   // Choosing the image a map's made from, and a small look at it
   const mapPicker = (ui) => {
     const { s } = ui;
     const input = element("input", { type: "file", accept: "image/*", hidden: true });
-    const choose = element("button", { type: "button", className: "chip", textContent: "Choose image…" });
+    const choose = element("button", { type: "button", className: "chip", textContent: "选择图片…" });
     choose.addEventListener("click", () => input.click());
     const look = element("canvas", { width: 32, height: 32 });
     Object.assign(look.style, { width: "16px", height: "16px", borderRadius: "3px", boxShadow: "inset 0 0 0 1px var(--color-bordertranslucent, #0000001a)" });
@@ -7063,14 +7063,14 @@ const PAGE_JS: &str = r##"(() => {
       try {
         ui.change("image", await mapFrom(file));
       } catch {
-        name.textContent = "Couldn't read that image";
+        name.textContent = "无法读取该图片";
       }
     });
     let shown = null;
     ui.onShow(() => {
       if (shown === s.image) return;
       shown = s.image;
-      name.textContent = s.image?.name ?? "No image yet";
+      name.textContent = s.image?.name ?? "尚未选择图片";
       const context = look.getContext("2d");
       context.clearRect(0, 0, 32, 32);
       if (!s.image) return;
@@ -7090,20 +7090,20 @@ const PAGE_JS: &str = r##"(() => {
     grows: true,
     keep: ["image"],
     thumb: { sample: "contours", settings: { amount: 9, scale: 36, detail: 3 } },
-    name: "Displace",
-    about: "Push its pixels around with a pattern or an image",
+    name: "置换",
+    about: "用图案或图片推移像素",
     icon: DISPLACE_ICON,
-    verb: "Displace",
+    verb: "应用置换",
     defaults: { map: "noise", amount: 8, scale: 40, detail: 2, stretch: 0, angle: 0, axis: "both", how: "push", smooth: 4, fit: "stretch", tile: 64, image: null, split: 0, seed: 1, editable: true },
     presets: [
-      ["Wobble", () => ({})],
-      ["Heat haze", () => ({ amount: 3, scale: 12, detail: 3, stretch: -70, axis: "x" })],
-      ["Turbulence", () => ({ map: "turbulence", amount: 14, scale: 60, detail: 5 })],
-      ["Glass blocks", () => ({ map: "cells", amount: 10, scale: 36 })],
-      ["Marble", () => ({ map: "marble", amount: 10, scale: 80, detail: 4 })],
-      ["Rippled glass", () => ({ map: "waves", amount: 5, scale: 24, detail: 2, stretch: 60 })],
-      ["Smear", () => ({ map: "self", amount: 12, smooth: 6 })],
-      ["Prism", () => ({ amount: 6, scale: 30, detail: 3, split: 60 })],
+      ["晃动", () => ({})],
+      ["热浪", () => ({ amount: 3, scale: 12, detail: 3, stretch: -70, axis: "x" })],
+      ["湍流", () => ({ map: "turbulence", amount: 14, scale: 60, detail: 5 })],
+      ["玻璃砖", () => ({ map: "cells", amount: 10, scale: 36 })],
+      ["大理石", () => ({ map: "marble", amount: 10, scale: 80, detail: 4 })],
+      ["水纹玻璃", () => ({ map: "waves", amount: 5, scale: 24, detail: 2, stretch: 60 })],
+      ["涂抹", () => ({ map: "self", amount: 12, smooth: 6 })],
+      ["棱镜", () => ({ amount: 6, scale: 30, detail: 3, split: 60 })],
     ],
     limits: { amount: [0, 1000], scale: [1, 4000], detail: [1, 6], stretch: [-100, 100], angle: [-360, 360], smooth: [0, 1000], tile: [1, 4000], split: [0, 100] },
     summary: (s) => `${(DISPLACE_MAPS.find(([key]) => key === s.map) ?? ["", ""])[1]} · ${s.amount}pt`,
@@ -7112,51 +7112,51 @@ const PAGE_JS: &str = r##"(() => {
       const pattern = () => s.map !== "self" && s.map !== "image";
       return [
         ui.section(
-          "Map",
-          ui.select("map", "Map", DISPLACE_MAPS),
+          "置换图",
+          ui.select("map", "置换图", DISPLACE_MAPS),
           ui.when(mapPicker(ui), () => s.map === "image"),
           ui.when(
-            ui.segments("fit", "Fit", [
-              ["stretch", "Stretch", "One image stretched over the layer"],
-              ["tile", "Tile", "Repeated across the layer"],
+            ui.segments("fit", "适配", [
+              ["stretch", "拉伸", "单张图片拉伸铺满图层"],
+              ["tile", "平铺", "在图层上重复平铺"],
             ]),
             () => s.map === "image",
           ),
-          ui.when(ui.sliders([["tile", "Tile size", "pt", (u) => ({ min: 4, max: upTo(u, 1, 200), shape: "curve" })]]), () => s.map === "image" && s.fit === "tile"),
-          ui.sliders([["amount", "Amount", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })]]),
+          ui.when(ui.sliders([["tile", "平铺大小", "pt", (u) => ({ min: 4, max: upTo(u, 1, 200), shape: "curve" })]]), () => s.map === "image" && s.fit === "tile"),
+          ui.sliders([["amount", "强度", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })]]),
           ui.when(
             ui.sliders([
-              ["scale", "Scale", "pt", (u) => ({ min: 2, max: upTo(u, 0.6, 96), shape: "curve" })],
-              ["detail", "Detail", "", () => ({ min: 1, max: 6 })],
-              ["stretch", "Stretch", "%", () => ({ min: -100, max: 100 })],
+              ["scale", "缩放", "pt", (u) => ({ min: 2, max: upTo(u, 0.6, 96), shape: "curve" })],
+              ["detail", "细节", "", () => ({ min: 1, max: 6 })],
+              ["stretch", "拉伸", "%", () => ({ min: -100, max: 100 })],
             ]),
             pattern,
           ),
           ui.when(
-            ui.segments("how", "Moves by", [
-              ["push", "Its tones", "Light parts pushed one way along Angle, dark the other"],
-              ["slope", "Its slopes", "Bent where it goes from light to dark, as glass bends what's behind it"],
+            ui.segments("how", "位移依据", [
+              ["push", "明暗", "亮部沿角度方向推移，暗部反向推移"],
+              ["slope", "坡度", "在明暗交界处弯折，如同透过玻璃折射"],
             ]),
             () => !pattern(),
           ),
-          ui.when(ui.sliders([["angle", "Angle", "°", () => ({ min: -180, max: 180 })]]), () => pattern() || s.how === "push"),
-          ui.when(ui.sliders([["smooth", "Smoothing", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })]]), () => !pattern()),
+          ui.when(ui.sliders([["angle", "角度", "°", () => ({ min: -180, max: 180 })]]), () => pattern() || s.how === "push"),
+          ui.when(ui.sliders([["smooth", "平滑", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })]]), () => !pattern()),
           ui.when(
             ui.segments(
               "axis",
-              "Moves",
+              "方向",
               [
-                ["both", "Both ways"],
-                ["x", "Across"],
-                ["y", "Up and down"],
+                ["both", "双向"],
+                ["x", "水平"],
+                ["y", "垂直"],
               ],
               true,
             ),
             pattern,
           ),
-          ui.when(ui.shuffle("seed", "Pattern"), pattern),
+          ui.when(ui.shuffle("seed", "图案"), pattern),
         ),
-        ui.section("Color", ui.sliders([["split", "Split", "%", () => ({ min: 0, max: 100 })]])),
+        ui.section("色彩", ui.sliders([["split", "色散", "%", () => ({ min: 0, max: 100 })]])),
       ];
     },
     process: (image, s, k) => {
@@ -7266,40 +7266,40 @@ const PAGE_JS: &str = r##"(() => {
     grows: true,
     handles: [{ x: "centerX", y: "centerY", when: (s) => s.mode !== "linear" }],
     thumb: { sample: "ball", backdrop: "stage", over: true, settings: { distance: 70, angle: 0, trail: true } },
-    name: "Motion Blur",
-    about: "Smear it along a line, out from a point or around it",
+    name: "动感模糊",
+    about: "沿直线、放射或旋转方向拖影模糊",
     icon: MOTION_ICON,
-    verb: "Blur",
+    verb: "应用模糊",
     defaults: { mode: "linear", distance: 20, angle: 0, trail: false, zoom: 20, spin: 10, centerX: 50, centerY: 50, editable: true },
     presets: [
-      ["Pan", () => ({})],
-      ["Speed", () => ({ distance: 40, trail: true })],
-      ["Shake", () => ({ distance: 8, angle: 90 })],
-      ["Zoom burst", () => ({ mode: "zoom", zoom: 30 })],
-      ["Spin", () => ({ mode: "spin", spin: 15 })],
+      ["平移", () => ({})],
+      ["疾速", () => ({ distance: 40, trail: true })],
+      ["抖动", () => ({ distance: 8, angle: 90 })],
+      ["放射缩放", () => ({ mode: "zoom", zoom: 30 })],
+      ["旋转", () => ({ mode: "spin", spin: 15 })],
     ],
     limits: { distance: [0, 4000], angle: [-360, 360], zoom: [0, 95], spin: [-360, 360], centerX: [-200, 300], centerY: [-200, 300] },
-    summary: (s) => ({ linear: `Linear · ${s.distance}pt`, zoom: `Zoom · ${s.zoom}%`, spin: `Spin · ${s.spin}°` })[s.mode] ?? "",
+    summary: (s) => ({ linear: `线性 · ${s.distance}pt`, zoom: `缩放 · ${s.zoom}%`, spin: `旋转 · ${s.spin}°` })[s.mode] ?? "",
     panel: (ui) => {
       const { s } = ui;
       return [
         ui.section(
-          "Motion",
-          ui.segments("mode", "Motion", [
-            ["linear", "Linear"],
-            ["zoom", "Zoom", "Out from a center"],
-            ["spin", "Spin", "Around a center"],
+          "动感",
+          ui.segments("mode", "方式", [
+            ["linear", "线性"],
+            ["zoom", "缩放", "从中心向外发散"],
+            ["spin", "旋转", "围绕中心旋转"],
           ]),
           ui.when(
             ui.sliders([
-              ["distance", "Distance", "pt", (u) => ({ min: 0, max: upTo(u, 0.5, 64), shape: "curve" })],
-              ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
+              ["distance", "距离", "pt", (u) => ({ min: 0, max: upTo(u, 0.5, 64), shape: "curve" })],
+              ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
             ]),
             () => s.mode === "linear",
           ),
-          ui.when(ui.sliders([["zoom", "Amount", "%", () => ({ min: 0, max: 80 })]]), () => s.mode === "zoom"),
-          ui.when(ui.sliders([["spin", "Angle", "°", () => ({ min: -90, max: 90 })]]), () => s.mode === "spin"),
-          ui.check("trail", "Trail", "Smeared one way only, behind its motion"),
+          ui.when(ui.sliders([["zoom", "强度", "%", () => ({ min: 0, max: 80 })]]), () => s.mode === "zoom"),
+          ui.when(ui.sliders([["spin", "角度", "°", () => ({ min: -90, max: 90 })]]), () => s.mode === "spin"),
+          ui.check("trail", "单向拖尾", "仅在运动方向后方产生拖影"),
         ),
       ];
     },
@@ -7376,42 +7376,42 @@ const PAGE_JS: &str = r##"(() => {
     id: "glow",
     grows: true,
     thumb: { sample: "neon", settings: { threshold: 40, radius: 12, intensity: 150 } },
-    name: "Glow",
-    about: "Make its bright parts or its shape glow",
+    name: "发光",
+    about: "让高光部分或整体轮廓散发辉光",
     icon: GLOW_ICON,
-    verb: "Add glow",
+    verb: "添加发光",
     defaults: { mode: "bloom", threshold: 65, softness: 20, radius: 16, intensity: 120, tint: 0, color: "#ffd38a", only: false, editable: true },
     presets: [
-      ["Bloom", () => ({})],
-      ["Dreamy", () => ({ threshold: 35, radius: 30, intensity: 90 })],
-      ["Highlights", () => ({ threshold: 80, softness: 10, radius: 8, intensity: 170 })],
-      ["Neon", () => ({ mode: "outer", radius: 10, intensity: 160 })],
-      ["Halo", () => ({ mode: "outer", radius: 24, intensity: 120, tint: 100, color: "#9ad7ff" })],
+      ["辉光", () => ({})],
+      ["梦幻", () => ({ threshold: 35, radius: 30, intensity: 90 })],
+      ["高光", () => ({ threshold: 80, softness: 10, radius: 8, intensity: 170 })],
+      ["霓虹", () => ({ mode: "outer", radius: 10, intensity: 160 })],
+      ["光环", () => ({ mode: "outer", radius: 24, intensity: 120, tint: 100, color: "#9ad7ff" })],
     ],
     limits: { threshold: [0, 100], softness: [0, 100], radius: [0, 1000], intensity: [0, 1000], tint: [0, 100] },
-    summary: (s) => `${s.mode === "outer" ? "Outer" : "Bloom"} · ${s.radius}pt`,
+    summary: (s) => `${s.mode === "outer" ? "外发光" : "辉光"} · ${s.radius}pt`,
     panel: (ui) => {
       const { s } = ui;
       return [
         ui.section(
-          "Glow",
-          ui.segments("mode", "From", [
-            ["bloom", "Bright parts"],
-            ["outer", "Its shape", "Light from all of it, past its edges"],
+          "发光",
+          ui.segments("mode", "来源", [
+            ["bloom", "高亮部分"],
+            ["outer", "整体轮廓", "从整个图层边缘向外散发辉光"],
           ]),
           ui.when(
             ui.sliders([
-              ["threshold", "Threshold", "%", () => ({ min: 0, max: 100 })],
-              ["softness", "Softness", "%", () => ({ min: 0, max: 100 })],
+              ["threshold", "阈值", "%", () => ({ min: 0, max: 100 })],
+              ["softness", "柔和度", "%", () => ({ min: 0, max: 100 })],
             ]),
             () => s.mode === "bloom",
           ),
           ui.sliders([
-            ["radius", "Radius", "pt", (u) => ({ min: 0, max: upTo(u, 0.3, 48), shape: "curve" })],
-            ["intensity", "Intensity", "%", () => ({ min: 0, max: 300, middle: 100 })],
+            ["radius", "半径", "pt", (u) => ({ min: 0, max: upTo(u, 0.3, 48), shape: "curve" })],
+            ["intensity", "强度", "%", () => ({ min: 0, max: 300, middle: 100 })],
           ]),
         ),
-        ui.section("Color", ui.sliders([["tint", "Tint", "%", () => ({ min: 0, max: 100 })]]), ui.color("color", "Color"), ui.check("only", "Glow only", "Only the glow, without the layer under it")),
+        ui.section("颜色", ui.sliders([["tint", "染色", "%", () => ({ min: 0, max: 100 })]]), ui.color("color", "颜色"), ui.check("only", "仅发光", "仅保留发光部分，隐藏下方原图层")),
       ];
     },
     process: (image, s, k) => {
@@ -7499,73 +7499,73 @@ const PAGE_JS: &str = r##"(() => {
     id: "shadow",
     grows: true,
     thumb: { sample: "pawnOnFloor", backdrop: "studio", settings: { direction: 65, length: 120, perspective: 60, softFar: 6, opacity: 75, fade: 25 } },
-    name: "Shadow",
-    about: "Cast a shadow from a cutout's shape",
+    name: "阴影",
+    about: "根据抠图轮廓投射真实阴影",
     icon: SHADOW_ICON,
-    verb: "Add shadow",
+    verb: "添加阴影",
     defaults: { mode: "cast", direction: 60, length: 90, perspective: 45, spread: 10, softNear: 1, softFar: 8, opacity: 60, fade: 35, contact: 60, contactSize: 4, ground: 0, distance: 8, angle: 90, blur: 12, color: "#000000", only: false, editable: true },
     presets: [
-      ["Afternoon", () => ({})],
-      ["Noon", () => ({ length: 30, direction: 40, perspective: 40, softFar: 6, opacity: 60 })],
-      ["Evening", () => ({ direction: 75, length: 180, perspective: 40, spread: 20, softFar: 20, opacity: 50, fade: 10 })],
-      ["Backlit", () => ({ direction: 180, length: 60, perspective: 45, softFar: 10 })],
-      ["Studio", () => ({ direction: -35, length: 60, perspective: 40, softNear: 2, softFar: 22, opacity: 40, fade: 0, contact: 80 })],
-      ["Floor", () => ({ length: 0, contact: 85, contactSize: 7 })],
-      ["Drop", () => ({ mode: "drop" })],
+      ["午后", () => ({})],
+      ["正午", () => ({ length: 30, direction: 40, perspective: 40, softFar: 6, opacity: 60 })],
+      ["傍晚", () => ({ direction: 75, length: 180, perspective: 40, spread: 20, softFar: 20, opacity: 50, fade: 10 })],
+      ["逆光", () => ({ direction: 180, length: 60, perspective: 45, softFar: 10 })],
+      ["影棚", () => ({ direction: -35, length: 60, perspective: 40, softNear: 2, softFar: 22, opacity: 40, fade: 0, contact: 80 })],
+      ["地面", () => ({ length: 0, contact: 85, contactSize: 7 })],
+      ["投影", () => ({ mode: "drop" })],
     ],
     limits: { direction: [-360, 360], length: [0, 1000], perspective: [1, 100], spread: [-90, 400], softNear: [0, 1000], softFar: [0, 1000], opacity: [0, 100], fade: [0, 100], contact: [0, 100], contactSize: [0, 1000], ground: [-1000, 1000], distance: [0, 4000], angle: [-360, 360], blur: [0, 1000] },
-    summary: (s) => (s.mode === "drop" ? `Drop · ${s.blur}pt blur` : `Cast · ${s.direction}° · ${s.length}%`),
+    summary: (s) => (s.mode === "drop" ? `投影 · ${s.blur}pt 模糊` : `投射 · ${s.direction}° · ${s.length}%`),
     panel: (ui) => {
       const { s } = ui;
       const cast = () => s.mode === "cast";
       return [
         ui.section(
-          "Shadow",
-          ui.segments("mode", "Shadow", [
-            ["cast", "Cast", "Laid down on the ground, away from the light"],
-            ["drop", "Drop"],
+          "阴影",
+          ui.segments("mode", "阴影", [
+            ["cast", "投射", "背向光源铺在地面上的阴影"],
+            ["drop", "投影"],
           ]),
           ui.when(
             ui.sliders([
-              ["direction", "Direction", "°", () => ({ min: -180, max: 180 })],
-              ["length", "Length", "%", () => ({ min: 0, max: 300, middle: 100 })],
-              ["perspective", "Perspective", "%", () => ({ min: 1, max: 100 })],
-              ["spread", "Spread", "%", () => ({ min: -50, max: 100 })],
+              ["direction", "方向", "°", () => ({ min: -180, max: 180 })],
+              ["length", "长度", "%", () => ({ min: 0, max: 300, middle: 100 })],
+              ["perspective", "透视", "%", () => ({ min: 1, max: 100 })],
+              ["spread", "扩散", "%", () => ({ min: -50, max: 100 })],
             ]),
             cast,
           ),
           ui.when(
             ui.sliders([
-              ["distance", "Distance", "pt", (u) => ({ min: 0, max: upTo(u, 0.25, 40), shape: "curve" })],
-              ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
-              ["blur", "Blur", "pt", (u) => ({ min: 0, max: upTo(u, 0.25, 40), shape: "curve" })],
+              ["distance", "距离", "pt", (u) => ({ min: 0, max: upTo(u, 0.25, 40), shape: "curve" })],
+              ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
+              ["blur", "模糊", "pt", (u) => ({ min: 0, max: upTo(u, 0.25, 40), shape: "curve" })],
             ]),
             () => !cast(),
           ),
         ),
         ui.when(
           ui.section(
-            "Softness",
+            "柔和度",
             ui.sliders([
-              ["softNear", "At contact", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
-              ["softFar", "At the end", "pt", (u) => ({ min: 0, max: upTo(u, 0.3, 40), shape: "curve" })],
-              ["fade", "End opacity", "%", () => ({ min: 0, max: 100 })],
+              ["softNear", "接触处", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
+              ["softFar", "末端", "pt", (u) => ({ min: 0, max: upTo(u, 0.3, 40), shape: "curve" })],
+              ["fade", "末端不透明度", "%", () => ({ min: 0, max: 100 })],
             ]),
           ),
           cast,
         ),
         ui.when(
           ui.section(
-            "Contact",
+            "接触阴影",
             ui.sliders([
-              ["contact", "Darkness", "%", () => ({ min: 0, max: 100 })],
-              ["contactSize", "Size", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
-              ["ground", "Ground", "pt", (u) => ({ min: -upTo(u, 0.1, 16), max: upTo(u, 0.1, 16), digits: 1 })],
+              ["contact", "暗度", "%", () => ({ min: 0, max: 100 })],
+              ["contactSize", "大小", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
+              ["ground", "地面高度", "pt", (u) => ({ min: -upTo(u, 0.1, 16), max: upTo(u, 0.1, 16), digits: 1 })],
             ]),
           ),
           cast,
         ),
-        ui.section("Look", ui.sliders([["opacity", "Opacity", "%", () => ({ min: 0, max: 100 })]]), ui.color("color", "Color"), ui.check("only", "Shadow only", "Only the shadow, without the layer over it")),
+        ui.section("外观", ui.sliders([["opacity", "不透明度", "%", () => ({ min: 0, max: 100 })]]), ui.color("color", "颜色"), ui.check("only", "仅阴影", "仅保留阴影，隐藏上方原图层")),
       ];
     },
     process: (image, s, k) => {
@@ -7752,76 +7752,76 @@ const PAGE_JS: &str = r##"(() => {
     id: "reflection",
     grows: true,
     thumb: { sample: "pawnOnWater", backdrop: "water", settings: { surface: "water", length: 100, opacity: 80, fade: 25, fresnel: 35, blur: 0.5, streak: 3, waves: 3, waveSize: 14, chop: 35, sparkle: 15, tint: "#24506b", tintAmount: 25 } },
-    name: "Reflection",
-    about: "Reflect a cutout on a floor or water",
+    name: "倒影",
+    about: "在地面或水面上映出抠图倒影",
     icon: REFLECTION_ICON,
-    verb: "Add reflection",
+    verb: "添加倒影",
     defaults: { surface: "floor", length: 45, opacity: 40, fade: 100, fresnel: 0, gap: 0, blur: 4, streak: 0, squash: 100, skew: 0, waves: 3, waveSize: 20, perspective: 70, chop: 30, sparkle: 0, seed: 1, tint: "#ffffff", tintAmount: 0, surfaceOpacity: 0, only: false, editable: true },
     presets: [
-      ["Glossy", () => ({})],
-      ["Mirror", () => ({ length: 100, opacity: 65, blur: 0 })],
-      ["Satin", () => ({ length: 35, opacity: 30, blur: 12 })],
-      ["Wet ground", () => ({ length: 90, opacity: 50, fade: 60, fresnel: 50, blur: 2, streak: 10, tint: "#2b2f36", tintAmount: 25 })],
-      ["Still water", () => ({ surface: "water", length: 100, opacity: 75, fade: 20, fresnel: 45, blur: 0, streak: 1, waves: 1, waveSize: 28, chop: 0, tint: "#1d4e89", tintAmount: 25 })],
-      ["Lake", () => ({ surface: "water", length: 100, opacity: 70, fade: 25, fresnel: 50, blur: 0.5, streak: 3, waves: 4, waveSize: 18, chop: 35, sparkle: 15, tint: "#24506b", tintAmount: 35 })],
-      ["Choppy", () => ({ surface: "water", length: 100, opacity: 80, fade: 35, fresnel: 35, blur: 1, streak: 5, waves: 9, waveSize: 14, chop: 70, sparkle: 45, tint: "#1b3f5c", tintAmount: 45 })],
-      ["Angled", () => ({ squash: 60, skew: 25, length: 55 })],
+      ["光泽", () => ({})],
+      ["镜面", () => ({ length: 100, opacity: 65, blur: 0 })],
+      ["缎面", () => ({ length: 35, opacity: 30, blur: 12 })],
+      ["湿润地面", () => ({ length: 90, opacity: 50, fade: 60, fresnel: 50, blur: 2, streak: 10, tint: "#2b2f36", tintAmount: 25 })],
+      ["静水", () => ({ surface: "water", length: 100, opacity: 75, fade: 20, fresnel: 45, blur: 0, streak: 1, waves: 1, waveSize: 28, chop: 0, tint: "#1d4e89", tintAmount: 25 })],
+      ["湖面", () => ({ surface: "water", length: 100, opacity: 70, fade: 25, fresnel: 50, blur: 0.5, streak: 3, waves: 4, waveSize: 18, chop: 35, sparkle: 15, tint: "#24506b", tintAmount: 35 })],
+      ["波涛", () => ({ surface: "water", length: 100, opacity: 80, fade: 35, fresnel: 35, blur: 1, streak: 5, waves: 9, waveSize: 14, chop: 70, sparkle: 45, tint: "#1b3f5c", tintAmount: 45 })],
+      ["斜角", () => ({ squash: 60, skew: 25, length: 55 })],
     ],
     limits: { length: [1, 400], opacity: [0, 100], fade: [0, 100], fresnel: [0, 100], gap: [-1000, 1000], blur: [0, 1000], streak: [0, 1000], squash: [5, 400], skew: [-400, 400], waves: [0, 1000], waveSize: [1, 4000], perspective: [0, 100], chop: [0, 100], sparkle: [0, 100], tintAmount: [0, 100], surfaceOpacity: [0, 100] },
-    summary: (s) => `${s.surface === "water" ? "Water" : "Floor"} · ${s.length}% · ${s.opacity}%`,
+    summary: (s) => `${s.surface === "water" ? "水面" : "地面"} · ${s.length}% · ${s.opacity}%`,
     panel: (ui) => {
       const { s } = ui;
       return [
         ui.section(
-          "Reflection",
-          ui.segments("surface", "Surface", [
-            ["floor", "Floor", "A glossy floor, polished or worn"],
-            ["water", "Water", "Waves that shift and break the reflection"],
+          "倒影",
+          ui.segments("surface", "表面", [
+            ["floor", "地面", "抛光或微磨砂的光泽地面"],
+            ["water", "水面", "带水波推移与打散效果的水面"],
           ]),
           ui.sliders([
-            ["length", "Length", "%", () => ({ min: 1, max: 100 })],
-            ["opacity", "Opacity", "%", () => ({ min: 0, max: 100 })],
-            ["fade", "Fade", "%", () => ({ min: 0, max: 100 })],
-            ["fresnel", "Fresnel", "%", () => ({ min: 0, max: 100 })],
+            ["length", "长度", "%", () => ({ min: 1, max: 100 })],
+            ["opacity", "不透明度", "%", () => ({ min: 0, max: 100 })],
+            ["fade", "淡出", "%", () => ({ min: 0, max: 100 })],
+            ["fresnel", "菲涅尔", "%", () => ({ min: 0, max: 100 })],
           ]),
         ),
         ui.when(
           ui.section(
-            "Waves",
+            "水波",
             ui.sliders([
-              ["waves", "Height", "pt", (u) => ({ min: 0, max: upTo(u, 0.08, 12), shape: "curve", digits: 1 })],
-              ["waveSize", "Size", "pt", (u) => ({ min: 2, max: upTo(u, 0.3, 48), shape: "curve" })],
-              ["perspective", "Perspective", "%", () => ({ min: 0, max: 100 })],
-              ["chop", "Broken", "%", () => ({ min: 0, max: 100 })],
-              ["sparkle", "Glints", "%", () => ({ min: 0, max: 100 })],
+              ["waves", "波高", "pt", (u) => ({ min: 0, max: upTo(u, 0.08, 12), shape: "curve", digits: 1 })],
+              ["waveSize", "波长", "pt", (u) => ({ min: 2, max: upTo(u, 0.3, 48), shape: "curve" })],
+              ["perspective", "透视", "%", () => ({ min: 0, max: 100 })],
+              ["chop", "破碎", "%", () => ({ min: 0, max: 100 })],
+              ["sparkle", "波光", "%", () => ({ min: 0, max: 100 })],
             ]),
-            ui.shuffle("seed", "Waves"),
+            ui.shuffle("seed", "水波"),
           ),
           () => s.surface === "water",
         ),
         ui.section(
-          "Softness",
+          "柔和度",
           ui.sliders([
-            ["blur", "Blur", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
-            ["streak", "Streaks", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
+            ["blur", "模糊", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
+            ["streak", "拉丝", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 24), shape: "curve", digits: 1 })],
           ]),
         ),
         ui.section(
-          "Placement",
+          "位置",
           ui.sliders([
-            ["gap", "Gap", "pt", (u) => ({ min: -upTo(u, 0.1, 16), max: upTo(u, 0.1, 16), digits: 1 })],
-            ["squash", "Squash", "%", () => ({ min: 10, max: 200, middle: 100 })],
-            ["skew", "Skew", "%", () => ({ min: -100, max: 100 })],
+            ["gap", "间距", "pt", (u) => ({ min: -upTo(u, 0.1, 16), max: upTo(u, 0.1, 16), digits: 1 })],
+            ["squash", "压缩", "%", () => ({ min: 10, max: 200, middle: 100 })],
+            ["skew", "斜切", "%", () => ({ min: -100, max: 100 })],
           ]),
         ),
         ui.section(
-          "Color",
+          "颜色",
           ui.sliders([
-            ["tintAmount", "Tint", "%", () => ({ min: 0, max: 100 })],
-            ["surfaceOpacity", "Surface", "%", () => ({ min: 0, max: 100 })],
+            ["tintAmount", "染色", "%", () => ({ min: 0, max: 100 })],
+            ["surfaceOpacity", "底面", "%", () => ({ min: 0, max: 100 })],
           ]),
-          ui.color("tint", "Color"),
-          ui.check("only", "Reflection only", "Only the reflection, without the layer over it"),
+          ui.color("tint", "颜色"),
+          ui.check("only", "仅倒影", "仅保留倒影，隐藏上方原图层"),
         ),
       ];
     },
@@ -8045,36 +8045,36 @@ const PAGE_JS: &str = r##"(() => {
     id: "rimLight",
     grows: true,
     thumb: { sample: "pawnOnNight", backdrop: "night", settings: { direction: -40, width: 3.5, softness: 1, color: "#8fdcff", intensity: 200, shade: 55, halo: 70 } },
-    name: "Rim Light",
-    about: "Light a cutout's edges from behind",
+    name: "轮廓光",
+    about: "从背面照亮抠图边缘",
     icon: RIM_ICON,
-    verb: "Add light",
+    verb: "添加轮廓光",
     defaults: { direction: -45, width: 4, softness: 2, intensity: 120, shade: 0, halo: 30, color: "#ffe2b0", editable: true },
     presets: [
-      ["Golden hour", () => ({})],
-      ["Cool edge", () => ({ direction: 60, color: "#8fdcff", intensity: 140 })],
-      ["Backlit", () => ({ direction: 0, width: 6, shade: 45, halo: 50, intensity: 150, color: "#fff4e0" })],
-      ["Neon", () => ({ direction: 90, width: 3, softness: 1, intensity: 220, halo: 80, color: "#ff4fd8" })],
-      ["Dramatic", () => ({ direction: -60, width: 7, shade: 60, intensity: 170 })],
+      ["黄金时刻", () => ({})],
+      ["冷光边缘", () => ({ direction: 60, color: "#8fdcff", intensity: 140 })],
+      ["逆光", () => ({ direction: 0, width: 6, shade: 45, halo: 50, intensity: 150, color: "#fff4e0" })],
+      ["霓虹", () => ({ direction: 90, width: 3, softness: 1, intensity: 220, halo: 80, color: "#ff4fd8" })],
+      ["戏剧光", () => ({ direction: -60, width: 7, shade: 60, intensity: 170 })],
     ],
     limits: { direction: [-360, 360], width: [0, 1000], softness: [0, 1000], intensity: [0, 1000], shade: [0, 100], halo: [0, 100] },
     summary: (s) => `${s.direction}° · ${s.width}pt`,
     panel: (ui) => [
       ui.section(
-        "Light",
+        "光线",
         ui.sliders([
-          ["direction", "Direction", "°", () => ({ min: -180, max: 180 })],
-          ["width", "Width", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
-          ["softness", "Softness", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
-          ["intensity", "Intensity", "%", () => ({ min: 0, max: 300, middle: 100 })],
+          ["direction", "方向", "°", () => ({ min: -180, max: 180 })],
+          ["width", "宽度", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
+          ["softness", "柔和度", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 16), shape: "curve", digits: 1 })],
+          ["intensity", "强度", "%", () => ({ min: 0, max: 300, middle: 100 })],
         ]),
-        ui.color("color", "Color"),
+        ui.color("color", "颜色"),
       ),
       ui.section(
-        "Look",
+        "外观",
         ui.sliders([
-          ["shade", "Shade", "%", () => ({ min: 0, max: 100 })],
-          ["halo", "Halo", "%", () => ({ min: 0, max: 100 })],
+          ["shade", "暗部压暗", "%", () => ({ min: 0, max: 100 })],
+          ["halo", "光晕", "%", () => ({ min: 0, max: 100 })],
         ]),
       ),
     ],
@@ -8141,44 +8141,44 @@ const PAGE_JS: &str = r##"(() => {
     // Flakes at least four pixels across
     detail: (s) => 4 / Math.max(0.1, s.size),
     thumb: { sample: "heart", backdrop: "stage", settings: { size: 4 } },
-    name: "Glitter",
-    about: "Turn it into sparkling glitter",
+    name: "闪粉",
+    about: "将其转化为闪耀的细密闪粉质感",
     icon: GLITTER_ICON,
-    verb: "Add glitter",
+    verb: "添加闪粉",
     defaults: { size: 6, depth: 55, sparkle: 30, shine: 80, light: -45, hue: 10, edges: 35, twinkle: 0, twinkleSize: 14, mix: 100, seed: 1, editable: true },
     presets: [
-      ["Glitter", () => ({})],
-      ["Fine", () => ({ size: 3, depth: 45, sparkle: 35 })],
-      ["Chunky", () => ({ size: 12, depth: 65, edges: 50, sparkle: 25 })],
-      ["Disco", () => ({ size: 8, depth: 70, sparkle: 45, shine: 100, twinkle: 25, twinkleSize: 18 })],
-      ["Holo", () => ({ size: 5, hue: 90, sparkle: 35 })],
-      ["Subtle", () => ({ size: 5, depth: 25, sparkle: 15, shine: 50, edges: 15, mix: 70 })],
+      ["闪粉", () => ({})],
+      ["细粉", () => ({ size: 3, depth: 45, sparkle: 35 })],
+      ["粗粒", () => ({ size: 12, depth: 65, edges: 50, sparkle: 25 })],
+      ["迪斯科", () => ({ size: 8, depth: 70, sparkle: 45, shine: 100, twinkle: 25, twinkleSize: 18 })],
+      ["镭射", () => ({ size: 5, hue: 90, sparkle: 35 })],
+      ["微闪", () => ({ size: 5, depth: 25, sparkle: 15, shine: 50, edges: 15, mix: 70 })],
     ],
     limits: { size: [0.5, 1000], depth: [0, 100], sparkle: [0, 100], shine: [0, 100], light: [-360, 360], hue: [0, 180], edges: [0, 100], twinkle: [0, 100], twinkleSize: [1, 1000], mix: [0, 100] },
-    summary: (s) => `${s.size}pt flakes · ${s.sparkle}%`,
+    summary: (s) => `${s.size}pt 闪片 · ${s.sparkle}%`,
     panel: (ui) => {
       const { s } = ui;
       return [
         ui.section(
-          "Flakes",
+          "闪片",
           ui.sliders([
-            ["size", "Size", "pt", (u) => ({ min: 1, max: upTo(u, 0.08, 24), shape: "curve", digits: 1 })],
-            ["depth", "Depth", "%", () => ({ min: 0, max: 100 })],
-            ["edges", "Edges", "%", () => ({ min: 0, max: 100 })],
-            ["hue", "Color shift", "°", () => ({ min: 0, max: 180 })],
+            ["size", "大小", "pt", (u) => ({ min: 1, max: upTo(u, 0.08, 24), shape: "curve", digits: 1 })],
+            ["depth", "层次", "%", () => ({ min: 0, max: 100 })],
+            ["edges", "边缘", "%", () => ({ min: 0, max: 100 })],
+            ["hue", "色相偏移", "°", () => ({ min: 0, max: 180 })],
           ]),
-          ui.shuffle("seed", "Flakes"),
+          ui.shuffle("seed", "闪片"),
         ),
         ui.section(
-          "Light",
+          "光线",
           ui.sliders([
-            ["light", "Direction", "°", () => ({ min: -180, max: 180 })],
-            ["sparkle", "Sparkle", "%", () => ({ min: 0, max: 100 })],
-            ["shine", "Shine", "%", () => ({ min: 0, max: 100 })],
-            ["twinkle", "Twinkle", "%", () => ({ min: 0, max: 100 })],
+            ["light", "方向", "°", () => ({ min: -180, max: 180 })],
+            ["sparkle", "闪耀", "%", () => ({ min: 0, max: 100 })],
+            ["shine", "光泽", "%", () => ({ min: 0, max: 100 })],
+            ["twinkle", "星芒", "%", () => ({ min: 0, max: 100 })],
           ]),
-          ui.when(ui.sliders([["twinkleSize", "Twinkle size", "pt", (u) => ({ min: 2, max: upTo(u, 0.15, 48), shape: "curve" })]]), () => s.twinkle > 0),
-          ui.sliders([["mix", "Mix", "%", () => ({ min: 0, max: 100 })]]),
+          ui.when(ui.sliders([["twinkleSize", "星芒大小", "pt", (u) => ({ min: 2, max: upTo(u, 0.15, 48), shape: "curve" })]]), () => s.twinkle > 0),
+          ui.sliders([["mix", "混合", "%", () => ({ min: 0, max: 100 })]]),
         ),
       ];
     },
@@ -8333,27 +8333,27 @@ const PAGE_JS: &str = r##"(() => {
   // gloss and a drop shadow finish it
   const STICKER_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M18.5 12.5v-6a2 2 0 0 0-2-2h-10a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h6"/><path ${STROKE} d="M12.5 19.5c0-3.9 2.6-6.5 6-7-.3 3.7-2.4 6.3-6 7Z"/></svg>`;
   const STICKER_SHAPES = [
-    ["contour", "Follow outline"],
-    ["rrect", "Rounded rectangle"],
-    ["ellipse", "Circle or oval"],
-    ["wavy", "Scalloped"],
-    ["burst", "Starburst"],
-    ["polygon", "Polygon"],
+    ["contour", "跟随轮廓"],
+    ["rrect", "圆角矩形"],
+    ["ellipse", "圆形或椭圆"],
+    ["wavy", "波浪边"],
+    ["burst", "星芒"],
+    ["polygon", "多边形"],
   ];
   const FOIL_PATTERNS = [
-    ["pastel", "Pastel clouds"],
-    ["crumple", "Crumpled foil"],
-    ["wave", "Iridescent swirl"],
-    ["linear", "Line foil"],
-    ["prism", "Prism shards"],
+    ["pastel", "粉彩云纹"],
+    ["crumple", "褶皱锡箔"],
+    ["wave", "虹彩漩涡"],
+    ["linear", "条纹锡箔"],
+    ["prism", "棱镜碎片"],
   ];
   const STICKER_TEXTURES = [
-    ["none", "Smooth"],
-    ["paper", "Paper"],
-    ["matte", "Matte vinyl"],
-    ["kraft", "Kraft"],
-    ["linen", "Linen"],
-    ["wrinkle", "Wrinkled vinyl"],
+    ["none", "光滑"],
+    ["paper", "纸质"],
+    ["matte", "哑光贴膜"],
+    ["kraft", "牛皮纸"],
+    ["linen", "亚麻"],
+    ["wrinkle", "褶皱贴膜"],
   ];
   // Seamless value noise, a tile 256 across, from `hash2`, octaves each
   // twice as fine. Cached in the worker, as every sticker uses the same
@@ -8477,10 +8477,10 @@ const PAGE_JS: &str = r##"(() => {
     // Where the peel lifts from, dragged anywhere round the sticker
     handles: [{ x: "peelX", y: "peelY", when: (s) => s.peel }],
     thumb: { sample: "badge", backdrop: "stage", fit: true, settings: { border: 7, gloss: 18, peel: true, peelSize: 34, shadowBlur: 10, shadowY: 5 } },
-    name: "Sticker",
-    about: "Make it a die-cut, kiss-cut or holographic sticker",
+    name: "贴纸",
+    about: "制作模切、半切或镭射贴纸效果",
     icon: STICKER_ICON,
-    verb: "Make sticker",
+    verb: "生成贴纸",
     defaults: {
       shape: "contour", smoothing: 2, fillHoles: true, removeBg: false, bgTolerance: 28,
       border: 16, borderColor: "#ffffff", borderOpacity: 100, keyline: 0, keylineColor: "#101828", keylineOpacity: 100,
@@ -8492,12 +8492,12 @@ const PAGE_JS: &str = r##"(() => {
       editable: true,
     },
     presets: [
-      ["Die cut", () => ({})],
-      ["Normal", () => ({ shape: "rrect", border: 26, square: false, cornerRadius: 40, gloss: 10, shadowBlur: 20, shadowY: 10, shadowOpacity: 28 })],
-      ["Hologram", () => ({ borderColor: "#f4f6fa", gloss: 22, foil: 100, crinkle: 60, sparkle: 12, shadowBlur: 22, shadowY: 10, shadowOpacity: 34 })],
-      ["Peeling", () => ({ peel: true })],
-      ["Starburst", () => ({ shape: "burst", border: 18, depth: 18 })],
-      ["Paper", () => ({ texture: "paper", textureAmount: 40, gloss: 0 })],
+      ["模切", () => ({})],
+      ["常规", () => ({ shape: "rrect", border: 26, square: false, cornerRadius: 40, gloss: 10, shadowBlur: 20, shadowY: 10, shadowOpacity: 28 })],
+      ["镭射", () => ({ borderColor: "#f4f6fa", gloss: 22, foil: 100, crinkle: 60, sparkle: 12, shadowBlur: 22, shadowY: 10, shadowOpacity: 34 })],
+      ["卷角", () => ({ peel: true })],
+      ["星芒", () => ({ shape: "burst", border: 18, depth: 18 })],
+      ["纸质", () => ({ texture: "paper", textureAmount: 40, gloss: 0 })],
     ],
     limits: {
       smoothing: [0, 12], bgTolerance: [4, 120], border: [0, 400], borderOpacity: [0, 100], keyline: [0, 400], keylineOpacity: [0, 100], cornerRadius: [0, 400], points: [3, 32], depth: [0, 80], rotate: [-360, 360],
@@ -8505,7 +8505,7 @@ const PAGE_JS: &str = r##"(() => {
       peelSize: [5, 60], curl: [0, 100], backOpacity: [0, 100], peelShadow: [0, 100], peelBlur: [0, 200],
       textureAmount: [0, 100], grain: [16, 800], bevel: [0, 100], gloss: [0, 100], shadowBlur: [0, 200], shadowY: [-200, 200], shadowOpacity: [0, 100],
     },
-    summary: (s) => [`${(STICKER_SHAPES.find(([key]) => key === s.shape) ?? ["", ""])[1]} · ${s.border}pt`, s.foil > 0 ? "foil" : "", s.peel ? "peeled" : ""].filter(Boolean).join(" · "),
+    summary: (s) => [`${(STICKER_SHAPES.find(([key]) => key === s.shape) ?? ["", ""])[1]} · ${s.border}pt`, s.foil > 0 ? "镭射" : "", s.peel ? "卷角" : ""].filter(Boolean).join(" · "),
     panel: (ui) => {
       const { s } = ui;
       const geo = () => s.shape !== "contour";
@@ -8514,104 +8514,104 @@ const PAGE_JS: &str = r##"(() => {
       const angled = () => foil() && ["wave", "linear", "prism"].includes(s.pattern);
       return [
         ui.section(
-          "Shape and border",
-          ui.select("shape", "Shape", STICKER_SHAPES),
-          ui.when(ui.check("square", "Even sides", "As wide as it's tall, rather than the artwork's own proportions"), geo),
-          ui.when(ui.sliders([["points", "Points", "", () => ({ min: 3, max: 32 })]]), radial),
-          ui.when(ui.sliders([["depth", "Depth", "%", () => ({ min: 0, max: 80 })]]), () => s.shape === "wavy" || s.shape === "burst"),
-          ui.when(ui.sliders([["rotate", "Rotate", "°", () => ({ min: 0, max: 359 })]]), radial),
-          ui.when(ui.sliders([["cornerRadius", "Corners", "pt", (u) => ({ min: 0, max: upTo(u, 0.3, 200), shape: "curve" })]]), () => s.shape === "rrect"),
+          "形状与边框",
+          ui.select("shape", "形状", STICKER_SHAPES),
+          ui.when(ui.check("square", "等宽等高", "保持正方形比例，而非跟随原图宽高比"), geo),
+          ui.when(ui.sliders([["points", "顶点数", "", () => ({ min: 3, max: 32 })]]), radial),
+          ui.when(ui.sliders([["depth", "深度", "%", () => ({ min: 0, max: 80 })]]), () => s.shape === "wavy" || s.shape === "burst"),
+          ui.when(ui.sliders([["rotate", "旋转", "°", () => ({ min: 0, max: 359 })]]), radial),
+          ui.when(ui.sliders([["cornerRadius", "圆角", "pt", (u) => ({ min: 0, max: upTo(u, 0.3, 200), shape: "curve" })]]), () => s.shape === "rrect"),
           ui.sliders([
-            ["border", "Border", "pt", (u) => ({ min: 0, max: upTo(u, 0.2, 200), shape: "curve" })],
-            ["borderOpacity", "Opacity", "%", () => ({ min: 0, max: 100 })],
+            ["border", "边框", "pt", (u) => ({ min: 0, max: upTo(u, 0.2, 200), shape: "curve" })],
+            ["borderOpacity", "不透明度", "%", () => ({ min: 0, max: 100 })],
           ]),
-          ui.color("borderColor", "Border color"),
-          ui.sliders([["keyline", "Keyline", "pt", (u) => ({ min: 0, max: upTo(u, 0.2, 200), shape: "curve" })]]),
-          ui.when(element("div", {}, ui.color("keylineColor", "Keyline color"), ui.sliders([["keylineOpacity", "Opacity", "%", () => ({ min: 0, max: 100 })]])), () => s.keyline > 0),
+          ui.color("borderColor", "边框颜色"),
+          ui.sliders([["keyline", "描边线", "pt", (u) => ({ min: 0, max: upTo(u, 0.2, 200), shape: "curve" })]]),
+          ui.when(element("div", {}, ui.color("keylineColor", "描边线颜色"), ui.sliders([["keylineOpacity", "不透明度", "%", () => ({ min: 0, max: 100 })]])), () => s.keyline > 0),
         ),
         ui.section(
-          "Cutout",
-          ui.when(ui.sliders([["smoothing", "Smoothing", "pt", () => ({ min: 0, max: 12, digits: 1 })]]), () => !geo()),
-          ui.when(ui.check("fillHoles", "Fill holes", "Gaps inside the outline are filled with border"), () => !geo()),
-          ui.check("removeBg", "Remove background", "Takes away the color around the artwork, from its edges in"),
-          ui.when(ui.sliders([["bgTolerance", "Tolerance", "", () => ({ min: 4, max: 120 })]]), () => s.removeBg),
+          "抠图",
+          ui.when(ui.sliders([["smoothing", "平滑", "pt", () => ({ min: 0, max: 12, digits: 1 })]]), () => !geo()),
+          ui.when(ui.check("fillHoles", "填充孔洞", "用边框颜色填充轮廓内部的空洞"), () => !geo()),
+          ui.check("removeBg", "移除背景", "从边缘向内去除原图周围的背景色"),
+          ui.when(ui.sliders([["bgTolerance", "容差", "", () => ({ min: 4, max: 120 })]]), () => s.removeBg),
         ),
         ui.section(
-          "Hologram",
-          ui.sliders([["foil", "Foil", "%", () => ({ min: 0, max: 100 })]]),
+          "镭射",
+          ui.sliders([["foil", "锡箔", "%", () => ({ min: 0, max: 100 })]]),
           ui.when(
             element(
               "div",
               {},
-              ui.select("pattern", "Pattern", FOIL_PATTERNS),
-              ui.select("coverage", "On", [
-                ["behind", "Foil material"],
-                ["full", "Whole sticker"],
-                ["art", "Artwork only"],
+              ui.select("pattern", "图案", FOIL_PATTERNS),
+              ui.select("coverage", "覆盖范围", [
+                ["behind", "底层锡箔"],
+                ["full", "整张贴纸"],
+                ["art", "仅图案"],
               ]),
               ui.sliders([
-                ["pastel", "Pastel", "%", () => ({ min: 0, max: 100 })],
-                ["crinkle", "Crinkle", "%", () => ({ min: 0, max: 100 })],
+                ["pastel", "柔和度", "%", () => ({ min: 0, max: 100 })],
+                ["crinkle", "褶皱", "%", () => ({ min: 0, max: 100 })],
               ]),
-              ui.when(ui.sliders([["foilAngle", "Angle", "°", () => ({ min: 0, max: 180 })]]), angled),
+              ui.when(ui.sliders([["foilAngle", "角度", "°", () => ({ min: 0, max: 180 })]]), angled),
               ui.sliders([
-                ["foilScale", "Scale", "%", () => ({ min: 8, max: 150 })],
-                ["foilHue", "Hue", "°", () => ({ min: 0, max: 360 })],
-                ["sparkle", "Sparkle", "%", () => ({ min: 0, max: 100 })],
+                ["foilScale", "缩放", "%", () => ({ min: 8, max: 150 })],
+                ["foilHue", "色相", "°", () => ({ min: 0, max: 360 })],
+                ["sparkle", "闪耀", "%", () => ({ min: 0, max: 100 })],
               ]),
             ),
             foil,
           ),
         ),
         ui.section(
-          "Peel · drag where it lifts from",
-          ui.check("peel", "Peel it"),
+          "卷角 · 拖动控制点定位掀开位置",
+          ui.check("peel", "启用卷角"),
           ui.when(
             element(
               "div",
               {},
               ui.sliders([
-                ["peelSize", "Size", "%", () => ({ min: 5, max: 60 })],
-                ["curl", "Curl", "%", () => ({ min: 0, max: 100 })],
-                ["backOpacity", "Back opacity", "%", () => ({ min: 0, max: 100 })],
+                ["peelSize", "大小", "%", () => ({ min: 5, max: 60 })],
+                ["curl", "卷曲度", "%", () => ({ min: 0, max: 100 })],
+                ["backOpacity", "背面不透明度", "%", () => ({ min: 0, max: 100 })],
               ]),
-              ui.color("backColor", "Back color"),
+              ui.color("backColor", "背面颜色"),
               ui.sliders([
-                ["peelShadow", "Shadow", "%", () => ({ min: 0, max: 100 })],
-                ["peelBlur", "Shadow blur", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 60), shape: "curve" })],
+                ["peelShadow", "阴影", "%", () => ({ min: 0, max: 100 })],
+                ["peelBlur", "阴影模糊", "pt", (u) => ({ min: 0, max: upTo(u, 0.1, 60), shape: "curve" })],
               ]),
             ),
             () => s.peel,
           ),
         ),
         ui.section(
-          "Material and finish",
-          ui.select("texture", "Material", STICKER_TEXTURES),
+          "材质与质感",
+          ui.select("texture", "材质", STICKER_TEXTURES),
           ui.when(
             ui.sliders([
-              ["textureAmount", "Amount", "%", () => ({ min: 0, max: 100 })],
-              ["grain", "Grain", "pt", () => ({ min: 16, max: 800, shape: "curve" })],
+              ["textureAmount", "强度", "%", () => ({ min: 0, max: 100 })],
+              ["grain", "颗粒", "pt", () => ({ min: 16, max: 800, shape: "curve" })],
             ]),
             () => s.texture !== "none",
           ),
           ui.sliders([
-            ["bevel", "Bevel", "%", () => ({ min: 0, max: 100 })],
-            ["gloss", "Gloss", "%", () => ({ min: 0, max: 100 })],
+            ["bevel", "斜面", "%", () => ({ min: 0, max: 100 })],
+            ["gloss", "光泽", "%", () => ({ min: 0, max: 100 })],
           ]),
         ),
         ui.section(
-          "Drop shadow",
-          ui.check("shadow", "Drop shadow"),
+          "投影",
+          ui.check("shadow", "投影"),
           ui.when(
             element(
               "div",
               {},
               ui.sliders([
-                ["shadowBlur", "Blur", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 80), shape: "curve" })],
-                ["shadowY", "Offset", "pt", (u) => ({ min: -upTo(u, 0.1, 40), max: upTo(u, 0.1, 60) })],
-                ["shadowOpacity", "Opacity", "%", () => ({ min: 0, max: 100 })],
+                ["shadowBlur", "模糊", "pt", (u) => ({ min: 0, max: upTo(u, 0.15, 80), shape: "curve" })],
+                ["shadowY", "偏移", "pt", (u) => ({ min: -upTo(u, 0.1, 40), max: upTo(u, 0.1, 60) })],
+                ["shadowOpacity", "不透明度", "%", () => ({ min: 0, max: 100 })],
               ]),
-              ui.color("shadowColor", "Color"),
+              ui.color("shadowColor", "颜色"),
             ),
             () => s.shadow,
           ),
@@ -9342,59 +9342,59 @@ const PAGE_JS: &str = r##"(() => {
       { x: "focusX", y: "focusY", ring: true },
     ],
     thumb: { sample: "play", settings: { pitch: 2.4, tiltX: 26, tiltY: -22, zoom: 125, focus: 40 } },
-    name: "Screen",
-    about: "Film it off a monitor, in 3D with depth of field",
+    name: "屏幕",
+    about: "带景深的 3D 翻拍显示器屏幕效果",
     icon: SCREEN_ICON,
-    verb: "Make screen",
+    verb: "生成屏幕",
     defaults: { pitch: 2, gaps: 55, tiltX: 22, tiltY: -18, roll: 0, zoom: 150, centerX: 50, centerY: 50, focusX: 62, focusY: 62, look: "natural", tint: "#b8ffb0", grid: 55, focus: 35, aperture: 55, glow: 30, fringe: 40, vignette: 35, grain: 12, exposure: 100, editable: true },
     presets: [
-      ["Angled", () => ({})],
-      ["Close up", () => ({ zoom: 320, tiltX: 18, tiltY: -28, pitch: 2.5, aperture: 75 })],
-      ["Head on", () => ({ tiltX: 0, tiltY: 0, zoom: 115, aperture: 15, vignette: 25 })],
-      ["Documentary", () => ({ tiltX: 8, tiltY: 34, zoom: 230, aperture: 80, glow: 45, grain: 18 })],
-      ["Desk", () => ({ tiltX: 42, tiltY: 0, roll: -6, zoom: 170, aperture: 70 })],
-      ["Flat grid", () => ({ tiltX: 0, tiltY: 0, zoom: 100, aperture: 0, vignette: 0, fringe: 0, glow: 15, grain: 0 })],
+      ["斜拍", () => ({})],
+      ["特写", () => ({ zoom: 320, tiltX: 18, tiltY: -28, pitch: 2.5, aperture: 75 })],
+      ["正视", () => ({ tiltX: 0, tiltY: 0, zoom: 115, aperture: 15, vignette: 25 })],
+      ["纪实", () => ({ tiltX: 8, tiltY: 34, zoom: 230, aperture: 80, glow: 45, grain: 18 })],
+      ["桌面", () => ({ tiltX: 42, tiltY: 0, roll: -6, zoom: 170, aperture: 70 })],
+      ["平铺网格", () => ({ tiltX: 0, tiltY: 0, zoom: 100, aperture: 0, vignette: 0, fringe: 0, glow: 15, grain: 0 })],
     ],
     limits: { pitch: [0.5, 1000], gaps: [0, 100], tiltX: [-89, 89], tiltY: [-89, 89], roll: [-360, 360], zoom: [10, 2000], centerX: [-200, 300], centerY: [-200, 300], focusX: [-200, 300], focusY: [-200, 300], grid: [0, 100], focus: [0, 100], aperture: [0, 100], glow: [0, 100], fringe: [0, 100], vignette: [0, 100], grain: [0, 100], exposure: [10, 300] },
     summary: (s) => `${s.tiltX}° · ${s.tiltY}° · ${s.zoom}%`,
     panel: (ui) => [
       ui.section(
-        "Camera · drag the plain dot to aim",
+        "相机 · 拖动实心圆点调整瞄准位置",
         ui.sliders([
-          ["tiltX", "Tilt", "°", () => ({ min: -75, max: 75 })],
-          ["tiltY", "Turn", "°", () => ({ min: -75, max: 75 })],
-          ["roll", "Roll", "°", () => ({ min: -180, max: 180 })],
-          ["zoom", "Zoom", "%", () => ({ min: 25, max: 800, middle: 100, shape: "curve" })],
+          ["tiltX", "俯仰", "°", () => ({ min: -75, max: 75 })],
+          ["tiltY", "偏转", "°", () => ({ min: -75, max: 75 })],
+          ["roll", "滚转", "°", () => ({ min: -180, max: 180 })],
+          ["zoom", "缩放", "%", () => ({ min: 25, max: 800, middle: 100, shape: "curve" })],
         ]),
       ),
       ui.section(
-        "Focus · drag the ringed dot on the preview",
+        "对焦 · 拖动预览上的圆环点",
         ui.sliders([
-          ["aperture", "Depth of field", "%", () => ({ min: 0, max: 100 })],
-          ["focus", "Focus spread", "%", () => ({ min: 0, max: 100 })],
+          ["aperture", "景深", "%", () => ({ min: 0, max: 100 })],
+          ["focus", "焦段范围", "%", () => ({ min: 0, max: 100 })],
         ]),
       ),
       ui.section(
-        "Pixels",
+        "像素",
         ui.sliders([
-          ["pitch", "Pixel size", "pt", (u) => ({ min: 0.5, max: upTo(u, 0.03, 12), shape: "curve", digits: 1 })],
-          ["grid", "Grid", "%", () => ({ min: 0, max: 100 })],
-          ["gaps", "Gaps", "%", () => ({ min: 0, max: 100 })],
-          ["exposure", "Exposure", "%", () => ({ min: 25, max: 250, middle: 100 })],
+          ["pitch", "像素大小", "pt", (u) => ({ min: 0.5, max: upTo(u, 0.03, 12), shape: "curve", digits: 1 })],
+          ["grid", "网格", "%", () => ({ min: 0, max: 100 })],
+          ["gaps", "间隙", "%", () => ({ min: 0, max: 100 })],
+          ["exposure", "曝光", "%", () => ({ min: 25, max: 250, middle: 100 })],
         ]),
-        ui.segments("look", "Look", [
-          ["natural", "Natural", "Its own colours"],
-          ["tint", "Tint", "Its colours toward a tint, green to start, as a camera's off white"],
+        ui.segments("look", "色彩", [
+          ["natural", "自然", "保留原始色彩"],
+          ["tint", "染色", "偏向指定色调，模拟相机白平衡偏移"],
         ]),
-        ui.when(ui.color("tint", "Tint"), () => ui.s.look === "tint"),
+        ui.when(ui.color("tint", "染色"), () => ui.s.look === "tint"),
       ),
       ui.section(
-        "Lens",
+        "镜头",
         ui.sliders([
-          ["glow", "Glow", "%", () => ({ min: 0, max: 100 })],
-          ["fringe", "Fringe", "%", () => ({ min: 0, max: 100 })],
-          ["vignette", "Vignette", "%", () => ({ min: 0, max: 100 })],
-          ["grain", "Grain", "%", () => ({ min: 0, max: 100 })],
+          ["glow", "辉光", "%", () => ({ min: 0, max: 100 })],
+          ["fringe", "色边", "%", () => ({ min: 0, max: 100 })],
+          ["vignette", "暗角", "%", () => ({ min: 0, max: 100 })],
+          ["grain", "颗粒", "%", () => ({ min: 0, max: 100 })],
         ]),
       ),
     ],
@@ -9641,11 +9641,11 @@ const PAGE_JS: &str = r##"(() => {
   const FILL_ROLE_COPY = "fill-copy";
   const FILL_DEFAULTS = { seeds: [], fit: "inside", margin: 0, gap: 2, density: 70, most: 300, size: 100, variation: 45, angle: 0, spin: 180, seed: 1, showShape: false, colorMode: "original", palette: ["#3b6fe0", "#1fae9b", "#f2b13a", "#e8505b"], saturation: 70, lightness: 55, editable: true };
   const FILL_PRESETS = [
-    ["Packed", () => ({})],
-    ["Poured", () => ({ fit: "loose", gap: 1, density: 85, variation: 60 })],
-    ["Even", () => ({ variation: 0, spin: 0, gap: 4 })],
-    ["Scattered", () => ({ gap: 10, density: 45, variation: 70 })],
-    ["Tight", () => ({ gap: 0, density: 100, variation: 80, most: 600 })],
+    ["紧凑", () => ({})],
+    ["倾倒", () => ({ fit: "loose", gap: 1, density: 85, variation: 60 })],
+    ["均匀", () => ({ variation: 0, spin: 0, gap: 4 })],
+    ["稀疏", () => ({ gap: 10, density: 45, variation: 70 })],
+    ["密排", () => ({ gap: 0, density: 100, variation: 80, most: 600 })],
   ];
   const FILL_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M12 4.5c3 0 7.5 2.4 7.5 7.5S15 19.5 12 19.5 4.5 17.1 4.5 12 9 4.5 12 4.5Z"/><path ${STROKE} d="m9 8.5.5 1h1l-.8.7.3 1-1-.6-1 .6.3-1-.8-.7h1zM14.5 9.5h2v2h-2zM13 14.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"/></svg>`;
   let filling = null;
@@ -10086,7 +10086,7 @@ const PAGE_JS: &str = r##"(() => {
     if (repeating || disintegrating || crushing || filtering || filling || vectoring) return;
     const selected = figma.currentPage.selection;
     if (!selected.length) {
-      figma.notify("Select a shape or text to fill, and the layers to fill it with", { timeout: 2500 });
+      figma.notify("请选择要填充的形状或文本，以及用于填充的图层", { timeout: 2500 });
       return;
     }
     let group = edit ? fillOf(selected[0]) : null;
@@ -10113,7 +10113,7 @@ const PAGE_JS: &str = r##"(() => {
     }
     if (run) Object.assign(settings, structuredClone(run), { editable: true });
     if (container.type === "SECTION" || !("exportAsync" in container)) {
-      figma.notify("Sections can't be filled", { timeout: 2000 });
+      figma.notify("分区不支持形状填充", { timeout: 2000 });
       return;
     }
     const known = new Map(seedNodes.map((node) => [node.id, 1]));
@@ -10141,7 +10141,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch {
       filling = null;
       if (run) throw new Error("Couldn't read the layers");
-      figma.notify("Couldn't read the layers", { timeout: 2000 });
+      figma.notify("无法读取这些图层", { timeout: 2000 });
       return;
     }
     for (const node of current.kept) node.visible = false;
@@ -10151,7 +10151,7 @@ const PAGE_JS: &str = r##"(() => {
       current.home = { parent, index: parent.children.indexOf(container) };
       try {
         current.wrap = figma.group([container], parent, current.home.index);
-        current.wrap.name = `Shape Fill · ${plainName(container.name)}`;
+        current.wrap.name = `形状填充 · ${plainName(container.name)}`;
         figma.currentPage.selection = [current.wrap];
       } catch {
         current.wrap = null;
@@ -10159,7 +10159,7 @@ const PAGE_JS: &str = r##"(() => {
     }
     // The picture of the fill, over the shape, while it's changed
     current.result = figma.createRectangle();
-    current.result.name = "Shape Fill preview";
+    current.result.name = "形状填充预览";
     container.parent.insertChild(container.parent.children.indexOf(container) + 1, current.result);
     if ("layoutMode" in container.parent && container.parent.layoutMode !== "NONE") current.result.layoutPositioning = "ABSOLUTE";
     current.result.visible = false;
@@ -10174,7 +10174,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       if (filling === current) closeFill(current, false);
       if (quiet) throw error;
-      current.figma.notify("Couldn't fill the shape", { timeout: 2000 });
+      current.figma.notify("无法填充该形状", { timeout: 2000 });
     }
   };
   const finishFill = async (current, quiet) => {
@@ -10194,7 +10194,7 @@ const PAGE_JS: &str = r##"(() => {
       const parent = container.parent;
       if (!result || result.removed) {
         result = figma.group([container, ...nodes], parent, parent.children.indexOf(container));
-        result.name = `Shape Fill · ${plainName(container.name)}`;
+        result.name = `形状填充 · ${plainName(container.name)}`;
       } else for (const node of nodes) if (node.parent !== result) result.appendChild(node);
       container.setSharedPluginData(PLUGIN, ROLE, "source");
       result.setSharedPluginData(PLUGIN, FILL, JSON.stringify(settings));
@@ -10220,7 +10220,7 @@ const PAGE_JS: &str = r##"(() => {
     const count = nodes.length;
     closeFill(current, true);
     if (current.group && settings.editable) restackAbove(figma, current.group);
-    if (!quiet) figma.notify(`${count} ${count === 1 ? "copy" : "copies"} placed`, { timeout: 1500 });
+    if (!quiet) figma.notify(`已放置 ${count} 个副本`, { timeout: 1500 });
   };
   const closeFill = (current, applied) => {
     if (filling !== current) return;
@@ -10233,7 +10233,7 @@ const PAGE_JS: &str = r##"(() => {
       // The shape it was opened on back in place of another used since
       if (current.first && current.first.node !== current.source && !current.first.node.removed)
         try {
-          swapSource(current, current.first.node, current.wasVisible, "Shape Fill");
+          swapSource(current, current.first.node, current.wasVisible, "形状填充");
           current.container = current.first.node;
           current.wasVisible = current.first.shown;
         } catch {}
@@ -10345,38 +10345,38 @@ const PAGE_JS: &str = r##"(() => {
     // The layers it's filled with: each with how often it's used, and a
     // way to add what's selected
     const list = element("div", { className: "rows" });
-    const hint = element("div", { className: "row" }, element("span", { className: "label", textContent: "Select layers on the canvas, then add them" }));
+    const hint = element("div", { className: "row" }, element("span", { className: "label", textContent: "在画布上选中图层后点击添加" }));
     hint.style.gridTemplateColumns = "1fr";
-    const add = element("button", { type: "button", className: "chip", textContent: "Add selected" });
+    const add = element("button", { type: "button", className: "chip", textContent: "添加所选" });
     add.addEventListener("click", async () => {
       const ids = new Set(current.seeds.map((seed) => seed.node.id));
       const own = new Set([current.container.id, current.wrap?.id, current.group?.id, current.result?.id]);
       const fresh = current.figma.currentPage.selection.filter((node) => !ids.has(node.id) && !own.has(node.id) && "clone" in node);
-      if (!fresh.length) return current.figma.notify("Select layers to fill with first", { timeout: 2000 });
+      if (!fresh.length) return current.figma.notify("请先选择用于填充的图层", { timeout: 2000 });
       try {
         current.seeds.push(...(await Promise.all(fresh.map((node) => readSeed(node, 1)))));
       } catch {
-        return current.figma.notify("Couldn't read those layers", { timeout: 2000 });
+        return current.figma.notify("无法读取这些图层", { timeout: 2000 });
       }
       s.seeds = current.seeds.map((seed) => ({ id: seed.node.id, weight: seed.weight }));
       shape = "";
       refill(current);
       show();
     });
-    const adding = element("div", { className: "row" }, element("span", { className: "label", textContent: "Fill with" }), element("div", { className: "chips" }, add));
+    const adding = element("div", { className: "row" }, element("span", { className: "label", textContent: "填充图层" }), element("div", { className: "chips" }, add));
     adding.style.gridTemplateColumns = "1fr auto";
     // The shape it fills, changed to what's selected
     const shapeName = element("span", { className: "label" });
     Object.assign(shapeName.style, { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-    const useShape = element("button", { type: "button", className: "chip", textContent: "Use selected" });
-    useShape.title = "Fill the selected layer instead, letting go of this one";
+    const useShape = element("button", { type: "button", className: "chip", textContent: "使用所选" });
+    useShape.title = "改为填充当前所选图层，并释放原形状";
     useShape.addEventListener("click", async () => {
       if (current.busy) return;
       const own = new Set([current.wrap?.id, current.group?.id, current.result?.id]);
-      const node = pickedSource(current, own, "shape");
+      const node = pickedSource(current, own, "形状");
       if (!node) return;
       try {
-        const shown = swapSource(current, node, current.wasVisible, "Shape Fill");
+        const shown = swapSource(current, node, current.wasVisible, "形状填充");
         current.container = node;
         current.wasVisible = shown;
         if (current.result && !current.result.removed) node.parent.insertChild(node.parent.children.indexOf(node) + 1, current.result);
@@ -10389,13 +10389,13 @@ const PAGE_JS: &str = r##"(() => {
         s.seeds = current.seeds.map((seed) => ({ id: seed.node.id, weight: seed.weight }));
         shape = "";
       } catch {
-        current.figma.notify("Couldn't use that layer", { timeout: 2000 });
+        current.figma.notify("无法使用该图层", { timeout: 2000 });
       }
       current.figma.currentPage.selection = [current.wrap ?? current.group ?? current.container].filter((one) => one && !one.removed);
       refill(current);
       show();
     });
-    const shapeRow = element("div", { className: "row" }, element("span", { className: "label", textContent: "Shape" }), shapeName, useShape);
+    const shapeRow = element("div", { className: "row" }, element("span", { className: "label", textContent: "形状" }), shapeName, useShape);
     shapeRow.style.gridTemplateColumns = "96px 1fr auto";
     let shape = "";
     const buildList = () => {
@@ -10410,15 +10410,15 @@ const PAGE_JS: &str = r##"(() => {
         const name = element("span", { className: "label", textContent: seed.node.name });
         Object.assign(name.style, { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
         const often = element("input", { type: "range", min: 0, max: 100, value: String(Math.round(seed.weight * 50)) });
-        often.setAttribute("aria-label", `How often ${seed.node.name} is used`);
-        often.title = "How often it's used";
+        often.setAttribute("aria-label", `${seed.node.name}出现频率`);
+        often.title = "出现频率";
         often.style.width = "72px";
         often.addEventListener("input", () => {
           seed.weight = Number(often.value) / 50;
           s.seeds = current.seeds.map((one) => ({ id: one.node.id, weight: one.weight }));
           refill(current);
         });
-        const remove = element("button", { type: "button", className: "icon-button", title: "Remove", innerHTML: REMOVE });
+        const remove = element("button", { type: "button", className: "icon-button", title: "移除", innerHTML: REMOVE });
         remove.addEventListener("click", () => {
           current.seeds.splice(i, 1);
           s.seeds = current.seeds.map((one) => ({ id: one.node.id, weight: one.weight }));
@@ -10430,12 +10430,12 @@ const PAGE_JS: &str = r##"(() => {
         row.style.gridTemplateColumns = "16px 1fr 72px 24px";
       });
     };
-    const shapes = element("section", {}, element("div", { className: "caption", textContent: "Shapes" }), shapeRow, list, hint, adding);
+    const shapes = element("section", {}, element("div", { className: "caption", textContent: "形状与元素" }), shapeRow, list, hint, adding);
     const fitting = segments(
-      "Fit",
+      "适配",
       [
-        ["inside", "Inside", "Each copy wholly inside the shape"],
-        ["loose", "Loose", "Copies can cross the edge, as if poured in"],
+        ["inside", "内部", "每个副本完全位于形状内部"],
+        ["loose", "宽松", "允许副本超出边缘，如同倾倒其中"],
       ],
       () => s.fit,
       (value) => change("fit", value),
@@ -10443,42 +10443,42 @@ const PAGE_JS: &str = r##"(() => {
     const placing = element(
       "section",
       {},
-      element("div", { className: "caption", textContent: "Fit" }),
-      element("div", { className: "row" }, element("span", { className: "label", textContent: "Fit" }), fitting),
+      element("div", { className: "caption", textContent: "适配" }),
+      element("div", { className: "row" }, element("span", { className: "label", textContent: "适配" }), fitting),
       element(
         "div",
         { className: "rows" },
         ...[
-          ["margin", "Margin", "px", (u) => ({ min: 0, max: Math.max(10, Math.round(u * 0.1)), shape: "curve" })],
-          ["gap", "Gap", "px", (u) => ({ min: -Math.max(5, Math.round(u * 0.03)), max: Math.max(10, Math.round(u * 0.08)) })],
-          ["density", "Density", "%", () => ({ min: 1, max: 100 })],
-          ["most", "Most copies", "", () => ({ min: 1, max: 1000, shape: "curve" })],
+          ["margin", "边距", "px", (u) => ({ min: 0, max: Math.max(10, Math.round(u * 0.1)), shape: "curve" })],
+          ["gap", "间距", "px", (u) => ({ min: -Math.max(5, Math.round(u * 0.03)), max: Math.max(10, Math.round(u * 0.08)) })],
+          ["density", "密度", "%", () => ({ min: 1, max: 100 })],
+          ["most", "最大数量", "", () => ({ min: 1, max: 1000, shape: "curve" })],
         ].map(slider),
       ),
     );
     const sizing = element(
       "section",
       {},
-      element("div", { className: "caption", textContent: "Size and turn" }),
+      element("div", { className: "caption", textContent: "大小与旋转" }),
       element(
         "div",
         { className: "rows" },
         ...[
-          ["size", "Size", "%", () => ({ min: 5, max: 400, middle: 100 })],
-          ["variation", "Size varies", "%", () => ({ min: 0, max: 100 })],
-          ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
-          ["spin", "Angle varies", "°", () => ({ min: 0, max: 180 })],
+          ["size", "大小", "%", () => ({ min: 5, max: 400, middle: 100 })],
+          ["variation", "大小变化", "%", () => ({ min: 0, max: 100 })],
+          ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
+          ["spin", "角度变化", "°", () => ({ min: 0, max: 180 })],
         ].map(slider),
       ),
     );
     // Colours: the layers' own, picked from a palette of your own, or
     // random hues at a saturation and lightness
     const coloring = segments(
-      "Colors",
+      "颜色",
       [
-        ["original", "Their own"],
-        ["palette", "Palette", "Each copy one of the palette's colours"],
-        ["random", "Random", "Each copy a random hue"],
+        ["original", "原色"],
+        ["palette", "调色板", "每个副本从调色板中取色"],
+        ["random", "随机", "每个副本使用随机色相"],
       ],
       () => s.colorMode,
       (value) => change("colorMode", value),
@@ -10498,11 +10498,11 @@ const PAGE_JS: &str = r##"(() => {
             refill(current);
             drawFillPreview(current);
           },
-          `Palette colour ${i + 1}`,
+          `调色板颜色 ${i + 1}`,
         );
         paint();
         swatch.style.width = swatch.style.height = "20px";
-        const remove = element("button", { type: "button", className: "icon-button", title: "Remove colour", innerHTML: REMOVE });
+        const remove = element("button", { type: "button", className: "icon-button", title: "移除颜色", innerHTML: REMOVE });
         remove.disabled = s.palette.length <= 1;
         remove.addEventListener("click", () => {
           s.palette.splice(i, 1);
@@ -10513,7 +10513,7 @@ const PAGE_JS: &str = r##"(() => {
         Object.assign(pair.style, { display: "inline-flex", alignItems: "center" });
         swatches.append(pair);
       });
-      const more = element("button", { type: "button", className: "icon-button", title: "Add a colour", innerHTML: ADD });
+      const more = element("button", { type: "button", className: "icon-button", title: "添加颜色", innerHTML: ADD });
       more.addEventListener("click", () => {
         s.palette.push(hslHex(Math.random() * 360, 0.65, 0.55));
         refill(current);
@@ -10527,14 +10527,14 @@ const PAGE_JS: &str = r##"(() => {
       "div",
       { className: "rows" },
       ...[
-        ["saturation", "Saturation", "%", () => ({ min: 0, max: 100 })],
-        ["lightness", "Lightness", "%", () => ({ min: 0, max: 100 })],
+        ["saturation", "饱和度", "%", () => ({ min: 0, max: 100 })],
+        ["lightness", "明度", "%", () => ({ min: 0, max: 100 })],
       ].map(slider),
     );
-    const colors = element("section", {}, element("div", { className: "caption", textContent: "Colors" }), element("div", { className: "row wide" }, coloring), paletteRow, randomRows);
-    const shuffle = element("button", { type: "button", className: "chip", textContent: "Shuffle" });
+    const colors = element("section", {}, element("div", { className: "caption", textContent: "颜色" }), element("div", { className: "row wide" }, coloring), paletteRow, randomRows);
+    const shuffle = element("button", { type: "button", className: "chip", textContent: "随机" });
     shuffle.addEventListener("click", () => change("seed", Math.floor(Math.random() * 65536)));
-    const shuffleRow = element("div", { className: "row" }, element("span", { className: "label", textContent: "Layout" }), shuffle);
+    const shuffleRow = element("div", { className: "row" }, element("span", { className: "label", textContent: "排布" }), shuffle);
     shuffle.style.gridColumn = "span 2";
     shuffle.style.justifySelf = "start";
     sizing.append(shuffleRow);
@@ -10542,8 +10542,8 @@ const PAGE_JS: &str = r##"(() => {
     showing.addEventListener("change", () => change("showShape", showing.checked));
     const editable = element("input", { type: "checkbox" });
     editable.addEventListener("change", () => change("editable", editable.checked));
-    const result = element("section", {}, checkRow("Show the shape", showing, "The shape under the copies, or only the copies"), checkRow("Keep editable", editable, "The shape kept in a group Shape Fill can change later, the copies made again then"));
-    const reset = element("button", { type: "button", className: "link", textContent: "Reset" });
+    const result = element("section", {}, checkRow("显示原形状", showing, "在副本下方保留显示原形状，关闭则仅显示副本"), checkRow("保持可编辑", editable, "将原形状保留在编组中，便于后续由形状填充修改"));
+    const reset = element("button", { type: "button", className: "link", textContent: "重置" });
     reset.addEventListener("click", () => {
       Object.assign(s, structuredClone(FILL_DEFAULTS), { seeds: s.seeds, editable: s.editable });
       refill(current);
@@ -10551,12 +10551,12 @@ const PAGE_JS: &str = r##"(() => {
     });
     const scroll = element("div", { className: "scroll" }, presets, shapes, placing, sizing, colors, result, element("div", { className: "under" }, reset));
     const name = element("div", { className: "source", textContent: current.container.name });
-    const cancel = element("button", { type: "button", className: "button", textContent: "Cancel" });
+    const cancel = element("button", { type: "button", className: "button", textContent: "取消" });
     cancel.addEventListener("click", () => closeFill(current, false));
     const go = element("button", { type: "button", className: "button primary" });
     go.addEventListener("click", () => applyFill(current));
     const footer = element("div", { className: "footer" }, name, element("div", { className: "actions" }, cancel, go));
-    const root = makePanel(current.group ? `Shape Fill · ${plainName(current.container.name)}` : "Shape Fill", () => closeFill(current, false), canvas, scroll, footer);
+    const root = makePanel(current.group ? `形状填充 · ${plainName(current.container.name)}` : "形状填充", () => closeFill(current, false), canvas, scroll, footer);
     const show = () => {
       shapeName.textContent = current.container.name;
       name.textContent = current.container.name;
@@ -10572,7 +10572,7 @@ const PAGE_JS: &str = r##"(() => {
       showing.checked = s.showShape;
       const count = current.placed.length;
       if (!current.busy) {
-        go.textContent = current.group ? `Update ${count} ${count === 1 ? "copy" : "copies"}` : `Place ${count} ${count === 1 ? "copy" : "copies"}`;
+        go.textContent = current.group ? `更新 ${count} 个副本` : `放置 ${count} 个副本`;
         go.disabled = !count;
       }
       drawFillPreview(current);
@@ -10585,7 +10585,7 @@ const PAGE_JS: &str = r##"(() => {
       // How far placing the copies has got
       progress: (done, all) => {
         go.disabled = true;
-        go.textContent = `Placing ${done} of ${all}…`;
+        go.textContent = `正在放置 ${done} / ${all}…`;
       },
     };
     current.keys = panelKeys(root, () => filling === current, () => closeFill(current, false), () => applyFill(current));
@@ -10648,13 +10648,13 @@ const PAGE_JS: &str = r##"(() => {
   };
   EFFECTS.push({
     id: FILL,
-    name: "Shape Fill",
+    name: "形状填充",
     kind: "vector",
-    about: "Fill a shape with copies of other layers",
+    about: "用其他图层的副本填满形状",
     icon: FILL_ICON,
     of: (node) => fillOf(node),
     saved: (group) => savedSettings(group, FILL, FILL_DEFAULTS),
-    summary: (s) => `${(s.seeds ?? []).length} ${(s.seeds ?? []).length === 1 ? "layer" : "layers"} · ${s.fit === "loose" ? "Loose" : "Inside"}`,
+    summary: (s) => `${(s.seeds ?? []).length} 个图层 · ${s.fit === "loose" ? "宽松" : "内部"}`,
     open: guarded((figma, edit, run) => openFill(figma, edit, run)),
     thumb: () => fillThumb(),
   });
@@ -11274,14 +11274,14 @@ const PAGE_JS: &str = r##"(() => {
       seedNodes = selected.filter((node) => node !== source);
     } else {
       if (selected.length !== 1) {
-        figma.notify(`Select one layer for ${spec.name}`, { timeout: 2000 });
+        figma.notify(`请选择一个图层以应用${spec.name}`, { timeout: 2000 });
         return;
       }
       source = selected[0];
     }
     if (run) Object.assign(settings, structuredClone(run), { editable: true });
     if (source.type === "SECTION" || !("clone" in source)) {
-      figma.notify(`Sections can't take ${spec.name}`, { timeout: 2000 });
+      figma.notify(`分区不支持${spec.name}`, { timeout: 2000 });
       return;
     }
     if (spec.seeds) {
@@ -11312,13 +11312,13 @@ const PAGE_JS: &str = r##"(() => {
     } catch {
       vectoring = null;
       if (run) throw new Error("Couldn't read the layer");
-      figma.notify("Couldn't read the layer", { timeout: 2000 });
+      figma.notify("无法读取该图层", { timeout: 2000 });
       return;
     }
     if (vectoring !== current) return;
     if (!run && !spec.seeds && !current.items.length && !spec.anyLayer) {
       vectoring = null;
-      figma.notify(`${spec.name} needs a shape or text with a fill or stroke`, { timeout: 2500 });
+      figma.notify(`${spec.name}需要带填充或描边的形状或文本`, { timeout: 2500 });
       return;
     }
     for (const node of current.kept) node.visible = false;
@@ -11386,7 +11386,7 @@ const PAGE_JS: &str = r##"(() => {
     } catch (error) {
       if (vectoring === current) closeVector(current, false);
       if (quiet) throw error;
-      current.figma.notify(`Couldn't make the ${current.spec.name.toLowerCase()}`, { timeout: 2000 });
+      current.figma.notify(`无法生成${current.spec.name}`, { timeout: 2000 });
     }
   };
   const finishVector = async (current, quiet) => {
@@ -11434,7 +11434,7 @@ const PAGE_JS: &str = r##"(() => {
     if (!(current.group && settings.editable && underOthers(current.group))) commitUndo(figma);
     closeVector(current, true);
     if (current.group && settings.editable) restackAbove(figma, current.group);
-    if (!quiet) figma.notify(spec.done?.(current) ?? `${spec.name} made`, { timeout: 1500 });
+    if (!quiet) figma.notify(spec.done?.(current) ?? `已生成${spec.name}`, { timeout: 1500 });
   };
   const closeVector = (current, applied) => {
     if (vectoring !== current) return;
@@ -11657,7 +11657,7 @@ const PAGE_JS: &str = r##"(() => {
       color: (key, label) => {
         const { swatch, paint } = colorSwatch(() => s[key], (value) => change(key, value), label);
         const hex = element("input", { type: "text", spellcheck: false, maxLength: 7 });
-        hex.setAttribute("aria-label", `${label}, hex`);
+        hex.setAttribute("aria-label", `${label}，十六进制`);
         hex.addEventListener("change", () => {
           const parsed = parseHex(hex.value);
           if (parsed) change(key, parsed);
@@ -11671,8 +11671,8 @@ const PAGE_JS: &str = r##"(() => {
         });
         return element("div", { className: "row" }, element("span", { className: "label", textContent: label }), element("div", { className: "color-field" }, swatch, hex));
       },
-      shuffle: (key, label = "Layout") => {
-        const button = element("button", { type: "button", className: "chip", textContent: "Shuffle" });
+      shuffle: (key, label = "排布") => {
+        const button = element("button", { type: "button", className: "chip", textContent: "随机" });
         button.addEventListener("click", () => change(key, Math.floor(Math.random() * 65536)));
         button.style.gridColumn = "span 2";
         button.style.justifySelf = "start";
@@ -11686,37 +11686,37 @@ const PAGE_JS: &str = r##"(() => {
       // off, and a way to add what's selected
       seeds: () => {
         const list = element("div", { className: "rows" });
-        const hint = element("div", { className: "row" }, element("span", { className: "label", textContent: "Select layers on the canvas, then add them" }));
+        const hint = element("div", { className: "row" }, element("span", { className: "label", textContent: "在画布上选中图层后点击添加" }));
         hint.style.gridTemplateColumns = "1fr";
-        const add = element("button", { type: "button", className: "chip", textContent: "Add selected" });
+        const add = element("button", { type: "button", className: "chip", textContent: "添加所选" });
         let shape = "";
         add.addEventListener("click", () => {
           const ids = new Set(current.seeds.map((seed) => seed.node.id));
           const own = new Set([current.source.id, current.wrap?.id, current.group?.id, ...current.made.map((node) => node.id)]);
           const fresh = current.figma.currentPage.selection.filter((node) => !ids.has(node.id) && !own.has(node.id) && "clone" in node);
-          if (!fresh.length) return current.figma.notify("Select layers to add first", { timeout: 2000 });
+          if (!fresh.length) return current.figma.notify("请先选择要添加的图层", { timeout: 2000 });
           try {
             current.seeds.push(...fresh.map(readVectorSeed));
           } catch {
-            return current.figma.notify("Couldn't read those layers", { timeout: 2000 });
+            return current.figma.notify("无法读取这些图层", { timeout: 2000 });
           }
           s.seeds = current.seeds.map((seed) => seed.node.id);
           spec.read?.(current);
           scheduleVector(current);
           show();
         });
-        const adding = element("div", { className: "row" }, element("span", { className: "label", textContent: spec.seedsLabel ?? "Layers" }), element("div", { className: "chips" }, add));
+        const adding = element("div", { className: "row" }, element("span", { className: "label", textContent: spec.seedsLabel ?? "图层" }), element("div", { className: "chips" }, add));
         adding.style.gridTemplateColumns = "1fr auto";
         // The path they go along, changed to what's selected
         let path = null;
         if (spec.sourceLabel) {
           const named = element("span", { className: "label" });
           Object.assign(named.style, { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-          const use = element("button", { type: "button", className: "chip", textContent: "Use selected" });
-          use.title = `Use the selected layer as the ${spec.sourceLabel.toLowerCase()}, letting go of this one`;
+          const use = element("button", { type: "button", className: "chip", textContent: "使用所选" });
+          use.title = `将所选图层用作${spec.sourceLabel}，并释放原图层`;
           use.addEventListener("click", () => {
             const own = new Set([current.wrap?.id, current.group?.id, ...current.made.map((node) => node.id)]);
-            const node = pickedSource(current, own, spec.sourceLabel.toLowerCase());
+            const node = pickedSource(current, own, spec.sourceLabel);
             if (!node) return;
             try {
               const shown = swapSource(current, node, current.sourceWas, spec.name);
@@ -11726,7 +11726,7 @@ const PAGE_JS: &str = r##"(() => {
               s.seeds = current.seeds.map((seed) => seed.node.id);
               rereadVector(current);
             } catch {
-              current.figma.notify("Couldn't use that layer", { timeout: 2000 });
+              current.figma.notify("无法使用该图层", { timeout: 2000 });
             }
             current.figma.currentPage.selection = [current.wrap ?? current.group ?? current.source].filter((one) => one && !one.removed);
             scheduleVector(current);
@@ -11745,7 +11745,7 @@ const PAGE_JS: &str = r##"(() => {
           current.seeds.forEach((seed, i) => {
             const name = element("span", { className: "label", textContent: seed.node.name });
             Object.assign(name.style, { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-            const remove = element("button", { type: "button", className: "icon-button", title: "Remove", innerHTML: REMOVE });
+            const remove = element("button", { type: "button", className: "icon-button", title: "移除", innerHTML: REMOVE });
             remove.addEventListener("click", () => {
               current.seeds.splice(i, 1);
               s.seeds = current.seeds.map((one) => one.node.id);
@@ -11757,7 +11757,7 @@ const PAGE_JS: &str = r##"(() => {
             row.style.gridTemplateColumns = "1fr 24px";
           });
         });
-        return element("section", {}, element("div", { className: "caption", textContent: spec.seedsCaption ?? "Layers" }), ...(path ? [path] : []), adding, list, hint);
+        return element("section", {}, element("div", { className: "caption", textContent: spec.seedsCaption ?? "图层" }), ...(path ? [path] : []), adding, list, hint);
       },
       current,
     };
@@ -11835,14 +11835,14 @@ const PAGE_JS: &str = r##"(() => {
     const sections = spec.panel(ui);
     const editable = element("input", { type: "checkbox" });
     editable.addEventListener("change", () => change("editable", editable.checked));
-    const result = element("section", {}, checkRow("Keep editable", editable, `The original kept in a group ${spec.name} can change later`));
-    const reset = element("button", { type: "button", className: "link", textContent: "Reset" });
+    const result = element("section", {}, checkRow("保持可编辑", editable, `将原图层保留在编组中，便于后续由${spec.name}修改`));
+    const reset = element("button", { type: "button", className: "link", textContent: "重置" });
     reset.addEventListener("click", () => pick(spec.start ?? (() => ({}))));
     const scroll = element("div", { className: "scroll" }, ...[presets, ...sections].filter(Boolean), result, element("div", { className: "under" }, reset));
     const name = element("div", { className: "source", textContent: current.source.name });
-    const cancel = element("button", { type: "button", className: "button", textContent: "Cancel" });
+    const cancel = element("button", { type: "button", className: "button", textContent: "取消" });
     cancel.addEventListener("click", () => closeVector(current, false));
-    const label = current.group ? "Update" : spec.verb;
+    const label = current.group ? "更新" : spec.verb;
     const go = element("button", { type: "button", className: "button primary", textContent: label });
     go.addEventListener("click", () => !current.busy && applyVector(current));
     const footer = element("div", { className: "footer" }, name, element("div", { className: "actions" }, cancel, go));
@@ -11893,21 +11893,21 @@ const PAGE_JS: &str = r##"(() => {
   // the same turned a quarter. Distortion then tapers it, as if seen at an
   // angle
   const WARP_STYLES = [
-    ["arc", "Arc"],
-    ["arcLower", "Arc Lower"],
-    ["arcUpper", "Arc Upper"],
-    ["arch", "Arch"],
-    ["bulge", "Bulge"],
-    ["shellLower", "Shell Lower"],
-    ["shellUpper", "Shell Upper"],
-    ["flag", "Flag"],
-    ["wave", "Wave"],
-    ["fish", "Fish"],
-    ["rise", "Rise"],
-    ["fisheye", "Fisheye"],
-    ["inflate", "Inflate"],
-    ["squeeze", "Squeeze"],
-    ["twist", "Twist"],
+    ["arc", "扇形"],
+    ["arcLower", "下弧"],
+    ["arcUpper", "上弧"],
+    ["arch", "拱形"],
+    ["bulge", "凸起"],
+    ["shellLower", "下贝壳"],
+    ["shellUpper", "上贝壳"],
+    ["flag", "旗帜"],
+    ["wave", "波浪"],
+    ["fish", "鱼形"],
+    ["rise", "上升"],
+    ["fisheye", "鱼眼"],
+    ["inflate", "膨胀"],
+    ["squeeze", "挤压"],
+    ["twist", "扭转"],
   ];
   // A point `x`, `y` from the box's middle, `hw` and `hh` its half sizes,
   // bent by `b`, -1 to 1, as the style says
@@ -11969,23 +11969,23 @@ const PAGE_JS: &str = r##"(() => {
   const WARP_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M4.5 10c5-4 10-4 15 0v5.5c-5-4-10-4-15 0z"/></svg>`;
   const warpEffect = vectorEffect({
     id: "warp",
-    name: "Warp",
-    about: "Bend a shape or text into an arc, flag, wave or bulge",
+    name: "弯曲",
+    about: "将形状或文本弯成拱形、旗帜、波浪或凸起",
     icon: WARP_ICON,
     place: "replace",
-    verb: "Warp",
-    ask: "Select a shape or text to warp",
+    verb: "应用弯曲",
+    ask: "请选择要弯曲的形状或文本",
     defaults: { style: "arc", direction: "horizontal", bend: 50, distortX: 0, distortY: 0, editable: true },
     limits: { bend: [-100, 100], distortX: [-100, 100], distortY: [-100, 100] },
     presets: [
-      ["Arc", () => ({ style: "arc", bend: 50 })],
-      ["Arch", () => ({ style: "arch", bend: 40 })],
-      ["Flag", () => ({ style: "flag", bend: 50 })],
-      ["Bulge", () => ({ style: "bulge", bend: 40 })],
-      ["Rise", () => ({ style: "rise", bend: 50 })],
-      ["Twist", () => ({ style: "twist", bend: 50 })],
+      ["扇形", () => ({ style: "arc", bend: 50 })],
+      ["拱形", () => ({ style: "arch", bend: 40 })],
+      ["旗帜", () => ({ style: "flag", bend: 50 })],
+      ["凸起", () => ({ style: "bulge", bend: 40 })],
+      ["上升", () => ({ style: "rise", bend: 50 })],
+      ["扭转", () => ({ style: "twist", bend: 50 })],
     ],
-    summary: (s) => `${WARP_STYLES.find(([id]) => id === s.style)?.[1] ?? "Arc"} · ${s.bend}%`,
+    summary: (s) => `${WARP_STYLES.find(([id]) => id === s.style)?.[1] ?? "扇形"} · ${s.bend}%`,
     read: (current) => {
       current.box = itemsBounds(current.items);
     },
@@ -12013,23 +12013,23 @@ const PAGE_JS: &str = r##"(() => {
         return [cx + nx, cy + ny];
       };
       const size = Math.max(x1 - x0, y1 - y0);
-      return current.items.map((item) => ({ paths: bendPaths(item.paths, bend, Math.max(0.05, size / 2000), size), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "Warp" }));
+      return current.items.map((item) => ({ paths: bendPaths(item.paths, bend, Math.max(0.05, size / 2000), size), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "弯曲" }));
     },
     panel: (ui) => [
       ui.section(
         "",
-        ui.select("style", "Style", WARP_STYLES),
-        ui.segments("direction", "Direction", [
-          ["horizontal", "Horizontal"],
-          ["vertical", "Vertical"],
+        ui.select("style", "样式", WARP_STYLES),
+        ui.segments("direction", "方向", [
+          ["horizontal", "水平"],
+          ["vertical", "垂直"],
         ]),
-        ui.sliders([["bend", "Bend", "%", () => ({ min: -100, max: 100 })]]),
+        ui.sliders([["bend", "弯曲", "%", () => ({ min: -100, max: 100 })]]),
       ),
       ui.section(
-        "Distortion",
+        "扭曲",
         ui.sliders([
-          ["distortX", "Horizontal", "%", () => ({ min: -100, max: 100 })],
-          ["distortY", "Vertical", "%", () => ({ min: -100, max: 100 })],
+          ["distortX", "水平", "%", () => ({ min: -100, max: 100 })],
+          ["distortY", "垂直", "%", () => ({ min: -100, max: 100 })],
         ]),
       ),
     ],
@@ -12057,27 +12057,27 @@ const PAGE_JS: &str = r##"(() => {
   const SCATTER_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M4.5 16.5c3-5 6-6 9-4.5s4.5 0 6-4.5"/><circle ${STROKE} cx="6.5" cy="9.5" r="1.5"/><circle ${STROKE} cx="12" cy="16.5" r="1"/><circle ${STROKE} cx="16.5" cy="7.5" r="1.5"/></svg>`;
   const scatterEffect = vectorEffect({
     id: "scatterBrush",
-    name: "Scatter Brush",
-    about: "Scatter copies of layers along a path",
+    name: "散布画笔",
+    about: "沿路径散布其他图层的副本",
     icon: SCATTER_ICON,
     place: "replace",
-    verb: "Scatter",
+    verb: "应用散布",
     seeds: true,
-    seedsLabel: "Layers to scatter",
-    sourceLabel: "Path",
-    seedsCaption: "Layers",
-    ask: "Select a path and the layers to scatter along it",
+    seedsLabel: "散布图层",
+    sourceLabel: "路径",
+    seedsCaption: "图层",
+    ask: "请选择一条路径以及要沿其散布的图层",
     showsSource: (s) => s.showPath,
     defaults: { seeds: [], spacing: 120, size: 100, sizeVary: 0, follow: true, angle: 0, angleVary: 0, scatter: 0, order: "sequence", seed: 1, showPath: false, editable: true },
     limits: { spacing: [5, 2000], size: [1, 2000], sizeVary: [0, 100], angle: [-360, 360], angleVary: [0, 180], scatter: [0, 2000] },
     presets: [
-      ["Even", () => ({})],
-      ["Scattered", () => ({ spacing: 70, sizeVary: 50, angleVary: 180, scatter: 120, order: "random" })],
-      ["Confetti", () => ({ spacing: 45, size: 60, sizeVary: 60, angleVary: 180, scatter: 200, order: "random" })],
-      ["Trail", () => ({ spacing: 90, size: 100, sizeVary: 0, scatter: 0, follow: true })],
+      ["均匀", () => ({})],
+      ["散布", () => ({ spacing: 70, sizeVary: 50, angleVary: 180, scatter: 120, order: "random" })],
+      ["彩纸", () => ({ spacing: 45, size: 60, sizeVary: 60, angleVary: 180, scatter: 200, order: "random" })],
+      ["拖尾", () => ({ spacing: 90, size: 100, sizeVary: 0, scatter: 0, follow: true })],
     ],
-    summary: (s) => `${(s.seeds ?? []).length} ${(s.seeds ?? []).length === 1 ? "layer" : "layers"} · ${s.spacing}%`,
-    done: (current) => `${current.made.length} ${current.made.length === 1 ? "copy" : "copies"} placed`,
+    summary: (s) => `${(s.seeds ?? []).length} 个图层 · ${s.spacing}%`,
+    done: (current) => `已放置 ${current.made.length} 个副本`,
     make: (current) => {
       const s = current.settings;
       const { seeds, track } = current;
@@ -12126,28 +12126,28 @@ const PAGE_JS: &str = r##"(() => {
     panel: (ui) => [
       ui.seeds(),
       ui.section(
-        "Spacing and size",
+        "间距与大小",
         ui.sliders([
-          ["spacing", "Spacing", "%", () => ({ min: 10, max: 400, middle: 100 })],
-          ["size", "Size", "%", () => ({ min: 5, max: 400, middle: 100 })],
-          ["sizeVary", "Size varies", "%", () => ({ min: 0, max: 100 })],
-          ["scatter", "Scatter", "%", () => ({ min: 0, max: 400, shape: "curve" })],
+          ["spacing", "间距", "%", () => ({ min: 10, max: 400, middle: 100 })],
+          ["size", "大小", "%", () => ({ min: 5, max: 400, middle: 100 })],
+          ["sizeVary", "大小变化", "%", () => ({ min: 0, max: 100 })],
+          ["scatter", "散布", "%", () => ({ min: 0, max: 400, shape: "curve" })],
         ]),
       ),
       ui.section(
-        "Turn",
-        ui.check("follow", "Turn with the path"),
+        "旋转",
+        ui.check("follow", "随路径方向旋转"),
         ui.sliders([
-          ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
-          ["angleVary", "Angle varies", "°", () => ({ min: 0, max: 180 })],
+          ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
+          ["angleVary", "角度变化", "°", () => ({ min: 0, max: 180 })],
         ]),
-        ui.segments("order", "Order", [
-          ["sequence", "In turn"],
-          ["random", "Random"],
+        ui.segments("order", "顺序", [
+          ["sequence", "按顺序"],
+          ["random", "随机"],
         ]),
         ui.shuffle("seed"),
       ),
-      ui.section("", ui.check("showPath", "Show the path", "The path under the copies, or only the copies")),
+      ui.section("", ui.check("showPath", "显示路径", "在副本下方保留显示路径，关闭则仅显示副本")),
     ],
     thumb: () => {
       const [tile, g] = canvas2d();
@@ -12188,25 +12188,25 @@ const PAGE_JS: &str = r##"(() => {
   const PATTERN_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M4.5 15c2.5-4 5-4 7.5 0s5 4 7.5 0"/><path ${STROKE} d="M4.5 11c2.5-4 5-4 7.5 0s5 4 7.5 0"/><path ${STROKE} d="M8 9v4.5M12 11v4M16 13v4.5"/></svg>`;
   const patternEffect = vectorEffect({
     id: "patternBrush",
-    name: "Pattern Brush",
-    about: "Bend layers end to end along a path",
+    name: "图案画笔",
+    about: "将图层首尾相连沿路径弯曲排列",
     icon: PATTERN_ICON,
     place: "replace",
-    verb: "Make",
+    verb: "生成",
     seeds: true,
-    seedsCaption: "Tiles",
-    seedsLabel: "Layers to bend",
-    sourceLabel: "Path",
-    ask: "Select a path and the layers to bend along it",
+    seedsCaption: "图块",
+    seedsLabel: "弯曲图层",
+    sourceLabel: "路径",
+    ask: "请选择一条路径以及要沿其弯曲的图层",
     showsSource: (s) => s.showPath,
     defaults: { seeds: [], size: 100, spacing: 0, fit: "stretch", flip: false, offset: 0, showPath: false, editable: true },
     limits: { size: [1, 2000], spacing: [-10000, 10000], offset: [-10000, 10000] },
     presets: [
-      ["Stretched", () => ({ fit: "stretch", spacing: 0 })],
-      ["Spaced", (u) => ({ fit: "stretch", spacing: Math.round(u * 0.02) })],
-      ["As drawn", () => ({ fit: "exact", spacing: 0 })],
+      ["拉伸", () => ({ fit: "stretch", spacing: 0 })],
+      ["间隔", (u) => ({ fit: "stretch", spacing: Math.round(u * 0.02) })],
+      ["按原尺寸", () => ({ fit: "exact", spacing: 0 })],
     ],
-    summary: (s) => `${(s.seeds ?? []).length} ${(s.seeds ?? []).length === 1 ? "tile" : "tiles"} · ${s.fit === "stretch" ? "Stretched" : "As drawn"}`,
+    summary: (s) => `${(s.seeds ?? []).length} 个图块 · ${s.fit === "stretch" ? "拉伸" : "按原尺寸"}`,
     make: (current) => {
       const s = current.settings;
       const { seeds, track } = current;
@@ -12247,19 +12247,19 @@ const PAGE_JS: &str = r##"(() => {
     panel: (ui) => [
       ui.seeds(),
       ui.section(
-        "Tiles",
-        ui.segments("fit", "Fit", [
-          ["stretch", "Stretch to fit", "Tiles sized so they fill the path end to end"],
-          ["exact", "As drawn", "Tiles their own length, the end left over"],
+        "图块",
+        ui.segments("fit", "适配", [
+          ["stretch", "拉伸铺满", "缩放图块以首尾完整铺满路径"],
+          ["exact", "按原尺寸", "保持图块原长度，末端留空"],
         ]),
         ui.sliders([
-          ["size", "Size", "%", () => ({ min: 5, max: 400, middle: 100 })],
-          ["spacing", "Spacing", "px", (u) => ({ min: -Math.max(10, Math.round(u * 0.05)), max: Math.max(20, Math.round(u * 0.2)) })],
-          ["offset", "Offset", "px", (u) => ({ min: -Math.max(10, Math.round(u * 0.1)), max: Math.max(10, Math.round(u * 0.1)) })],
+          ["size", "大小", "%", () => ({ min: 5, max: 400, middle: 100 })],
+          ["spacing", "间距", "px", (u) => ({ min: -Math.max(10, Math.round(u * 0.05)), max: Math.max(20, Math.round(u * 0.2)) })],
+          ["offset", "偏移", "px", (u) => ({ min: -Math.max(10, Math.round(u * 0.1)), max: Math.max(10, Math.round(u * 0.1)) })],
         ]),
-        ui.check("flip", "Flip across the path"),
+        ui.check("flip", "沿路径翻转"),
       ),
-      ui.section("", ui.check("showPath", "Show the path", "The path under the tiles, or only the tiles")),
+      ui.section("", ui.check("showPath", "显示路径", "在图块下方保留显示路径，关闭则仅显示图块")),
     ],
     thumb: () => {
       const [tile, g] = canvas2d();
@@ -12392,23 +12392,23 @@ const PAGE_JS: &str = r##"(() => {
   const EXTRUDE_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M5.5 6.5h9v9h-9z"/><path ${STROKE} d="m14.5 6.5 4 4v9h-9l-4-4M14.5 15.5l4 4"/></svg>`;
   const extrudeEffect = vectorEffect({
     id: "extrude",
-    name: "Extrude 3D",
+    name: "3D 挤出",
     follows: true,
     shadows: true,
     orbit: "angle",
-    about: "Give a shape or text depth with shaded sides",
+    about: "为形状或文本赋予带明暗的立体厚度",
     icon: EXTRUDE_ICON,
     place: "below",
-    verb: "Extrude",
-    ask: "Select a shape or text to extrude",
+    verb: "应用挤出",
+    ask: "请选择要挤出的形状或文本",
     start: (u) => ({ depth: Math.max(2, Math.round(u * 0.12)) }),
     defaults: { angle: 45, depth: 20, light: -135, shade: 60, layers: "each", shadows: true, colors: "own", color: "#3b6fe0", follow: true, editable: true },
     limits: { depth: [0, 100000], angle: [-180, 180], light: [-180, 180], shade: [0, 100] },
     presets: [
-      ["Down right", (u) => ({ angle: 45, depth: Math.max(2, Math.round(u * 0.12)) })],
-      ["Down", (u) => ({ angle: 90, depth: Math.max(2, Math.round(u * 0.1)) })],
-      ["Deep", (u) => ({ angle: 50, depth: Math.max(4, Math.round(u * 0.35)) })],
-      ["Up left", (u) => ({ angle: -135, depth: Math.max(2, Math.round(u * 0.12)), light: 45 })],
+      ["向右下", (u) => ({ angle: 45, depth: Math.max(2, Math.round(u * 0.12)) })],
+      ["向下", (u) => ({ angle: 90, depth: Math.max(2, Math.round(u * 0.1)) })],
+      ["深厚", (u) => ({ angle: 50, depth: Math.max(4, Math.round(u * 0.35)) })],
+      ["向左上", (u) => ({ angle: -135, depth: Math.max(2, Math.round(u * 0.12)), light: 45 })],
     ],
     summary: (s) => `${s.depth}px · ${s.angle}°`,
     make: (current) => {
@@ -12570,41 +12570,41 @@ const PAGE_JS: &str = r##"(() => {
             run.paths.push(one.side);
             continue;
           }
-          run = { key, paths: [one.side], winding: "NONZERO", paints: [{ type: "SOLID", color: one.rgb }], opacity: 1, name: "Side", seam: true };
+          run = { key, paths: [one.side], winding: "NONZERO", paints: [{ type: "SOLID", color: one.rgb }], opacity: 1, name: "侧面", seam: true };
           out.push(run);
         } else {
           run = null;
-          out.push({ paths: [one.side], winding: "NONZERO", paints: [linearPaint([one.side], one.from, one.to, one.stops)], opacity: 1, name: "Side", seam: true });
+          out.push({ paths: [one.side], winding: "NONZERO", paints: [linearPaint([one.side], one.from, one.to, one.stops)], opacity: 1, name: "侧面", seam: true });
         }
       }
       return out;
     },
     panel: (ui) => [
       ui.section(
-        "Depth",
+        "深度",
         ui.sliders([
-          ["depth", "Depth", "px", (u) => ({ min: 0, max: Math.max(40, Math.round(u * 1.5)), shape: "curve" })],
-          ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
+          ["depth", "深度", "px", (u) => ({ min: 0, max: Math.max(40, Math.round(u * 1.5)), shape: "curve" })],
+          ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
         ]),
-        ui.segments("layers", "Depth of", [
-          ["each", "Each layer", "Every layer with depth of its own, stacked, so an outline and what's inside it each show theirs"],
-          ["whole", "Whole", "The whole of it as one solid"],
+        ui.segments("layers", "挤出对象", [
+          ["each", "逐层挤出", "每个子图层独立挤出并堆叠，轮廓与内部各自呈现厚度"],
+          ["whole", "整体挤出", "将整体合并为一个实体挤出"],
         ]),
-        ui.check("shadows", "Drop shadows", "Hard drop shadows count as part of their layer, so depth starts at their edge"),
+        ui.check("shadows", "包含投影", "将硬边投影视为图层的一部分，从投影边缘开始挤出"),
       ),
       ui.section(
-        "Light",
+        "光照",
         ui.sliders([
-          ["light", "Light from", "°", () => ({ min: -180, max: 180 })],
-          ["shade", "Shading", "%", () => ({ min: 0, max: 100 })],
+          ["light", "光源方向", "°", () => ({ min: -180, max: 180 })],
+          ["shade", "明暗", "%", () => ({ min: 0, max: 100 })],
         ]),
-        ui.segments("colors", "Sides", [
-          ["own", "Its colours"],
-          ["color", "One colour"],
+        ui.segments("colors", "侧面颜色", [
+          ["own", "自身颜色"],
+          ["color", "单一颜色"],
         ]),
-        ui.when(ui.color("color", "Color"), () => ui.s.colors === "color"),
+        ui.when(ui.color("color", "颜色"), () => ui.s.colors === "color"),
       ),
-      ui.section("", ui.check("follow", "Update with the original", "Made again when the original's shape, outline, text or font changes")),
+      ui.section("", ui.check("follow", "随原图层更新", "原图层的形状、描边、文本或字体修改时自动重新生成")),
     ],
     thumb: () => {
       const [tile, g] = canvas2d();
@@ -12765,21 +12765,21 @@ const PAGE_JS: &str = r##"(() => {
   const SHADOW_LONG_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M5.5 5.5h7v7h-7z"/><path ${STROKE} d="m12.5 5.5 7 7v7h-7l-7-7"/></svg>`;
   const longShadowEffect = vectorEffect({
     id: "longShadow",
-    name: "Long Shadow",
+    name: "长阴影",
     follows: true,
     orbit: "angle",
-    about: "Cast a long flat shadow at an angle",
+    about: "沿指定角度投射扁平长阴影",
     icon: SHADOW_LONG_ICON,
     place: "below",
-    verb: "Add shadow",
-    ask: "Select a shape or text to cast a shadow",
+    verb: "添加阴影",
+    ask: "请选择要投射阴影的形状或文本",
     start: (u) => ({ length: Math.max(4, Math.round(u * 1.2)) }),
     defaults: { angle: 45, length: 120, color: "#000000", opacity: 30, fade: 100, follow: true, editable: true },
     limits: { length: [0, 100000], angle: [-180, 180], opacity: [0, 100], fade: [0, 100] },
     presets: [
-      ["Classic", (u) => ({ angle: 45, length: Math.max(4, Math.round(u * 1.2)), opacity: 30, fade: 100 })],
-      ["Solid", (u) => ({ angle: 45, length: Math.max(4, Math.round(u * 0.6)), opacity: 22, fade: 0 })],
-      ["Down", (u) => ({ angle: 90, length: Math.max(4, Math.round(u * 0.8)), opacity: 28, fade: 100 })],
+      ["经典", (u) => ({ angle: 45, length: Math.max(4, Math.round(u * 1.2)), opacity: 30, fade: 100 })],
+      ["纯色", (u) => ({ angle: 45, length: Math.max(4, Math.round(u * 0.6)), opacity: 22, fade: 0 })],
+      ["向下", (u) => ({ angle: 90, length: Math.max(4, Math.round(u * 0.8)), opacity: 28, fade: 100 })],
     ],
     summary: (s) => `${s.length}px · ${s.angle}°`,
     read: (current) => {
@@ -12810,25 +12810,25 @@ const PAGE_JS: &str = r##"(() => {
             { position: 1, color: { r, g, b, a: 1 - s.fade / 100 } },
           ]),
         ];
-      return [{ paths, winding: "NONZERO", paints, opacity: s.opacity / 100, name: "Long Shadow" }];
+      return [{ paths, winding: "NONZERO", paints, opacity: s.opacity / 100, name: "长阴影" }];
     },
     panel: (ui) => [
       ui.section(
         "",
         ui.sliders([
-          ["length", "Length", "px", (u) => ({ min: 0, max: Math.max(40, Math.round(u * 4)), shape: "curve" })],
-          ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
+          ["length", "长度", "px", (u) => ({ min: 0, max: Math.max(40, Math.round(u * 4)), shape: "curve" })],
+          ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
         ]),
       ),
       ui.section(
-        "Look",
-        ui.color("color", "Color"),
+        "外观",
+        ui.color("color", "颜色"),
         ui.sliders([
-          ["opacity", "Opacity", "%", () => ({ min: 0, max: 100 })],
-          ["fade", "Fade", "%", () => ({ min: 0, max: 100 })],
+          ["opacity", "不透明度", "%", () => ({ min: 0, max: 100 })],
+          ["fade", "淡出", "%", () => ({ min: 0, max: 100 })],
         ]),
       ),
-      ui.section("", ui.check("follow", "Update with the original", "Made again when the original's shape, outline, text or font changes")),
+      ui.section("", ui.check("follow", "随原图层更新", "原图层的形状、描边、文本或字体修改时自动重新生成")),
     ],
     thumb: () => {
       const [tile, g] = canvas2d();
@@ -13032,12 +13032,12 @@ const PAGE_JS: &str = r##"(() => {
   const OUTLINE_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><circle ${STROKE} cx="12" cy="12" r="3"/><circle ${STROKE} cx="12" cy="12" r="5.5"/><circle ${STROKE} cx="12" cy="12" r="8"/></svg>`;
   const outlineEffect = vectorEffect({
     id: "outlineStack",
-    name: "Outline Stack",
-    about: "Stack rings round a shape or text, or inside it",
+    name: "描边堆叠",
+    about: "在形状或文本外围或内部堆叠多层描边",
     icon: OUTLINE_ICON,
     place: "below",
-    verb: "Add outlines",
-    ask: "Select a shape or text to outline",
+    verb: "添加描边",
+    ask: "请选择要添加描边的形状或文本",
     wait: 120,
     inFile: true,
     // Rings inside go over it, as it'd hide them
@@ -13046,13 +13046,13 @@ const PAGE_JS: &str = r##"(() => {
     defaults: { side: "outside", rings: 3, width: 4, gap: 4, join: "ROUND", color: "#1e1e1e", alternate: false, color2: "#f24822", editable: true },
     limits: { rings: [1, 20], width: [0.5, 10000], gap: [0, 10000] },
     presets: [
-      ["Retro", (u) => ({ rings: 3, width: Math.max(1, Math.round(u * 0.025)), gap: Math.max(1, Math.round(u * 0.025)), alternate: false })],
-      ["Halo", (u) => ({ rings: 1, width: Math.max(2, Math.round(u * 0.06)), gap: Math.max(1, Math.round(u * 0.03)) })],
-      ["Lines", (u) => ({ rings: 6, width: Math.max(0.5, Math.round(u * 0.008)), gap: Math.max(1, Math.round(u * 0.016)) })],
-      ["Inline", (u) => ({ side: "inside", rings: 2, width: Math.max(1, Math.round(u * 0.015)), gap: Math.max(1, Math.round(u * 0.015)) })],
+      ["复古", (u) => ({ rings: 3, width: Math.max(1, Math.round(u * 0.025)), gap: Math.max(1, Math.round(u * 0.025)), alternate: false })],
+      ["光环", (u) => ({ rings: 1, width: Math.max(2, Math.round(u * 0.06)), gap: Math.max(1, Math.round(u * 0.03)) })],
+      ["线条", (u) => ({ rings: 6, width: Math.max(0.5, Math.round(u * 0.008)), gap: Math.max(1, Math.round(u * 0.016)) })],
+      ["内描边", (u) => ({ side: "inside", rings: 2, width: Math.max(1, Math.round(u * 0.015)), gap: Math.max(1, Math.round(u * 0.015)) })],
     ],
-    summary: (s) => `${s.rings} ${s.rings === 1 ? "ring" : "rings"} · ${s.side === "inside" ? "Inside" : "Outside"}`,
-    done: (current) => `${current.made.length} ${current.made.length === 1 ? "ring" : "rings"} made`,
+    summary: (s) => `${s.rings} 层 · ${s.side === "inside" ? "内部" : "外部"}`,
+    done: (current) => `已生成 ${current.made.length} 层描边`,
     read: (current) => {
       // One vector of every outline, kept hidden, for the shape the rings
       // are cut by
@@ -13120,7 +13120,7 @@ const PAGE_JS: &str = r##"(() => {
         ring.fills = [{ type: "SOLID", color: { r, g, b } }];
         ring.strokes = [];
         ring.visible = true;
-        ring.name = `Outline ${i + 1}`;
+        ring.name = `描边 ${i + 1}`;
         entries.push({ node: ring });
       }
       // Outermost at the back
@@ -13192,17 +13192,17 @@ const PAGE_JS: &str = r##"(() => {
     panel: (ui) => [
       ui.section(
         "",
-        ui.segments("side", "Side", [
-          ["outside", "Outside"],
-          ["inside", "Inside"],
+        ui.segments("side", "位置", [
+          ["outside", "外部"],
+          ["inside", "内部"],
         ]),
         ui.sliders([
-          ["rings", "Rings", "", () => ({ min: 1, max: 12 })],
-          ["width", "Width", "px", (u) => ({ min: 0.5, max: Math.max(10, Math.round(u * 0.1)), shape: "curve", digits: 1 })],
-          ["gap", "Gap", "px", (u) => ({ min: 0, max: Math.max(10, Math.round(u * 0.1)), shape: "curve", digits: 1 })],
+          ["rings", "层数", "", () => ({ min: 1, max: 12 })],
+          ["width", "宽度", "px", (u) => ({ min: 0.5, max: Math.max(10, Math.round(u * 0.1)), shape: "curve", digits: 1 })],
+          ["gap", "间距", "px", (u) => ({ min: 0, max: Math.max(10, Math.round(u * 0.1)), shape: "curve", digits: 1 })],
         ]),
       ),
-      ui.section("Colors", ui.color("color", "Color"), ui.check("alternate", "Alternate colours"), ui.when(ui.color("color2", "Second color"), () => ui.s.alternate)),
+      ui.section("颜色", ui.color("color", "颜色"), ui.check("alternate", "交替双色"), ui.when(ui.color("color2", "第二颜色"), () => ui.s.alternate)),
     ],
     thumb: () => {
       const [tile, g] = canvas2d();
@@ -13296,38 +13296,38 @@ const PAGE_JS: &str = r##"(() => {
   // left to right going round and its top to bottom going out, with a hole
   // in the middle if asked, or a circle unrolled the other way
   const POLAR_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><circle ${STROKE} cx="12" cy="12" r="7.5"/><circle ${STROKE} cx="12" cy="12" r="3.5"/><path ${STROKE} d="M12 4.5v4M19.5 12h-4M12 19.5v-4M4.5 12h4"/></svg>`;
-  const POLAR_ABOUT = "Wrap it round a circle, or unroll a circle";
+  const POLAR_ABOUT = "将图层卷成圆形，或将圆形展开为矩形";
   const POLAR_PRESETS = [
-    ["Disc", () => ({ mode: "toPolar", hole: 0 })],
-    ["Ring", () => ({ mode: "toPolar", hole: 45 })],
-    ["Inside out", () => ({ mode: "toPolar", hole: 20, flip: true })],
-    ["Unroll", () => ({ mode: "toRect", hole: 0 })],
+    ["圆盘", () => ({ mode: "toPolar", hole: 0 })],
+    ["圆环", () => ({ mode: "toPolar", hole: 45 })],
+    ["内外翻转", () => ({ mode: "toPolar", hole: 20, flip: true })],
+    ["展开", () => ({ mode: "toRect", hole: 0 })],
   ];
-  const polarSummary = (s) => (s.mode === "toRect" ? "To rectangular" : `To polar${s.hole ? ` · ${s.hole}% hole` : ""}`);
+  const polarSummary = (s) => (s.mode === "toRect" ? "转为平面坐标" : `转为极坐标${s.hole ? ` · ${s.hole}% 内孔` : ""}`);
   const polarPanel = (round) => (ui) => [
     ui.section(
       "",
-      ui.segments("mode", "Mode", [
-        ["toPolar", "To polar", "Left to right goes round, top to bottom goes out"],
-        ["toRect", "To rectangular", "A circle unrolled into a band"],
+      ui.segments("mode", "模式", [
+        ["toPolar", "转为极坐标", "水平方向绕圆展开，垂直方向由内向外延展"],
+        ["toRect", "转为平面坐标", "将圆形展开为矩形条带"],
       ]),
       ui.sliders([
-        ["turn", "Turn", "°", () => ({ min: -180, max: 180 })],
-        ["hole", "Hole", "%", () => ({ min: 0, max: 90 })],
+        ["turn", "旋转", "°", () => ({ min: -180, max: 180 })],
+        ["hole", "内孔", "%", () => ({ min: 0, max: 90 })],
       ]),
-      ui.check("flip", "Inside out", "The top on the outside rather than in the middle"),
-      round ? ui.check("round", "Circle", "A circle, or an oval as wide and tall as the layer") : null,
+      ui.check("flip", "内外翻转", "将顶部置于外圈而非中心"),
+      round ? ui.check("round", "正圆", "使用正圆，或按图层宽高比形成椭圆") : null,
     ),
   ];
   const polarVector = vectorEffect({
     id: "polarVector",
     hidden: true,
-    name: "Polar Coordinates",
+    name: "极坐标",
     about: POLAR_ABOUT,
     icon: POLAR_ICON,
     place: "replace",
-    verb: "Apply",
-    ask: "Select a layer to wrap round a circle",
+    verb: "应用",
+    ask: "请选择要应用极坐标的图层",
     defaults: { mode: "toPolar", turn: 0, hole: 0, flip: false, round: true, editable: true },
     limits: { turn: [-360, 360], hole: [0, 95] },
     presets: POLAR_PRESETS,
@@ -13365,7 +13365,7 @@ const PAGE_JS: &str = r##"(() => {
               return [cx + r * rx * Math.cos(a), cy + r * ry * Math.sin(a)];
             };
       const size = Math.max(w, h);
-      return current.items.map((item) => ({ paths: bendPaths(item.paths, f, Math.max(0.05, size / 2000), size), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "Polar Coordinates" }));
+      return current.items.map((item) => ({ paths: bendPaths(item.paths, f, Math.max(0.05, size / 2000), size), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "极坐标" }));
     },
     panel: polarPanel(true),
     thumb: () => null,
@@ -13373,10 +13373,10 @@ const PAGE_JS: &str = r##"(() => {
   const polarSpec = {
     id: "polarPicture",
     hidden: true,
-    name: "Polar Coordinates",
+    name: "极坐标",
     about: POLAR_ABOUT,
     icon: POLAR_ICON,
-    verb: "Apply",
+    verb: "应用",
     thumb: { sample: "contours", backdrop: "stage", settings: { hole: 18 } },
     defaults: { mode: "toPolar", turn: 0, hole: 0, flip: false, editable: true },
     limits: { turn: [-360, 360], hole: [0, 95] },
@@ -13425,7 +13425,7 @@ const PAGE_JS: &str = r##"(() => {
     },
   };
   const polarPicture = pictureEffect(polarSpec);
-  bothEffect({ id: "polar", name: "Polar Coordinates", about: POLAR_ABOUT, icon: POLAR_ICON, raster: polarPicture, vector: polarVector, thumb: () => pictureThumb(polarSpec) });
+  bothEffect({ id: "polar", name: "极坐标", about: POLAR_ABOUT, icon: POLAR_ICON, raster: polarPicture, vector: polarVector, thumb: () => pictureThumb(polarSpec) });
 
   // ---------- Kaleidoscope ----------
 
@@ -13434,28 +13434,28 @@ const PAGE_JS: &str = r##"(() => {
   // mirrors show it. On vectors the slice is cut by Figma and each segment
   // is a turned or mirrored copy of it
   const KALEIDO_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M12 4.5v15M5.5 8.25l13 7.5M5.5 15.75l13-7.5"/><path ${STROKE} d="m12 7.5 1.5 3-1.5 1.5-1.5-1.5z"/></svg>`;
-  const KALEIDO_ABOUT = "Mirror a slice of it round a centre";
+  const KALEIDO_ABOUT = "将图层切片绕中心镜像对称";
   const KALEIDO_PRESETS = [
-    ["Six", () => ({ segments: 6 })],
-    ["Eight", () => ({ segments: 8 })],
-    ["Twelve", () => ({ segments: 12 })],
-    ["Turned", () => ({ segments: 6, mirror: false })],
+    ["六瓣", () => ({ segments: 6 })],
+    ["八瓣", () => ({ segments: 8 })],
+    ["十二瓣", () => ({ segments: 12 })],
+    ["仅旋转", () => ({ segments: 6, mirror: false })],
   ];
-  const kaleidoSummary = (s) => `${s.segments} segments${s.mirror ? "" : " · turned"}`;
+  const kaleidoSummary = (s) => `${s.segments} 瓣${s.mirror ? "" : " · 旋转"}`;
   const kaleidoPanel = (centre) => (ui) => [
     ui.section(
       "",
       ui.sliders([
-        ["segments", "Segments", "", () => ({ min: 2, max: 24 })],
-        ["angle", "Angle", "°", () => ({ min: -180, max: 180 })],
+        ["segments", "瓣数", "", () => ({ min: 2, max: 24 })],
+        ["angle", "角度", "°", () => ({ min: -180, max: 180 })],
         ...(centre
           ? [
-              ["centerX", "Centre across", "%", () => ({ min: 0, max: 100 })],
-              ["centerY", "Centre down", "%", () => ({ min: 0, max: 100 })],
+              ["centerX", "中心 X", "%", () => ({ min: 0, max: 100 })],
+              ["centerY", "中心 Y", "%", () => ({ min: 0, max: 100 })],
             ]
-          : [["zoom", "Zoom", "%", () => ({ min: 25, max: 400, middle: 100 })]]),
+          : [["zoom", "缩放", "%", () => ({ min: 25, max: 400, middle: 100 })]]),
       ]),
-      ui.check("mirror", "Mirror every other", "Every other segment mirrored, or each turned only"),
+      ui.check("mirror", "交替镜像", "相邻切片交替镜像翻转，关闭则仅依次旋转"),
     ),
   ];
   // A segment's transform about the centre: turned into place, every other
@@ -13465,12 +13465,12 @@ const PAGE_JS: &str = r##"(() => {
   const kaleidoVector = vectorEffect({
     id: "kaleidoVector",
     hidden: true,
-    name: "Kaleidoscope",
+    name: "万花筒",
     about: KALEIDO_ABOUT,
     icon: KALEIDO_ICON,
     place: "replace",
-    verb: "Apply",
-    ask: "Select a layer for the kaleidoscope",
+    verb: "应用",
+    ask: "请选择要应用万花筒的图层",
     inFile: true,
     wait: 80,
     defaults: { segments: 6, angle: 0, centerX: 50, centerY: 50, mirror: true, editable: true },
@@ -13531,7 +13531,7 @@ const PAGE_JS: &str = r##"(() => {
         piece.fills = item.paints;
         piece.strokes = [];
         piece.opacity = item.opacity;
-        piece.name = "Segment";
+        piece.name = "切片";
         const local = multiply(toLocal, piece.absoluteTransform);
         for (let k = 0; k < n; k++) {
           const node = k === 0 ? piece : piece.clone();
@@ -13575,10 +13575,10 @@ const PAGE_JS: &str = r##"(() => {
   const kaleidoSpec = {
     id: "kaleidoPicture",
     hidden: true,
-    name: "Kaleidoscope",
+    name: "万花筒",
     about: KALEIDO_ABOUT,
     icon: KALEIDO_ICON,
-    verb: "Apply",
+    verb: "应用",
     handles: [{ x: "centerX", y: "centerY" }],
     thumb: { sample: "bands", settings: { segments: 8, angle: 12, centerX: 36, centerY: 50 } },
     defaults: { segments: 6, angle: 0, centerX: 50, centerY: 50, zoom: 100, mirror: true, editable: true },
@@ -13617,7 +13617,7 @@ const PAGE_JS: &str = r##"(() => {
     },
   };
   const kaleidoPicture = pictureEffect(kaleidoSpec);
-  bothEffect({ id: "kaleidoscope", name: "Kaleidoscope", about: KALEIDO_ABOUT, icon: KALEIDO_ICON, raster: kaleidoPicture, vector: kaleidoVector, thumb: () => pictureThumb(kaleidoSpec) });
+  bothEffect({ id: "kaleidoscope", name: "万花筒", about: KALEIDO_ABOUT, icon: KALEIDO_ICON, raster: kaleidoPicture, vector: kaleidoVector, thumb: () => pictureThumb(kaleidoSpec) });
 
   // ---------- Reshaping ----------
 
@@ -13674,24 +13674,24 @@ const PAGE_JS: &str = r##"(() => {
   };
   const blendEffect = vectorEffect({
     id: "blend",
-    name: "Blend",
+    name: "混合",
     ownShape: true,
-    about: "Morph one shape into another, its colour with it",
+    about: "将一个形状与颜色平滑过渡到另一个形状",
     icon: BLEND_ICON,
     place: "below",
-    verb: "Blend",
+    verb: "应用混合",
     seeds: true,
-    seedsCaption: "Blends into",
-    seedsLabel: "The shape it ends at",
-    ask: "Select two shapes to blend between",
+    seedsCaption: "混合目标",
+    seedsLabel: "目标形状",
+    ask: "请选择两个要混合的形状",
     defaults: { seeds: [], mode: "smooth", steps: 6, colors: true, ease: 50, editable: true },
     limits: { steps: [1, 200], ease: [0, 100] },
     presets: [
-      ["Smooth", () => ({ mode: "smooth" })],
-      ["Steps", () => ({ mode: "steps", steps: 6 })],
-      ["Many steps", () => ({ mode: "steps", steps: 18 })],
+      ["平滑", () => ({ mode: "smooth" })],
+      ["分步", () => ({ mode: "steps", steps: 6 })],
+      ["多步", () => ({ mode: "steps", steps: 18 })],
     ],
-    summary: (s) => (s.mode === "steps" ? `${s.steps} steps` : "Smooth"),
+    summary: (s) => (s.mode === "steps" ? `${s.steps} 步` : "平滑"),
     // The path a brush follows isn't used: the selected layers are the ends
     read: (current) => {
       current.track = [];
@@ -13737,7 +13737,7 @@ const PAGE_JS: &str = r##"(() => {
         for (let k = 1; k <= count; k++) {
           const t = k / (count + 1);
           const pts = A.map((v, i) => v + (B[i] - v) * t);
-          out.push({ paths: [smoothThrough(pts)], winding: "NONZERO", paints: [{ type: "SOLID", color: rgb(mix(t)) }], opacity: 1, name: `Step ${k}` });
+          out.push({ paths: [smoothThrough(pts)], winding: "NONZERO", paints: [{ type: "SOLID", color: rgb(mix(t)) }], opacity: 1, name: `步 ${k}` });
         }
         return out;
       }
@@ -13773,19 +13773,19 @@ const PAGE_JS: &str = r##"(() => {
                 { position: 1, color: { ...rgb(colorB), a: 1 } },
               ]),
             ];
-      return [{ paths, winding: "NONZERO", paints, opacity: 1, name: "Blend" }];
+      return [{ paths, winding: "NONZERO", paints, opacity: 1, name: "混合" }];
     },
     panel: (ui) => [
       ui.seeds(),
       ui.section(
         "",
-        ui.segments("mode", "Blend", [
-          ["smooth", "Smooth", "One shape from one to the other, its colour a gradient"],
-          ["steps", "Steps", "Shapes between them, each its own layer"],
+        ui.segments("mode", "混合", [
+          ["smooth", "平滑", "合并为单个渐变过渡形状"],
+          ["steps", "分步", "在两者之间生成独立的过渡图层"],
         ]),
-        ui.when(ui.sliders([["steps", "Steps", "", () => ({ min: 1, max: 40 })]]), () => ui.s.mode === "steps"),
-        ui.when(ui.sliders([["ease", "Colour middle", "%", () => ({ min: 0, max: 100 })]]), () => ui.s.mode === "smooth"),
-        ui.check("colors", "Blend colours", "From one shape's colour to the other's, or the first's throughout"),
+        ui.when(ui.sliders([["steps", "步数", "", () => ({ min: 1, max: 40 })]]), () => ui.s.mode === "steps"),
+        ui.when(ui.sliders([["ease", "色彩中点", "%", () => ({ min: 0, max: 100 })]]), () => ui.s.mode === "smooth"),
+        ui.check("colors", "混合颜色", "颜色从起始形状渐变至目标形状，关闭则保持起始颜色"),
       ),
     ],
     thumb: () => {
@@ -13843,22 +13843,22 @@ const PAGE_JS: &str = r##"(() => {
   const ROUGHEN_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="m12 4.5 1.6 2.3 2.7-.9.3 2.8 2.7 1-1.4 2.4 1.6 2.3-2.6 1.1.1 2.8-2.8-.4-1.2 2.6-2-2-2.4 1.5-.8-2.7-2.8-.1.8-2.7-2.3-1.6 2.1-1.9-.9-2.7 2.8-.3.6-2.8 2.6 1.1z"/></svg>`;
   vectorEffect({
     id: "roughen",
-    name: "Roughen",
-    about: "Make its edges jagged or hand drawn",
+    name: "粗糙化",
+    about: "让边缘变得锯齿粗糙或呈现手绘感",
     icon: ROUGHEN_ICON,
     place: "replace",
-    verb: "Roughen",
-    ask: "Select a shape or text to roughen",
+    verb: "应用粗糙化",
+    ask: "请选择要粗糙化的形状或文本",
     start: (u) => ({ size: Math.max(1, Math.round(u * 0.02)) }),
     defaults: { size: 4, detail: 12, smooth: true, seed: 1, editable: true },
     limits: { size: [0, 10000], detail: [1, 200] },
     presets: [
-      ["Hand drawn", (u) => ({ size: Math.max(1, Math.round(u * 0.008)), detail: 8, smooth: true })],
-      ["Rough", (u) => ({ size: Math.max(1, Math.round(u * 0.02)), detail: 14, smooth: true })],
-      ["Jagged", (u) => ({ size: Math.max(1, Math.round(u * 0.03)), detail: 18, smooth: false })],
-      ["Torn", (u) => ({ size: Math.max(1, Math.round(u * 0.012)), detail: 40, smooth: false })],
+      ["手绘", (u) => ({ size: Math.max(1, Math.round(u * 0.008)), detail: 8, smooth: true })],
+      ["粗糙", (u) => ({ size: Math.max(1, Math.round(u * 0.02)), detail: 14, smooth: true })],
+      ["锯齿", (u) => ({ size: Math.max(1, Math.round(u * 0.03)), detail: 18, smooth: false })],
+      ["撕裂", (u) => ({ size: Math.max(1, Math.round(u * 0.012)), detail: 40, smooth: false })],
     ],
-    summary: (s) => `${s.size}px · ${s.smooth ? "Smooth" : "Corners"}`,
+    summary: (s) => `${s.size}px · ${s.smooth ? "平滑" : "尖角"}`,
     make: (current) => {
       const s = current.settings;
       let k = 0;
@@ -13880,19 +13880,19 @@ const PAGE_JS: &str = r##"(() => {
         winding: item.winding,
         paints: item.paints,
         opacity: item.opacity,
-        name: "Roughen",
+        name: "粗糙化",
       }));
     },
     panel: (ui) => [
       ui.section(
         "",
         ui.sliders([
-          ["size", "Size", "px", (u) => ({ min: 0, max: Math.max(10, Math.round(u * 0.1)), shape: "curve" })],
-          ["detail", "Detail", "/100px", () => ({ min: 1, max: 60, shape: "curve" })],
+          ["size", "大小", "px", (u) => ({ min: 0, max: Math.max(10, Math.round(u * 0.1)), shape: "curve" })],
+          ["detail", "细节", "/100px", () => ({ min: 1, max: 60, shape: "curve" })],
         ]),
-        ui.segments("smooth", "Points", [
-          [true, "Smooth"],
-          [false, "Corner"],
+        ui.segments("smooth", "锚点", [
+          [true, "平滑"],
+          [false, "尖角"],
         ]),
         ui.shuffle("seed"),
       ),
@@ -13928,21 +13928,21 @@ const PAGE_JS: &str = r##"(() => {
   const PUCKER_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M12 3.5c.6 4.6 3.9 7.9 8.5 8.5-4.6.6-7.9 3.9-8.5 8.5-.6-4.6-3.9-7.9-8.5-8.5 4.6-.6 7.9-3.9 8.5-8.5Z"/></svg>`;
   vectorEffect({
     id: "puckerBloat",
-    name: "Pucker & Bloat",
-    about: "Pinch its edges into spikes or puff them into lobes",
+    name: "收缩与膨胀",
+    about: "将边缘收成尖刺或向外鼓成花瓣",
     icon: PUCKER_ICON,
     place: "replace",
-    verb: "Apply",
-    ask: "Select a shape or text to pucker or bloat",
+    verb: "应用",
+    ask: "请选择要收缩或膨胀的形状或文本",
     defaults: { amount: -50, points: 1, editable: true },
     limits: { amount: [-200, 200], points: [1, 24] },
     presets: [
-      ["Pucker", () => ({ amount: -60, points: 1 })],
-      ["Bloat", () => ({ amount: 60, points: 1 })],
-      ["Flower", () => ({ amount: 80, points: 3 })],
-      ["Spiky", () => ({ amount: -80, points: 3 })],
+      ["收缩", () => ({ amount: -60, points: 1 })],
+      ["膨胀", () => ({ amount: 60, points: 1 })],
+      ["花朵", () => ({ amount: 80, points: 3 })],
+      ["尖刺", () => ({ amount: -80, points: 3 })],
     ],
-    summary: (s) => `${s.amount < 0 ? "Pucker" : "Bloat"} · ${Math.abs(s.amount)}%`,
+    summary: (s) => `${s.amount < 0 ? "收缩" : "膨胀"} · ${Math.abs(s.amount)}%`,
     make: (current) => {
       const s = current.settings;
       const k = s.amount / 100;
@@ -13982,15 +13982,15 @@ const PAGE_JS: &str = r##"(() => {
         winding: item.winding,
         paints: item.paints,
         opacity: item.opacity,
-        name: "Pucker & Bloat",
+        name: "收缩与膨胀",
       }));
     },
     panel: (ui) => [
       ui.section(
         "",
         ui.sliders([
-          ["amount", "Pucker or bloat", "%", () => ({ min: -100, max: 100 })],
-          ["points", "Points per curve", "", () => ({ min: 1, max: 8 })],
+          ["amount", "收缩或膨胀", "%", () => ({ min: -100, max: 100 })],
+          ["points", "每段锚点数", "", () => ({ min: 1, max: 8 })],
         ]),
       ),
     ],
@@ -14052,19 +14052,19 @@ const PAGE_JS: &str = r##"(() => {
   };
   vectorEffect({
     id: "roundCorners",
-    name: "Round Corners",
-    about: "Round every sharp corner of a shape",
+    name: "圆角",
+    about: "将形状的所有尖角变为圆角",
     icon: ROUND_ICON,
     place: "replace",
-    verb: "Round",
-    ask: "Select a shape or text to round",
+    verb: "应用圆角",
+    ask: "请选择要圆角化的形状或文本",
     start: (u) => ({ radius: Math.max(1, Math.round(u * 0.06)) }),
     defaults: { radius: 12, sharper: 15, editable: true },
     limits: { radius: [0, 100000], sharper: [0, 179] },
     presets: [
-      ["Soft", (u) => ({ radius: Math.max(1, Math.round(u * 0.03)) })],
-      ["Round", (u) => ({ radius: Math.max(1, Math.round(u * 0.08)) })],
-      ["Pill", (u) => ({ radius: Math.max(1, Math.round(u * 0.5)) })],
+      ["柔和", (u) => ({ radius: Math.max(1, Math.round(u * 0.03)) })],
+      ["圆润", (u) => ({ radius: Math.max(1, Math.round(u * 0.08)) })],
+      ["胶囊", (u) => ({ radius: Math.max(1, Math.round(u * 0.5)) })],
     ],
     summary: (s) => `${s.radius}px`,
     make: (current) => {
@@ -14133,14 +14133,14 @@ const PAGE_JS: &str = r##"(() => {
         });
         return out;
       };
-      return current.items.map((item) => ({ paths: item.paths.map(round), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "Round Corners" }));
+      return current.items.map((item) => ({ paths: item.paths.map(round), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "圆角" }));
     },
     panel: (ui) => [
       ui.section(
         "",
         ui.sliders([
-          ["radius", "Radius", "px", (u) => ({ min: 0, max: Math.max(20, Math.round(u * 0.5)), shape: "curve" })],
-          ["sharper", "Only sharper than", "°", () => ({ min: 0, max: 120 })],
+          ["radius", "半径", "px", (u) => ({ min: 0, max: Math.max(20, Math.round(u * 0.5)), shape: "curve" })],
+          ["sharper", "仅处理尖于", "°", () => ({ min: 0, max: 120 })],
         ]),
       ),
     ],
@@ -14199,21 +14199,21 @@ const PAGE_JS: &str = r##"(() => {
   };
   vectorEffect({
     id: "envelope",
-    name: "Envelope",
-    about: "Bend it by dragging a grid of points",
+    name: "封套变形",
+    about: "拖动网格控制点自由弯曲变形",
     icon: ENVELOPE_ICON,
     place: "replace",
-    verb: "Apply",
-    ask: "Select a shape or text to bend",
+    verb: "应用",
+    ask: "请选择要封套变形的形状或文本",
     defaults: { cols: 3, rows: 3, mesh: meshOf(3, 3, () => [0, 0]), editable: true },
     limits: { cols: [2, 6], rows: [2, 6] },
     keep: [],
     presets: [
-      ["Flat", () => ({ cols: 3, rows: 3, mesh: meshOf(3, 3, () => [0, 0]) })],
-      ["Arch", () => ({ cols: 3, rows: 3, mesh: meshOf(3, 3, (u) => [0, -0.25 * Math.sin(Math.PI * u)]) })],
-      ["Bulge", () => ({ cols: 3, rows: 3, mesh: meshOf(3, 3, (u, v) => [(u - 0.5) * 0.3 * Math.sin(Math.PI * v), (v - 0.5) * 0.3 * Math.sin(Math.PI * u)]) })],
-      ["Wave", () => ({ cols: 5, rows: 2, mesh: meshOf(5, 2, (u) => [0, 0.15 * Math.sin(u * Math.PI * 2)]) })],
-      ["Perspective", () => ({ cols: 2, rows: 2, mesh: meshOf(2, 2, (u, v) => [(u - 0.5) * -0.35 * (1 - v), 0]) })],
+      ["平直", () => ({ cols: 3, rows: 3, mesh: meshOf(3, 3, () => [0, 0]) })],
+      ["拱形", () => ({ cols: 3, rows: 3, mesh: meshOf(3, 3, (u) => [0, -0.25 * Math.sin(Math.PI * u)]) })],
+      ["凸起", () => ({ cols: 3, rows: 3, mesh: meshOf(3, 3, (u, v) => [(u - 0.5) * 0.3 * Math.sin(Math.PI * v), (v - 0.5) * 0.3 * Math.sin(Math.PI * u)]) })],
+      ["波浪", () => ({ cols: 5, rows: 2, mesh: meshOf(5, 2, (u) => [0, 0.15 * Math.sin(u * Math.PI * 2)]) })],
+      ["透视", () => ({ cols: 2, rows: 2, mesh: meshOf(2, 2, (u, v) => [(u - 0.5) * -0.35 * (1 - v), 0]) })],
     ],
     summary: (s) => `${s.cols} × ${s.rows}`,
     read: (current) => {
@@ -14230,7 +14230,7 @@ const PAGE_JS: &str = r##"(() => {
         return [x + dx * w, y + dy * h];
       };
       const size = Math.max(w, h);
-      return current.items.map((item) => ({ paths: bendPaths(item.paths, f, Math.max(0.05, size / 2000), size), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "Envelope" }));
+      return current.items.map((item) => ({ paths: bendPaths(item.paths, f, Math.max(0.05, size / 2000), size), winding: item.winding, paints: item.paints, opacity: item.opacity, name: "封套变形" }));
     },
     // The grid on the preview, bent as it bends the layer, its points to
     // drag
@@ -14302,8 +14302,8 @@ const PAGE_JS: &str = r##"(() => {
       ui.section(
         "",
         ui.sliders([
-          ["cols", "Columns", "", () => ({ min: 2, max: 6 })],
-          ["rows", "Rows", "", () => ({ min: 2, max: 6 })],
+          ["cols", "列数", "", () => ({ min: 2, max: 6 })],
+          ["rows", "行数", "", () => ({ min: 2, max: 6 })],
         ]),
       ),
     ],
@@ -14682,7 +14682,7 @@ const PAGE_JS: &str = r##"(() => {
   // Not while an effect's open or the stack's being made, and then the
   // panel's drawn again, as a dropped row stays where it was dropped
   const refuse = (figma) => {
-    if (!restacking) figma.notify("Close the open effect first", { timeout: 2000 });
+    if (!restacking) figma.notify("请先关闭当前打开的效果", { timeout: 2000 });
     sectionKey = "";
     showSection();
   };
@@ -14712,7 +14712,7 @@ const PAGE_JS: &str = r##"(() => {
       try {
         if (!outer.removed) figma.currentPage.selection = [outer];
       } catch {}
-      figma.notify("Couldn't change the effects", { timeout: 2000 });
+      figma.notify("无法修改效果", { timeout: 2000 });
     }
     restacking = false;
     handedOn = null;
@@ -14819,10 +14819,10 @@ const PAGE_JS: &str = r##"(() => {
     section.innerHTML = "";
     const head = section.appendChild(document.createElement("div"));
     head.className = "head";
-    head.innerHTML = `<h2>Ligma Effects</h2>`;
+    head.innerHTML = `<h2>Pigma 效果</h2>`;
     const add = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon-button", innerHTML: ADD }));
-    add.setAttribute("aria-label", "Add a Ligma effect");
-    Object.assign(add.dataset, { tooltip: "Add effect", tooltipType: "text" });
+    add.setAttribute("aria-label", "添加 Pigma 效果");
+    Object.assign(add.dataset, { tooltip: "添加效果", tooltipType: "text" });
     add.addEventListener("click", () => {
       if (stack.length && !main) figma.currentPage.selection = [stack[0]];
       openMenu(add);
@@ -14844,7 +14844,7 @@ const PAGE_JS: &str = r##"(() => {
       card.innerHTML = `<span class="glyph">${layer.effect.icon}</span><span class="name"></span><span class="about"></span>`;
       card.querySelector(".name").textContent = layer.effect.name;
       card.querySelector(".about").textContent = layer.effect.summary(layer.settings);
-      card.setAttribute("aria-label", `Edit ${layer.effect.name}`);
+      card.setAttribute("aria-label", `编辑${layer.effect.name}`);
       card.addEventListener("click", async () => {
         try {
           if (main) await goTo(figma, layer.group);
@@ -14860,8 +14860,8 @@ const PAGE_JS: &str = r##"(() => {
         return;
       }
       const eye = row.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon-button eye", innerHTML: layer.off ? EYE_SHUT : EYE }));
-      eye.setAttribute("aria-label", "Toggle visibility");
-      Object.assign(eye.dataset, { tooltip: "Toggle visibility", tooltipType: "text" });
+      eye.setAttribute("aria-label", "切换可见性");
+      Object.assign(eye.dataset, { tooltip: "切换可见性", tooltipType: "text" });
       eye.addEventListener("click", () => {
         if (i === 0) {
           // The top one only changes what shows
@@ -14879,8 +14879,8 @@ const PAGE_JS: &str = r##"(() => {
         }
       });
       const remove = row.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon-button remove", innerHTML: REMOVE }));
-      remove.setAttribute("aria-label", `Remove ${layer.effect.name}`);
-      Object.assign(remove.dataset, { tooltip: "Remove", tooltipType: "text" });
+      remove.setAttribute("aria-label", `移除${layer.effect.name}`);
+      Object.assign(remove.dataset, { tooltip: "移除", tooltipType: "text" });
       // Those under it stay as they are, so it's made again from the next
       remove.addEventListener("click", () => restack(figma, stack[0], stack[i + 1] ?? base, layers.slice(0, i)));
       // Dragging a row moves it among the others, and letting go makes the

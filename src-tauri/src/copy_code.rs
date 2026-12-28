@@ -260,7 +260,7 @@ const PAGE_JS: &str = r##"(() => {
 
   const KINDS = {
     tailwind: { label: "Tailwind", text: "Tailwind", make: classes },
-    "tailwind-all": { label: "Tailwind", text: "Tailwind (all layers)", make: html },
+    "tailwind-all": { label: "Tailwind", text: "Tailwind（全部图层）", make: html },
     react: { label: "React", text: "React", make: react },
   };
   // Called from Figma's click, for the clipboard to take text that's still
@@ -270,7 +270,7 @@ const PAGE_JS: &str = r##"(() => {
     if (!figma) return;
     const { label, make } = KINDS[kind];
     if (!figma.currentPage.selection.length) {
-      notify(figma, "Nothing selected");
+      notify(figma, "未选中任何图层");
       return;
     }
     const text = make([...figma.currentPage.selection]).then((text) => {
@@ -283,8 +283,8 @@ const PAGE_JS: &str = r##"(() => {
         : text.then((text) => navigator.clipboard.writeText(text));
     written
       .catch(() => text.then((text) => navigator.clipboard.writeText(text)))
-      .then(() => notify(figma, `Copied as ${label}`))
-      .catch(() => notify(figma, `Couldn't copy as ${label}`));
+      .then(() => notify(figma, `已复制为 ${label}`))
+      .catch(() => notify(figma, `无法复制为 ${label}`));
   };
 
   // Figma's context menu module builds Copy as code's submenu as data, as

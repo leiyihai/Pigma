@@ -33,21 +33,21 @@
   // Photoshop's and Camera Raw's settings. Groups are split by a line in
   // the menu
   const CATALOG = [
-    { id: "levels", name: "Levels", group: 0 },
-    { id: "curves", name: "Curves", group: 0 },
-    { id: "presence", name: "Presence", hint: "Texture, Clarity, Dehaze", group: 1 },
-    { id: "sharpen", name: "Sharpen", group: 1 },
-    { id: "vibrance", name: "Vibrance", group: 2 },
-    { id: "hsl", name: "Hue/Saturation", group: 2 },
-    { id: "balance", name: "Color Balance", group: 2 },
-    { id: "mono", name: "Black & White", group: 2 },
-    { id: "photo", name: "Photo Filter", group: 2 },
-    { id: "mixer", name: "Channel Mixer", group: 2 },
-    { id: "lookup", name: "Color Lookup", group: 2 },
-    { id: "selective", name: "Selective Color", group: 2 },
-    { id: "vignette", name: "Vignette", group: 3 },
-    { id: "invert", name: "Invert", group: 3 },
-    { id: "gradient", name: "Gradient Map", group: 3 },
+    { id: "levels", name: "色阶", group: 0 },
+    { id: "curves", name: "曲线", group: 0 },
+    { id: "presence", name: "质感", hint: "纹理、清晰度、去朦胧", group: 1 },
+    { id: "sharpen", name: "锐化", group: 1 },
+    { id: "vibrance", name: "自然饱和度", group: 2 },
+    { id: "hsl", name: "色相/饱和度", group: 2 },
+    { id: "balance", name: "色彩平衡", group: 2 },
+    { id: "mono", name: "黑白", group: 2 },
+    { id: "photo", name: "照片滤镜", group: 2 },
+    { id: "mixer", name: "通道混合器", group: 2 },
+    { id: "lookup", name: "颜色查找", group: 2 },
+    { id: "selective", name: "可选颜色", group: 2 },
+    { id: "vignette", name: "暗角", group: 3 },
+    { id: "invert", name: "反相", group: 3 },
+    { id: "gradient", name: "渐变映射", group: 3 },
   ];
   const NAMES = Object.fromEntries(CATALOG.map(({ id, name }) => [id, name]));
   // The order images were made in before the list could be reordered, for
@@ -57,43 +57,43 @@
   // Hue/Saturation's ranges, as Photoshop's: each a sixth of the wheel,
   // fully within 15º of its hue and fading out to 45º
   const RANGES = [
-    ["reds", "Reds", 0],
-    ["yellows", "Yellows", 60],
-    ["greens", "Greens", 120],
-    ["cyans", "Cyans", 180],
-    ["blues", "Blues", 240],
-    ["magentas", "Magentas", 300],
+    ["reds", "红色", 0],
+    ["yellows", "黄色", 60],
+    ["greens", "绿色", 120],
+    ["cyans", "青色", 180],
+    ["blues", "蓝色", 240],
+    ["magentas", "洋红", 300],
   ];
   // Selective Color's, the six and three by lightness
-  const SELECTIVE = [...RANGES.map(([id, name, hue]) => [id, name, `hsl(${hue} 85% 55%)`]), ["whites", "Whites", "#fff"], ["neutrals", "Neutrals", "#808080"], ["blacks", "Blacks", "#000"]];
+  const SELECTIVE = [...RANGES.map(([id, name, hue]) => [id, name, `hsl(${hue} 85% 55%)`]), ["whites", "白色", "#fff"], ["neutrals", "中性色", "#808080"], ["blacks", "黑色", "#000"]];
   // Photoshop's photo filters and their colors
   const FILTERS = [
-    ["warming85", "Warming Filter (85)", "#ec8a00"],
-    ["warmingLBA", "Warming Filter (LBA)", "#fa9600"],
-    ["warming81", "Warming Filter (81)", "#ebb113"],
-    ["cooling80", "Cooling Filter (80)", "#006dff"],
-    ["coolingLBB", "Cooling Filter (LBB)", "#005dff"],
-    ["cooling82", "Cooling Filter (82)", "#00b5ff"],
-    ["red", "Red", "#ea1a1a"],
-    ["orange", "Orange", "#f38417"],
-    ["yellow", "Yellow", "#f9e31c"],
-    ["green", "Green", "#19c919"],
-    ["cyan", "Cyan", "#1dcbea"],
-    ["blue", "Blue", "#1d35ea"],
-    ["violet", "Violet", "#9b1dea"],
-    ["magenta", "Magenta", "#e318e3"],
-    ["sepia", "Sepia", "#ac7a33"],
-    ["deepRed", "Deep Red", "#ff0000"],
-    ["deepBlue", "Deep Blue", "#0022cd"],
-    ["deepEmerald", "Deep Emerald", "#008c00"],
-    ["deepYellow", "Deep Yellow", "#ffd500"],
-    ["underwater", "Underwater", "#00c1b1"],
-    ["custom", "Custom color", null],
+    ["warming85", "加温滤镜 (85)", "#ec8a00"],
+    ["warmingLBA", "加温滤镜 (LBA)", "#fa9600"],
+    ["warming81", "加温滤镜 (81)", "#ebb113"],
+    ["cooling80", "冷却滤镜 (80)", "#006dff"],
+    ["coolingLBB", "冷却滤镜 (LBB)", "#005dff"],
+    ["cooling82", "冷却滤镜 (82)", "#00b5ff"],
+    ["red", "红色", "#ea1a1a"],
+    ["orange", "橙色", "#f38417"],
+    ["yellow", "黄色", "#f9e31c"],
+    ["green", "绿色", "#19c919"],
+    ["cyan", "青色", "#1dcbea"],
+    ["blue", "蓝色", "#1d35ea"],
+    ["violet", "紫罗兰", "#9b1dea"],
+    ["magenta", "洋红", "#e318e3"],
+    ["sepia", "深褐", "#ac7a33"],
+    ["deepRed", "深红", "#ff0000"],
+    ["deepBlue", "深蓝", "#0022cd"],
+    ["deepEmerald", "深祖母绿", "#008c00"],
+    ["deepYellow", "深黄", "#ffd500"],
+    ["underwater", "水下", "#00c1b1"],
+    ["custom", "自定义颜色", null],
   ];
   const STYLES = [
-    ["highlight", "Highlight priority"],
-    ["color", "Color priority"],
-    ["paint", "Paint overlay"],
+    ["highlight", "高光优先"],
+    ["color", "颜色优先"],
+    ["paint", "绘画叠加"],
   ];
 
   const hsl = () => ({ hue: 0, saturation: 0, lightness: 0 });
@@ -1154,46 +1154,46 @@
   // Where one channel leads the others, 0 to 1
   const leads = (c, i) => clamp((c[i] - Math.max(...c.filter((_, j) => j !== i))) * 3, 0, 1);
   const LOOKS = [
-    ["bleach", "Bleach bypass", (c) => contrasted(saturated(c, 0.4), 1)],
-    ["candlelight", "Candlelight", (c) => contrasted(toned(scaled(c, [1, 0.8, 0.55], [0.03, 0.01, 0]), [0.04, 0.01, -0.02], [0.02, 0, -0.04]), 0.15)],
-    ["coolMatte", "Cool matte", (c) => scaled(c, [0.84, 0.85, 0.86], [0.08, 0.09, 0.12])],
-    ["crispWarm", "Crisp warm", (c) => saturated(toned(contrasted(c, 0.45), [0, 0, 0.02], [0.05, 0.02, -0.04]), 1.12)],
-    ["crispWinter", "Crisp winter", (c) => saturated(toned(contrasted(c, 0.4), [-0.02, 0, 0.04], [-0.03, 0, 0.05]), 0.9)],
-    ["dropBlues", "Drop blues", (c) => {
+    ["bleach", "漂白效果", (c) => contrasted(saturated(c, 0.4), 1)],
+    ["candlelight", "烛光", (c) => contrasted(toned(scaled(c, [1, 0.8, 0.55], [0.03, 0.01, 0]), [0.04, 0.01, -0.02], [0.02, 0, -0.04]), 0.15)],
+    ["coolMatte", "冷调哑光", (c) => scaled(c, [0.84, 0.85, 0.86], [0.08, 0.09, 0.12])],
+    ["crispWarm", "明快暖色", (c) => saturated(toned(contrasted(c, 0.45), [0, 0, 0.02], [0.05, 0.02, -0.04]), 1.12)],
+    ["crispWinter", "凛冬冷调", (c) => saturated(toned(contrasted(c, 0.4), [-0.02, 0, 0.04], [-0.03, 0, 0.05]), 0.9)],
+    ["dropBlues", "减弱蓝色", (c) => {
       const blue = leads(c, 2);
       const l = luma(c);
       return contrasted([c[0], c[1] + (l - c[1]) * blue * 0.3, c[2] + (l - c[2]) * blue * 0.75], 0.15);
     }],
-    ["edgyAmber", "Edgy amber", (c) => contrasted(scaled(saturated(c, 0.6), [1.08, 0.98, 0.72], [0.04, 0.02, 0]), 0.55)],
-    ["fallColors", "Fall colors", (c) => {
+    ["edgyAmber", "锐利琥珀", (c) => contrasted(scaled(saturated(c, 0.6), [1.08, 0.98, 0.72], [0.04, 0.02, 0]), 0.55)],
+    ["fallColors", "秋日色彩", (c) => {
       const green = leads(c, 1);
       return contrasted(saturated([c[0] + green * (c[1] - c[0]) * 0.9, c[1] - green * (c[1] - c[2]) * 0.15, c[2] * (1 - green * 0.3)], 1.15), 0.2);
     }],
-    ["filmPrint", "Film print", (c) => saturated(toned(contrasted(c, 0.55), [-0.03, 0.01, 0.03], [0.04, 0.02, -0.03]), 1.08)],
-    ["filmPrintSoft", "Film print, soft", (c) => toned(lifted(contrasted(c, 0.25), 0.03, 0.97), [-0.02, 0.01, 0.02], [0.03, 0.015, -0.02])],
-    ["filmStock", "Film stock 50", (c) => saturated(toned(lifted(contrasted(c, 0.2), 0.05, 0.96), [-0.01, 0.02, 0], [0.03, 0.02, -0.02]), 0.92)],
-    ["foggyNight", "Foggy night", (c) => toned(lifted(saturated(c, 0.55), 0.12, 0.82), [-0.02, 0.01, 0.06], [-0.02, 0, 0.03])],
-    ["futuristicBleak", "Futuristic bleak", (c) => toned(contrasted(saturated(c, 0.35), 0.6), [-0.03, 0.02, 0.04], [-0.02, 0.02, 0.03])],
-    ["horrorBlue", "Horror blue", (c) => contrasted(scaled(saturated(c, 0.4), [0.75, 0.92, 1.05], [0, 0.02, 0.08]), 0.5)],
-    ["lateSunset", "Late sunset", (c) => contrasted(saturated(toned(scaled(c, [1.08, 0.95, 0.82], [0.04, 0.02, 0.03]), [0.03, -0.01, 0.05], [0.06, 0.03, -0.05]), 1.1), 0.2)],
-    ["moonlight", "Moonlight", (c) => contrasted(scaled(saturated(c, 0.35), [0.63, 0.74, 0.88], [0, 0.02, 0.05]), 0.2)],
-    ["nightFromDay", "Night from day", (c) => contrasted(scaled(saturated(c, 0.5), [0.45, 0.55, 0.8], [0, 0.01, 0.04]), 0.35)],
-    ["softWarming", "Soft warming", (c) => toned(scaled(c, [1.03, 1, 0.94], [0.01, 0.005, 0]), [0.01, 0, -0.01], [0.02, 0.01, -0.02])],
-    ["tealOrange", "Teal and orange", (c) => {
+    ["filmPrint", "胶片冲印", (c) => saturated(toned(contrasted(c, 0.55), [-0.03, 0.01, 0.03], [0.04, 0.02, -0.03]), 1.08)],
+    ["filmPrintSoft", "柔和胶片", (c) => toned(lifted(contrasted(c, 0.25), 0.03, 0.97), [-0.02, 0.01, 0.02], [0.03, 0.015, -0.02])],
+    ["filmStock", "胶片 50", (c) => saturated(toned(lifted(contrasted(c, 0.2), 0.05, 0.96), [-0.01, 0.02, 0], [0.03, 0.02, -0.02]), 0.92)],
+    ["foggyNight", "雾夜", (c) => toned(lifted(saturated(c, 0.55), 0.12, 0.82), [-0.02, 0.01, 0.06], [-0.02, 0, 0.03])],
+    ["futuristicBleak", "未来冷峻", (c) => toned(contrasted(saturated(c, 0.35), 0.6), [-0.03, 0.02, 0.04], [-0.02, 0.02, 0.03])],
+    ["horrorBlue", "冷蓝惊悚", (c) => contrasted(scaled(saturated(c, 0.4), [0.75, 0.92, 1.05], [0, 0.02, 0.08]), 0.5)],
+    ["lateSunset", "黄昏晚霞", (c) => contrasted(saturated(toned(scaled(c, [1.08, 0.95, 0.82], [0.04, 0.02, 0.03]), [0.03, -0.01, 0.05], [0.06, 0.03, -0.05]), 1.1), 0.2)],
+    ["moonlight", "月光", (c) => contrasted(scaled(saturated(c, 0.35), [0.63, 0.74, 0.88], [0, 0.02, 0.05]), 0.2)],
+    ["nightFromDay", "日景转夜景", (c) => contrasted(scaled(saturated(c, 0.5), [0.45, 0.55, 0.8], [0, 0.01, 0.04]), 0.35)],
+    ["softWarming", "柔和暖色", (c) => toned(scaled(c, [1.03, 1, 0.94], [0.01, 0.005, 0]), [0.01, 0, -0.01], [0.02, 0.01, -0.02])],
+    ["tealOrange", "青橙色调", (c) => {
       const l = luma(c);
       return [c[0] + l * 0.08 - (1 - l) * 0.06, c[1] + l * 0.02 + (1 - l) * 0.03, c[2] - l * 0.08 + (1 - l) * 0.09];
     }],
-    ["tealOrangeContrast", "Teal and orange, contrast", (c) => {
+    ["tealOrangeContrast", "高对比青橙", (c) => {
       const l = luma(c);
       return contrasted([c[0] + l * 0.1 - (1 - l) * 0.08, c[1] + l * 0.02 + (1 - l) * 0.04, c[2] - l * 0.1 + (1 - l) * 0.12], 0.45);
     }],
-    ["tensionGreen", "Tension green", (c) => contrasted(scaled(saturated(c, 0.6), [0.9, 1.04, 0.85], [0, 0.03, 0]), 0.45)],
-    ["threeStrip", "Three-strip", (c) => saturated(contrasted([c[0] * 1.15 - (c[1] + c[2]) * 0.075, c[1] * 1.15 - (c[0] + c[2]) * 0.075, c[2] * 1.15 - (c[0] + c[1]) * 0.075], 0.25), 1.15)],
-    ["twoStrip", "Two-strip", (c) => {
+    ["tensionGreen", "紧张绿调", (c) => contrasted(scaled(saturated(c, 0.6), [0.9, 1.04, 0.85], [0, 0.03, 0]), 0.45)],
+    ["threeStrip", "三色胶片", (c) => saturated(contrasted([c[0] * 1.15 - (c[1] + c[2]) * 0.075, c[1] * 1.15 - (c[0] + c[2]) * 0.075, c[2] * 1.15 - (c[0] + c[1]) * 0.075], 0.25), 1.15)],
+    ["twoStrip", "双色胶片", (c) => {
       const cyan = (c[1] + c[2]) / 2;
       return contrasted([c[0], cyan * 0.95 + c[0] * 0.05, cyan], 0.3);
     }],
-    ["warm", "Warm film", (c) => lifted(scaled(c, [1.06, 1.01, 0.88], [0.02, 0.01, luma(c) * 0.04]), 0.06, 0.98)],
+    ["warm", "暖色胶片", (c) => lifted(scaled(c, [1.06, 1.01, 0.88], [0.02, 0.01, luma(c) * 0.04]), 0.06, 0.98)],
   ];
   // Photoshop's tables, by file name, read from its folder when picked
   const PHOTOSHOP_LUTS = __LIGMA_LUTS__;
@@ -1331,27 +1331,27 @@
   // Gradient Map's gradients: Photoshop's classic presets and a few
   // duotones, stops at 0 to 100
   const GRADIENTS = [
-    ["blackWhite", "Black, White", [[0, "#000000"], [100, "#ffffff"]]],
-    ["violetOrange", "Violet, Orange", [[0, "#290a59"], [100, "#ff7c00"]]],
-    ["blueRedYellow", "Blue, Red, Yellow", [[0, "#0a00b2"], [50, "#ff0000"], [100, "#fffc00"]]],
-    ["blueYellowBlue", "Blue, Yellow, Blue", [[0, "#0a00b2"], [50, "#fffc00"], [100, "#0a00b2"]]],
-    ["orangeYellowOrange", "Orange, Yellow, Orange", [[0, "#ff6e02"], [50, "#ffff00"], [100, "#ff6d00"]]],
-    ["violetGreenOrange", "Violet, Green, Orange", [[0, "#6f1580"], [50, "#00a14b"], [100, "#ff8c00"]]],
-    ["yellowVioletOrangeBlue", "Yellow, Violet, Orange, Blue", [[0, "#f9e000"], [33, "#6e0ea8"], [66, "#ff7a00"], [100, "#0066ff"]]],
-    ["copper", "Copper", [[0, "#97461a"], [30, "#fbd8c5"], [83, "#6c2e16"], [100, "#efdacd"]]],
-    ["chrome", "Chrome", [[0, "#29343e"], [48, "#e8eef3"], [52, "#6e5b46"], [76, "#c6a986"], [100, "#ffffff"]]],
-    ["spectrum", "Spectrum", [[0, "#ff0000"], [17, "#ffff00"], [33, "#00ff00"], [50, "#00ffff"], [67, "#0000ff"], [83, "#ff00ff"], [100, "#ff0000"]]],
-    ["sepia", "Sepia", [[0, "#1d1209"], [55, "#8f6a43"], [100, "#f3e3c3"]]],
-    ["cyanotype", "Cyanotype", [[0, "#071a35"], [55, "#2f6fa3"], [100, "#eaf3fa"]]],
-    ["infrared", "Infrared", [[0, "#000000"], [35, "#7a0c55"], [70, "#ff6b35"], [100, "#fff6d5"]]],
-    ["purplePeach", "Purple, Peach", [[0, "#2d0b4e"], [100, "#ffb38a"]]],
-    ["tealCream", "Teal, Cream", [[0, "#0f3b3a"], [100, "#f6ecd6"]]],
-    ["midnightGold", "Midnight, Gold", [[0, "#0b1026"], [100, "#ffd36b"]]],
+    ["blackWhite", "黑白", [[0, "#000000"], [100, "#ffffff"]]],
+    ["violetOrange", "紫橙", [[0, "#290a59"], [100, "#ff7c00"]]],
+    ["blueRedYellow", "蓝、红、黄", [[0, "#0a00b2"], [50, "#ff0000"], [100, "#fffc00"]]],
+    ["blueYellowBlue", "蓝、黄、蓝", [[0, "#0a00b2"], [50, "#fffc00"], [100, "#0a00b2"]]],
+    ["orangeYellowOrange", "橙、黄、橙", [[0, "#ff6e02"], [50, "#ffff00"], [100, "#ff6d00"]]],
+    ["violetGreenOrange", "紫、绿、橙", [[0, "#6f1580"], [50, "#00a14b"], [100, "#ff8c00"]]],
+    ["yellowVioletOrangeBlue", "黄、紫、橙、蓝", [[0, "#f9e000"], [33, "#6e0ea8"], [66, "#ff7a00"], [100, "#0066ff"]]],
+    ["copper", "铜色", [[0, "#97461a"], [30, "#fbd8c5"], [83, "#6c2e16"], [100, "#efdacd"]]],
+    ["chrome", "铬金属", [[0, "#29343e"], [48, "#e8eef3"], [52, "#6e5b46"], [76, "#c6a986"], [100, "#ffffff"]]],
+    ["spectrum", "光谱", [[0, "#ff0000"], [17, "#ffff00"], [33, "#00ff00"], [50, "#00ffff"], [67, "#0000ff"], [83, "#ff00ff"], [100, "#ff0000"]]],
+    ["sepia", "复古褐", [[0, "#1d1209"], [55, "#8f6a43"], [100, "#f3e3c3"]]],
+    ["cyanotype", "蓝晒", [[0, "#071a35"], [55, "#2f6fa3"], [100, "#eaf3fa"]]],
+    ["infrared", "红外线", [[0, "#000000"], [35, "#7a0c55"], [70, "#ff6b35"], [100, "#fff6d5"]]],
+    ["purplePeach", "紫桃", [[0, "#2d0b4e"], [100, "#ffb38a"]]],
+    ["tealCream", "青乳白", [[0, "#0f3b3a"], [100, "#f6ecd6"]]],
+    ["midnightGold", "午夜金", [[0, "#0b1026"], [100, "#ffd36b"]]],
   ];
   const METHODS = [
-    ["perceptual", "Perceptual"],
-    ["linear", "Linear"],
-    ["classic", "Classic"],
+    ["perceptual", "感知"],
+    ["linear", "线性"],
+    ["classic", "经典"],
   ];
   const toLinear = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
   const toSrgb = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
@@ -1470,7 +1470,7 @@
   const makeLoader = (figma, node) => {
     const loader = figma.createRectangle();
     loaders.add(loader);
-    loader.name = "Ligma loading";
+    loader.name = "Pigma 加载中";
     stamp(loader);
     figma.currentPage.insertChild(0, loader);
     loader.resizeWithoutConstraints(2, 2);
@@ -1920,15 +1920,15 @@
     edit.loaders = {};
   };
   const REASONS = {
-    gif: "Ligma adjustments leave GIFs alone, to keep their animation",
-    "too much": "Couldn't keep this layer's adjustments, it has too many lookup tables",
+    gif: "Pigma 调色不会处理 GIF，以保留其动画效果",
+    "too much": "无法保存该图层的调整，包含的颜色查找表过多",
   };
   const fail = (edit, error) => {
     if (edit.failed) return;
     edit.failed = true;
     // A GIF stays one, so it's said once
     if (error?.message === "gif") edit.gif = true;
-    edit.figma.notify(REASONS[error?.message] ?? "Couldn't adjust the image", { timeout: 3000 });
+    edit.figma.notify(REASONS[error?.message] ?? "无法调整图片", { timeout: 3000 });
   };
   // The other layers take the change to adjustment `id` as it is in the
   // first one's
@@ -2344,7 +2344,7 @@
     const digits = step < 1 ? 1 : 0;
     const track = element("div", { className: "track", tabIndex: 0 });
     track.setAttribute("role", "slider");
-    track.setAttribute("aria-label", right ? `${label} to ${right}` : label);
+    track.setAttribute("aria-label", right ? `${label}到${right}` : label);
     track.setAttribute("aria-valuemin", String(min));
     track.setAttribute("aria-valuemax", String(max));
     if (gradient) {
@@ -2385,7 +2385,7 @@
     // label, to change it, or clicked to type one
     const text = (value) => `${min < 0 && value > 0 ? "+" : ""}${value.toFixed(digits)}`;
     const field = element("input", { type: "text", className: "value", spellcheck: false, autocomplete: "off" });
-    field.setAttribute("aria-label", right ? `${label} to ${right}` : label);
+    field.setAttribute("aria-label", right ? `${label}到${right}` : label);
     field.inputMode = "decimal";
     const typed = () => {
       const value = Number.parseFloat(field.value.replace(/^\+/, ""));
@@ -2636,9 +2636,9 @@
   };
   const CHANNELS = [
     ["rgb", "RGB"],
-    ["red", "Red"],
-    ["green", "Green"],
-    ["blue", "Blue"],
+    ["red", "红"],
+    ["green", "绿"],
+    ["blue", "蓝"],
   ];
   const INK = { rgb: null, red: "#f24822", green: "#14ae5c", blue: "#0d99ff" };
   // Figma's colors where `near` is, as its themes set them on its own
@@ -2716,7 +2716,7 @@
       };
       // Auto, as Photoshop's: each channel's darkest and lightest tenth of
       // a percent made black and white
-      const auto = element("button", { type: "button", className: "text", textContent: "Auto" });
+      const auto = element("button", { type: "button", className: "text", textContent: "自动" });
       auto.addEventListener("click", () => {
         const histogram = c.histogram();
         if (!histogram) return;
@@ -2732,7 +2732,7 @@
           item.rgb = [0, 1, 255, 0, 255];
         }, true);
       });
-      const channels = segmented("Channel", CHANNELS, () => channel, (id) => ((channel = id), c.refresh()));
+      const channels = segmented("通道", CHANNELS, () => channel, (id) => ((channel = id), c.refresh()));
       const show = () => {
         const v = values();
         const [context, width] = sized(graph, 72);
@@ -2749,7 +2749,7 @@
         inputText.replaceChildren(element("span", { textContent: v[0] }), element("span", { textContent: v[1].toFixed(2) }), element("span", { textContent: v[2] }));
         outputText.replaceChildren(element("span", { textContent: v[3] }), element("span", { textContent: v[4] }));
       };
-      return { nodes: [element("div", { className: "bar" }, channels, auto), graph, input, inputText, element("div", { className: "caption" }, element("span", { textContent: "Output" })), output, outputText], parts: [channels], show };
+      return { nodes: [element("div", { className: "bar" }, channels, auto), graph, input, inputText, element("div", { className: "caption" }, element("span", { textContent: "输出" })), output, outputText], parts: [channels], show };
     },
 
     curves: (c) => {
@@ -2800,7 +2800,7 @@
         });
       };
       graph.addEventListener("dblclick", () => c.update((item) => (item[channel] = curve()), true));
-      const channels = segmented("Channel", CHANNELS, () => channel, (id) => ((channel = id), (picked = 0), c.refresh()));
+      const channels = segmented("通道", CHANNELS, () => channel, (id) => ((channel = id), (picked = 0), c.refresh()));
       const show = () => {
         const points = c.item()[channel];
         picked = Math.min(picked, points.length - 1);
@@ -2839,50 +2839,50 @@
           context.stroke();
         });
         const [x, y] = points[picked];
-        readout.replaceChildren(element("span", { textContent: `Input ${x}` }), element("span", { textContent: `Output ${y}` }));
+        readout.replaceChildren(element("span", { textContent: `输入 ${x}` }), element("span", { textContent: `输出 ${y}` }));
       };
       return { nodes: [channels, graph, readout], parts: [channels], show };
     },
 
     presence: (c) => {
       const rows = [
-        ["texture", "Texture"],
-        ["clarity", "Clarity"],
-        ["dehaze", "Dehaze"],
+        ["texture", "纹理"],
+        ["clarity", "清晰度"],
+        ["dehaze", "去朦胧"],
       ].map(([key, label]) => c.slider(label, { min: -100, max: 100 }, key));
       return { nodes: rows, parts: rows };
     },
 
     sharpen: (c) => {
-      const rows = [c.slider("Amount", { min: 0, max: 150, def: 40 }, "amount"), c.slider("Radius", { min: 0.5, max: 3, step: 0.1, def: 1, origin: 0.5 }, "radius"), c.slider("Detail", { min: 0, max: 100, def: 25 }, "detail"), c.slider("Masking", { min: 0, max: 100 }, "masking")];
+      const rows = [c.slider("数量", { min: 0, max: 150, def: 40 }, "amount"), c.slider("半径", { min: 0.5, max: 3, step: 0.1, def: 1, origin: 0.5 }, "radius"), c.slider("细节", { min: 0, max: 100, def: 25 }, "detail"), c.slider("蒙版", { min: 0, max: 100 }, "masking")];
       return { nodes: rows, parts: rows };
     },
 
     vibrance: (c) => {
-      const rows = [c.slider("Vibrance", { min: -100, max: 100 }, "vibrance"), c.slider("Saturation", { min: -100, max: 100 }, "saturation")];
+      const rows = [c.slider("自然饱和度", { min: -100, max: 100 }, "vibrance"), c.slider("饱和度", { min: -100, max: 100 }, "saturation")];
       return { nodes: rows, parts: rows };
     },
 
     hsl: (c) => {
       let range = "master";
-      const options = [["master", "All colors", "conic-gradient(from 90deg, #f33, #fd3, #3d5, #3de, #36f, #e3e, #f33)"], ...RANGES.map(([id, name, hue]) => [id, name, `hsl(${hue} 85% 55%)`])];
-      const pick = chips("Colors", options, () => range, (id) => ((range = id), c.refresh()), (id) => {
+      const options = [["master", "全图", "conic-gradient(from 90deg, #f33, #fd3, #3d5, #3de, #36f, #e3e, #f33)"], ...RANGES.map(([id, name, hue]) => [id, name, `hsl(${hue} 85% 55%)`])];
+      const pick = chips("颜色", options, () => range, (id) => ((range = id), c.refresh()), (id) => {
         const values = c.item()[id];
         return !!(values.hue || values.saturation || values.lightness);
       });
       const caption = element("span");
-      const head = element("div", { className: "caption" }, element("b", { textContent: "Range" }), caption);
+      const head = element("div", { className: "caption" }, element("b", { textContent: "范围" }), caption);
       const shift = [
-        c.slider("Hue", { min: -180, max: 180 }, () => [range, "hue"]),
-        c.slider("Saturation", { min: -100, max: 100 }, () => [range, "saturation"]),
-        c.slider("Lightness", { min: -100, max: 100 }, () => [range, "lightness"]),
+        c.slider("色相", { min: -180, max: 180 }, () => [range, "hue"]),
+        c.slider("饱和度", { min: -100, max: 100 }, () => [range, "saturation"]),
+        c.slider("明度", { min: -100, max: 100 }, () => [range, "lightness"]),
       ];
       const tone = [
-        c.slider("Hue", { min: 0, max: 360, origin: 0, gradient: "linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)" }, ["tone", "hue"]),
-        c.slider("Saturation", { min: 0, max: 100, def: 25 }, ["tone", "saturation"]),
-        c.slider("Lightness", { min: -100, max: 100 }, ["tone", "lightness"]),
+        c.slider("色相", { min: 0, max: 360, origin: 0, gradient: "linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)" }, ["tone", "hue"]),
+        c.slider("饱和度", { min: 0, max: 100, def: 25 }, ["tone", "saturation"]),
+        c.slider("明度", { min: -100, max: 100 }, ["tone", "lightness"]),
       ];
-      const colorize = c.check("Colorize", "colorize");
+      const colorize = c.check("着色", "colorize");
       const show = () => {
         const on = c.item().colorize;
         head.hidden = pick.hidden = on;
@@ -2895,33 +2895,33 @@
 
     balance: (c) => {
       let tone = "midtones";
-      const tones = segmented("Tone", [["shadows", "Shadows"], ["midtones", "Midtones"], ["highlights", "Highlights"]], () => tone, (id) => ((tone = id), c.refresh()));
+      const tones = segmented("色调", [["shadows", "阴影"], ["midtones", "中间调"], ["highlights", "高光"]], () => tone, (id) => ((tone = id), c.refresh()));
       const rows = [
-        ["Cyan", "Red", "#00c8ff", "#ff3b30"],
-        ["Magenta", "Green", "#ff2dbe", "#34c759"],
-        ["Yellow", "Blue", "#ffcc00", "#0a84ff"],
+        ["青色", "红色", "#00c8ff", "#ff3b30"],
+        ["洋红", "绿色", "#ff2dbe", "#34c759"],
+        ["黄色", "蓝色", "#ffcc00", "#0a84ff"],
       ].map(([from, to, a, b], i) => c.slider(from, { min: -100, max: 100, right: to, gradient: `linear-gradient(90deg, ${a}, #9a9a9a 50%, ${b})` }, () => [tone, i]));
-      const preserve = c.check("Preserve luminosity", "preserve");
+      const preserve = c.check("保持明度", "preserve");
       return { nodes: [tones, ...rows, preserve], parts: [tones, ...rows, preserve] };
     },
 
     mono: (c) => {
       // Filled from Photoshop's defaults, where they start
       const rows = RANGES.map(([id, name]) => c.slider(name, { min: -200, max: 300, def: fresh("mono")[id], origin: fresh("mono")[id] }, id));
-      const tint = c.check("Tint", "tint");
-      const tone = [c.slider("Hue", { min: 0, max: 360, origin: 0, def: 42, gradient: "linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)" }, "hue"), c.slider("Saturation", { min: 0, max: 100, def: 20 }, "saturation")];
+      const tint = c.check("色调", "tint");
+      const tone = [c.slider("色相", { min: 0, max: 360, origin: 0, def: 42, gradient: "linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)" }, "hue"), c.slider("饱和度", { min: 0, max: 100, def: 20 }, "saturation")];
       const show = () => tone.forEach((row) => (row.hidden = !c.item().tint));
       return { nodes: [...rows, tint, ...tone], parts: [...rows, tint, ...tone], show };
     },
 
     photo: (c) => {
-      const filter = select("Filter", FILTERS.map(([id, name, color]) => [id, name, color ?? undefined]), () => c.item().filter, (id) => c.update((item) => (item.filter = id), true));
+      const filter = select("滤镜", FILTERS.map(([id, name, color]) => [id, name, color ?? undefined]), () => c.item().filter, (id) => c.update((item) => (item.filter = id), true));
       const color = element("input", { type: "color" });
-      color.setAttribute("aria-label", "Filter color");
+      color.setAttribute("aria-label", "滤镜颜色");
       color.addEventListener("input", () => c.update((item) => (item.color = color.value), true));
-      const colorRow = element("div", { className: "row" }, element("span", { className: "label", textContent: "Color" }), color);
-      const density = c.slider("Density", { min: 0, max: 100, def: 25 }, "density");
-      const preserve = c.check("Preserve luminosity", "preserve");
+      const colorRow = element("div", { className: "row" }, element("span", { className: "label", textContent: "颜色" }), color);
+      const density = c.slider("浓度", { min: 0, max: 100, def: 25 }, "density");
+      const preserve = c.check("保留明度", "preserve");
       const show = () => {
         colorRow.hidden = c.item().filter !== "custom";
         color.value = c.item().color;
@@ -2931,16 +2931,16 @@
 
     mixer: (c) => {
       let output = "red";
-      const outputs = segmented("Output channel", [["red", "Red"], ["green", "Green"], ["blue", "Blue"]], () => output, (id) => ((output = id), c.refresh()));
+      const outputs = segmented("输出通道", [["red", "红"], ["green", "绿"], ["blue", "蓝"]], () => output, (id) => ((output = id), c.refresh()));
       // Each output starts as its own channel, all of it
       const own = (i) => () => (["red", "green", "blue"][i] === output ? 100 : 0);
-      const rows = ["Red", "Green", "Blue", "Constant"].map((name, i) => c.slider(name, { min: -200, max: 200, def: own(i), origin: own(i) }, () => [output, i]));
+      const rows = ["红", "绿", "蓝", "常数"].map((name, i) => c.slider(name, { min: -200, max: 200, def: own(i), origin: own(i) }, () => [output, i]));
       const total = element("div", { className: "readout" });
-      const mono = c.check("Monochrome", "monochrome");
+      const mono = c.check("单色", "monochrome");
       const show = () => {
         const values = c.item()[output];
         const sum = values[0] + values[1] + values[2];
-        total.replaceChildren(element("span", { textContent: "Total" }), element("span", { textContent: `${sum > 0 ? "+" : ""}${sum}%` }));
+        total.replaceChildren(element("span", { textContent: "总计" }), element("span", { textContent: `${sum > 0 ? "+" : ""}${sum}%` }));
       };
       return { nodes: [outputs, ...rows, total, mono], parts: [outputs, ...rows, mono], show };
     },
@@ -2960,14 +2960,14 @@
           const table = readTable(name, text);
           data = table && keepTable(table);
         } catch {}
-        if (!data) return api()?.notify(`Couldn't read ${name} as a 3D LUT`, { timeout: 3000 });
+        if (!data) return api()?.notify(`无法将 ${name} 作为 3D LUT 读取`, { timeout: 3000 });
         c.update((item) => Object.assign(item, { lut: "file", name, size: LUT_SIZE, data }), true);
       };
       file.addEventListener("change", async () => {
         const chosen = file.files?.[0];
         file.value = "";
         if (!chosen) return;
-        if (chosen.size > MAX) return api()?.notify(`${chosen.name} is too large for a 3D LUT`, { timeout: 3000 });
+        if (chosen.size > MAX) return api()?.notify(`${chosen.name} 体积过大，无法作为 3D LUT 读取`, { timeout: 3000 });
         const [mine, owner] = [++request, ui];
         opening = "";
         c.refresh();
@@ -2986,26 +2986,26 @@
         if (mine !== request || ui !== owner) return;
         opening = "";
         if (typeof text === "string") keep(name, text);
-        else api()?.notify(`Couldn't open ${name} from Photoshop`, { timeout: 3000 });
+        else api()?.notify(`无法从 Photoshop 打开 ${name}`, { timeout: 3000 });
         c.refresh();
       };
       const text = element("span");
       const field = element("button", { type: "button", className: "select" }, text, svg(ICONS.down));
-      field.setAttribute("aria-label", "Look");
+      field.setAttribute("aria-label", "外观");
       field.setAttribute("aria-haspopup", "menu");
       // As Photoshop's: Load 3D LUT first, then the looks, Ligma's and,
       // where it's installed, Photoshop's own
       field.addEventListener("click", () => {
         const item = c.item();
-        const ours = LOOKS.map(([id, name]) => [id, name]).sort((a, b) => a[1].localeCompare(b[1]));
+        const ours = LOOKS.map(([id, name]) => [id, name]).sort((a, b) => a[1].localeCompare(b[1], "zh-CN"));
         const loaded = item.lut === "file" && item.data && !PHOTOSHOP_LUTS.includes(item.name);
         openMenu(
           field,
           [
-            { id: "load", label: "Load 3D LUT…" },
-            ...(loaded ? [{ id: "file", label: item.name || "Loaded table", checked: true }] : []),
+            { id: "load", label: "载入 3D LUT…" },
+            ...(loaded ? [{ id: "file", label: item.name || "已载入查找表", checked: true }] : []),
             "-",
-            { heading: "Ligma" },
+            { heading: "Pigma" },
             ...ours.map(([id, name]) => ({ id, label: name, checked: item.lut === id })),
             ...(PHOTOSHOP_LUTS.length ? ["-", { heading: "Photoshop" }, ...PHOTOSHOP_LUTS.map((name) => ({ id: `photoshop:${name}`, label: name, checked: item.lut === "file" && item.name === name }))] : []),
           ],
@@ -3020,10 +3020,10 @@
           },
         );
       });
-      const intensity = c.slider("Intensity", { min: 0, max: 100, def: 100 }, "intensity");
+      const intensity = c.slider("强度", { min: 0, max: 100, def: 100 }, "intensity");
       const show = () => {
         const item = c.item();
-        text.textContent = opening ? `Opening ${opening}…` : item.lut === "file" ? item.name || "Loaded table" : (LOOKS.find(([id]) => id === item.lut)?.[1] ?? "");
+        text.textContent = opening ? `正在打开 ${opening}…` : item.lut === "file" ? item.name || "已载入查找表" : (LOOKS.find(([id]) => id === item.lut)?.[1] ?? "");
       };
       return { nodes: [field, file, intensity], parts: [intensity], show };
     },
@@ -3033,7 +3033,7 @@
       const presetDot = element("span", { className: "swatch ramp" });
       const presetText = element("span");
       const preset = element("button", { type: "button", className: "select" }, presetDot, presetText, svg(ICONS.down));
-      preset.setAttribute("aria-label", "Gradient");
+      preset.setAttribute("aria-label", "渐变");
       preset.setAttribute("aria-haspopup", "menu");
       preset.addEventListener("click", () => {
         const item = c.item();
@@ -3106,7 +3106,7 @@
         slide(event);
       };
       const color = element("input", { type: "color" });
-      color.setAttribute("aria-label", "Stop color");
+      color.setAttribute("aria-label", "色标颜色");
       color.addEventListener("input", () =>
         c.update((item) => {
           if (!item.stops[picked]) return;
@@ -3115,17 +3115,17 @@
         }, true),
       );
       const where = element("i");
-      const stopRow = element("div", { className: "row" }, element("span", { className: "label" }, "Stop", where), color);
-      const method = segmented("Method", METHODS, () => c.item().method, (id) => c.update((item) => (item.method = id), true));
-      const reverse = c.check("Reverse", "reverse");
-      const dither = c.check("Dither", "dither");
+      const stopRow = element("div", { className: "row" }, element("span", { className: "label" }, "色标", where), color);
+      const method = segmented("方法", METHODS, () => c.item().method, (id) => c.update((item) => (item.method = id), true));
+      const reverse = c.check("反向", "reverse");
+      const dither = c.check("仿色", "dither");
       const show = () => {
         const item = c.item();
         picked = clamp(picked, 0, item.stops.length - 1);
         const css = gradientCss(item.stops, item.method);
         bar.style.background = css;
         presetDot.style.background = css;
-        presetText.textContent = GRADIENTS.find(([id]) => id === item.preset)?.[1] ?? "Custom";
+        presetText.textContent = GRADIENTS.find(([id]) => id === item.preset)?.[1] ?? "自定义";
         marks.replaceChildren(
           ...item.stops.map(([position, value], i) => {
             const mark = element("div", { className: `gstop${i === picked ? " on" : ""}` });
@@ -3141,24 +3141,24 @@
 
     selective: (c) => {
       let range = "reds";
-      const pick = chips("Colors", SELECTIVE, () => range, (id) => ((range = id), c.refresh()), (id) => c.item()[id].some(Boolean));
+      const pick = chips("颜色", SELECTIVE, () => range, (id) => ((range = id), c.refresh()), (id) => c.item()[id].some(Boolean));
       const caption = element("span");
-      const head = element("div", { className: "caption" }, element("b", { textContent: "Colors" }), caption);
-      const rows = ["Cyan", "Magenta", "Yellow", "Black"].map((name, i) => c.slider(name, { min: -100, max: 100 }, () => [range, i]));
-      const method = segmented("Method", [[true, "Relative"], [false, "Absolute"]], () => c.item().relative, (value) => c.update((item) => (item.relative = value), true));
+      const head = element("div", { className: "caption" }, element("b", { textContent: "颜色" }), caption);
+      const rows = ["青色", "洋红", "黄色", "黑色"].map((name, i) => c.slider(name, { min: -100, max: 100 }, () => [range, i]));
+      const method = segmented("方法", [[true, "相对"], [false, "绝对"]], () => c.item().relative, (value) => c.update((item) => (item.relative = value), true));
       const show = () => (caption.textContent = SELECTIVE.find(([id]) => id === range)[1]);
       return { nodes: [head, pick, ...rows, method], parts: [pick, ...rows, method], show };
     },
 
     vignette: (c) => {
-      const kind = select("Style", STYLES, () => c.item().style, (id) => c.update((item) => (item.style = id), true));
+      const kind = select("样式", STYLES, () => c.item().style, (id) => c.update((item) => (item.style = id), true));
       const rows = [
-        c.slider("Amount", { min: -100, max: 100, def: -25 }, "amount"),
-        c.slider("Midpoint", { min: 0, max: 100, def: 50 }, "midpoint"),
-        c.slider("Roundness", { min: -100, max: 100 }, "roundness"),
-        c.slider("Feather", { min: 0, max: 100, def: 50 }, "feather"),
+        c.slider("数量", { min: -100, max: 100, def: -25 }, "amount"),
+        c.slider("中点", { min: 0, max: 100, def: 50 }, "midpoint"),
+        c.slider("圆度", { min: -100, max: 100 }, "roundness"),
+        c.slider("羽化", { min: 0, max: 100, def: 50 }, "feather"),
       ];
-      const highlights = c.slider("Highlights", { min: 0, max: 100 }, "highlights");
+      const highlights = c.slider("高光", { min: 0, max: 100 }, "highlights");
       const show = () => (highlights.hidden = c.item().style !== "highlight" || c.item().amount >= 0);
       return { nodes: [kind, ...rows, highlights], parts: [kind, ...rows, highlights], show };
     },
@@ -3189,13 +3189,13 @@
   const build = (shown) => {
     const section = element("div");
     section.dataset.ligmaColor = "section";
-    const add = element("button", { type: "button", className: "icon add", title: "Add an adjustment" }, svg(ICONS.plus));
+    const add = element("button", { type: "button", className: "icon add", title: "添加调整" }, svg(ICONS.plus));
     add.setAttribute("aria-haspopup", "menu");
-    add.setAttribute("aria-label", "Add an adjustment");
-    const head = element("div", { className: "head", title: "Ligma's own adjustments, not Figma's" }, element("span", { className: "title", textContent: "Adjustments" }), element("span", { className: "tag", textContent: "Ligma" }), add);
+    add.setAttribute("aria-label", "添加调整");
+    const head = element("div", { className: "head", title: "Pigma 专属调色功能，独立于 Figma 原生调整" }, element("span", { className: "title", textContent: "调色" }), element("span", { className: "tag", textContent: "Pigma" }), add);
     const list = element("div");
     list.setAttribute("role", "list");
-    const note = element("p", { className: "note", textContent: "Made by Ligma as a new image, with the original kept hidden below it" });
+    const note = element("p", { className: "note", textContent: "由 Pigma 生成为新图片，原图保留并隐藏于下方" });
     section.append(head, list, note);
 
     // Over the picker's thumbnail, the preview until the file has it
@@ -3401,8 +3401,8 @@
               if (s.items[id]) s.items[id].on = on;
             });
           });
-          const remove = element("button", { type: "button", className: "icon", title: `Remove ${NAMES[id]}` }, svg(ICONS.minus));
-          remove.setAttribute("aria-label", `Remove ${NAMES[id]}`);
+          const remove = element("button", { type: "button", className: "icon", title: `移除${NAMES[id]}` }, svg(ICONS.minus));
+          remove.setAttribute("aria-label", `移除${NAMES[id]}`);
           pressed(remove, () => changeList((s) => delete s.items[id]));
           row = element("div", { className: "item" }, name, eye, remove);
           row.setAttribute("role", "listitem");
@@ -3482,7 +3482,7 @@
         if (row.on !== on) {
           row.on = on;
           eye.replaceChildren(svg(on ? ICONS.eye : ICONS.hidden));
-          eye.title = on ? `Hide ${NAMES[id]}` : `Show ${NAMES[id]}`;
+          eye.title = on ? `隐藏${NAMES[id]}` : `显示${NAMES[id]}`;
           eye.setAttribute("aria-label", eye.title);
         }
       }
@@ -3651,10 +3651,10 @@
       if (!ids.length) return;
       const copied = { v: 2, items: Object.fromEntries(ids.map((id) => [id, s.items[id]])), order: ids };
       event.clipboardData.setData(CLIP, JSON.stringify(copied));
-      event.clipboardData.setData("text/plain", `Ligma adjustments: ${ids.map((id) => NAMES[id]).join(", ")}`);
+      event.clipboardData.setData("text/plain", `Pigma 调色：${ids.map((id) => NAMES[id]).join("、")}`);
       event.preventDefault();
       only(event);
-      api()?.notify(ids.length === 1 ? `Copied ${NAMES[ids[0]]}` : `Copied ${ids.length} adjustments`, { timeout: 1500 });
+      api()?.notify(ids.length === 1 ? `已复制${NAMES[ids[0]]}` : `已复制 ${ids.length} 项调整`, { timeout: 1500 });
     },
     true,
   );
@@ -3711,8 +3711,8 @@
         try {
           figma.commitUndo();
         } catch {}
-        const what = copied.order.length === 1 ? NAMES[copied.order[0]] : "Adjustments";
-        figma.notify(done ? `${what} pasted to ${done === 1 ? "1 image" : `${done} images`}` : "Couldn't adjust the image", { timeout: 2000 });
+        const what = copied.order.length === 1 ? NAMES[copied.order[0]] : "调整";
+        figma.notify(done ? `已将${what}粘贴至 ${done} 张图片` : "无法调整图片", { timeout: 2000 });
       })();
     },
     true,

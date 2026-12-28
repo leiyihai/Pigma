@@ -656,7 +656,7 @@ pub async fn export_figma_flags(webview: Webview, flags: BTreeMap<String, bool>,
     }
     let picked = rfd::AsyncFileDialog::new()
         .set_parent(&webview.window())
-        .set_title("Export Figma Flags")
+        .set_title("导出 Figma 实验标志")
         .set_file_name(file)
         .add_filter("JSON", &["json"])
         .save_file()
@@ -665,7 +665,7 @@ pub async fn export_figma_flags(webview: Webview, flags: BTreeMap<String, bool>,
         return Ok(false);
     };
     let json = export_json(&Exported { flags, variants });
-    std::fs::write(picked.path(), json + "\n").map_err(|error| format!("Couldn't save the file: {error}"))?;
+    std::fs::write(picked.path(), json + "\n").map_err(|error| format!("无法保存文件：{error}"))?;
     Ok(true)
 }
 
@@ -693,15 +693,15 @@ pub async fn import_figma_flags(webview: Webview) -> Result<Option<Exported>, St
     }
     let picked = rfd::AsyncFileDialog::new()
         .set_parent(&webview.window())
-        .set_title("Import Figma Flags")
+        .set_title("导入 Figma 实验标志")
         .add_filter("JSON", &["json"])
         .pick_file()
         .await;
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let json = std::fs::read_to_string(picked.path()).map_err(|error| format!("Couldn't read the file: {error}"))?;
-    parse_export(&json).map(Some).ok_or_else(|| "That file isn't a list of Figma flags".into())
+    let json = std::fs::read_to_string(picked.path()).map_err(|error| format!("无法读取文件：{error}"))?;
+    parse_export(&json).map(Some).ok_or_else(|| "该文件不是有效的 Figma 实验标志列表".into())
 }
 
 #[cfg(test)]

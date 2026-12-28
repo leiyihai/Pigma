@@ -494,11 +494,11 @@ mod esrgan {
             // The last pass comes out at the size asked for, so what the
             // model makes is never held 4 times as large in full
             let size = if pass + 1 == passes { target } else { (work.width() * TIMES as u32, work.height() * TIMES as u32) };
-            let step = |done: usize| progress(&format!("Upscaling… {}%", (pass * 100 + done) / passes));
+            let step = |done: usize| progress(&format!("正在放大… {}%", (pass * 100 + done) / passes));
             out = enlarge(&mut session, environment, model, &mut on_gpu, &work, size, most, options, stopped, &step)?;
         }
         drop(session);
-        progress("Finishing…");
+        progress("正在完成…");
         settle(&work, &mut out, strength);
         let (out_width, out_height) = (out.width(), out.height());
         // An opaque image stays so, without its transparency read

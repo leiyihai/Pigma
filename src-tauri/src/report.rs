@@ -72,8 +72,8 @@ pub fn offer_last_crash(app: &AppHandle) {
     let _ = std::fs::remove_file(path);
     offer(
         app,
-        "Ligma Ran Into a Problem",
-        "Something went wrong in Ligma last time it ran. Reporting it helps fix it.".into(),
+        "Pigma 遇到问题",
+        "Pigma 上次运行时出现异常。向我们反馈有助于修复该问题。".into(),
         problem,
     );
 }
@@ -81,7 +81,7 @@ pub fn offer_last_crash(app: &AppHandle) {
 /// An error prompt that offers to report `problem`
 pub fn offer(app: &AppHandle, title: &str, message: String, problem: String) {
     let handle = app.clone();
-    crate::prompt::show(app, title, message, &["Close", "Report…"], move |choice| {
+    crate::prompt::show(app, title, message, &["关闭", "反馈问题…"], move |choice| {
         if choice == Some(1) {
             open(&handle, Some(&problem));
         }

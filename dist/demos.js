@@ -109,13 +109,13 @@
   // home page. Each is drawn at 400 × 225 and scaled into `w` × `h`
   const art = (kind, w, h) => `<div class="art" style="width:${w}px;height:${h}px"><div class="${kind}" style="transform:scale(${w / 400})">${ART[kind]}</div></div>`;
   const ART = {
-    landing: `<i class="lg"></i><b class="brand">Ligma</b><span class="links">Product<span>Pricing</span><span>Docs</span></span><em class="cta">Sign up</em>
-      <h4>Ship the<br>next thing</h4><p>A short line on what it does and who for</p><em class="go">Get started</em>
+    landing: `<i class="lg"></i><b class="brand">Pigma</b><span class="links">产品<span>定价</span><span>文档</span></span><em class="cta">注册</em>
+      <h4>打造<br>下一个产品</h4><p>一句话介绍它的功能与目标用户</p><em class="go">开始使用</em>
       <i class="c1"></i><i class="c2"></i><i class="c3"></i>`,
     icons: ["home", "search", "clock", "star", "file", "tabs", "bell", "design", "people", "general", "lock", "images", "discord", "appearance", "community", "plugins", "plus", "editor", "check", "upscale", "crop", "right", "external", "ai"]
       .map((name) => `<span>${ICON[name].replace(/width="1[26]" height="1[26]"/, 'width="22" height="22"')}</span>`).join(""),
-    bank: ["Mobile", "Activity", "Profile"].map((title, i) => `<div class="phone"><b>${title}</b>${[["Coffee", "−4.20"], ["Salary", "+3,100"], ["Rent", "−1,250"], ["Books", "−18.00"]].map(([what, amount], j) => `<span><i style="--h:${(i * 90 + j * 70) % 360}"></i>${what}<em>${amount}</em></span>`).join("")}<em class="pay">Continue</em></div>`).join(""),
-    board: `<i class="sticky" style="--s:#ffe58f;left:40px;top:60px">Faster home</i><i class="sticky" style="--s:#ffc6c6;left:150px;top:44px">Mac sign-in</i><i class="sticky" style="--s:#d9c8ff;left:260px;top:64px">Ship 1.0</i><b class="tag">Q4 roadmap</b>`,
+    bank: ["移动端", "动态", "个人资料"].map((title, i) => `<div class="phone"><b>${title}</b>${[["咖啡", "−4.20"], ["薪资", "+3,100"], ["房租", "−1,250"], ["书籍", "−18.00"]].map(([what, amount], j) => `<span><i style="--h:${(i * 90 + j * 70) % 360}"></i>${what}<em>${amount}</em></span>`).join("")}<em class="pay">继续</em></div>`).join(""),
+    board: `<i class="sticky" style="--s:#ffe58f;left:40px;top:60px">更快的主页</i><i class="sticky" style="--s:#ffc6c6;left:150px;top:44px">Mac 登录</i><i class="sticky" style="--s:#d9c8ff;left:260px;top:64px">发布 1.0</i><b class="tag">Q4 路线图</b>`,
   };
 
   // A tab bar as index.html draws it: Home as wide as Figma's rail, then
@@ -128,7 +128,7 @@
   // Figma's editor: the layers panel beside the canvas, with one frame
   const editor = (rows, canvas) => `
     <div class="ed">
-      <div class="lp"><div class="lh">Layers</div>${rows}</div>
+      <div class="lp"><div class="lh">图层</div>${rows}</div>
       <div class="cv">${canvas}</div>
     </div>`;
   const layer = (icon, name, level = 0, caret = null, cls = "") =>
@@ -136,7 +136,7 @@
 
   // Figma's image bar for a selected image: Crop, Ligma's Heal and
   // Upscale, Figma's own Remove background
-  const imageBar = `<div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b heal-b" style="width:56px">${ICON.heal}Heal</span><span class="b up-b" style="width:74px">${ICON.upscale}Upscale</span><span class="div"></span><span class="b" style="width:134px">${ICON.cutout}Remove background</span></div>`;
+  const imageBar = `<div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b heal-b" style="width:56px">${ICON.heal}修复</span><span class="b up-b" style="width:74px">${ICON.upscale}放大</span><span class="div"></span><span class="b" style="width:134px">${ICON.cutout}移除背景</span></div>`;
 
   // A selected image on the canvas, with its size under it
   const selected = (inner, size) => `<div class="pic">${inner}<i class="sel"><b></b><b></b><b></b><b></b></i><span class="dims">${size}</span></div>`;
@@ -217,25 +217,25 @@
 
   const DEMOS = {
     "3d-models": {
-      title: "3D models",
+      title: "3D 模型",
       steps: [
-        { caption: "Drop a GLB, glTF, OBJ, FBX or STL file", ms: 900, at: [86, 232] },
-        { caption: "Drop a GLB, glTF, OBJ, FBX or STL file", ms: 1200, at: [127, 141], move: 900 },
-        { caption: "It's placed as a layer, its panel open", ms: 1600 },
-        { caption: "Drag the preview to turn it", ms: 750, at: [326, 110], move: 700 },
-        { caption: "Drag the preview to turn it", ms: 1300, at: [392, 108], move: 1000 },
-        { caption: "Enhanced adds soft shadows and shade", ms: 700, at: [404, 198] },
-        { caption: "Enhanced adds soft shadows and shade", ms: 1500, click: true },
-        { caption: "Lights mode places each light", ms: 700, at: [290, 74] },
-        { caption: "Lights mode places each light", ms: 900, click: true },
-        { caption: "Drag a light round the model", ms: 600, at: [302, 98] },
-        { caption: "Drag a light round the model", ms: 1500, along: "M302 98 Q355 46 408 98", move: 1200 },
-        { caption: "Or set it all up with a preset", ms: 650, at: [420, 171] },
-        { caption: "Or set it all up with a preset", ms: 2200, click: true },
+        { caption: "拖入 GLB、glTF、OBJ、FBX 或 STL 文件", ms: 900, at: [86, 232] },
+        { caption: "拖入 GLB、glTF、OBJ、FBX 或 STL 文件", ms: 1200, at: [127, 141], move: 900 },
+        { caption: "它会作为图层放置，并自动打开面板", ms: 1600 },
+        { caption: "拖动预览即可旋转模型", ms: 750, at: [326, 110], move: 700 },
+        { caption: "拖动预览即可旋转模型", ms: 1300, at: [392, 108], move: 1000 },
+        { caption: "增强模式会添加柔和阴影与明暗", ms: 700, at: [404, 198] },
+        { caption: "增强模式会添加柔和阴影与明暗", ms: 1500, click: true },
+        { caption: "灯光模式可定位每盏灯光", ms: 700, at: [290, 74] },
+        { caption: "灯光模式可定位每盏灯光", ms: 900, click: true },
+        { caption: "围绕模型拖动灯光", ms: 600, at: [302, 98] },
+        { caption: "围绕模型拖动灯光", ms: 1500, along: "M302 98 Q355 46 408 98", move: 1200 },
+        { caption: "也可以直接使用预设快速配置", ms: 650, at: [420, 171] },
+        { caption: "也可以直接使用预设快速配置", ms: 2200, click: true },
       ],
       html: `
         <div class="win fxwin"></div>
-        <span class="fl m-name">Mug</span>
+        <span class="fl m-name">马克杯</span>
         <div class="m-layer"><div class="mug"><canvas class="turn" data-model="turn" data-size="150x150"></canvas><canvas class="still enh" data-model="enhanced" data-size="150x150"></canvas><canvas class="sweep" data-model="sweep" data-size="150x150"></canvas><canvas class="still sun" data-model="sunset" data-size="150x150"></canvas></div><i class="sel"><b></b><b></b><b></b><b></b></i><span class="dims">400 × 400</span></div>
         <span class="m-file">${ICON.file}mug.glb</span>
         <div class="p3d">
@@ -245,17 +245,17 @@
             <span class="p3-modes"><span class="p3-m cube">${ICON.cube3d}</span><span class="p3-m lamp">${ICON.sun3d}</span></span>
           </div>
           <div class="p3-body obj">
-            <div class="p3-row"><span class="lab">Y Rotation</span><span class="track"><i class="fill"></i><i class="thumb"></i></span><span class="val"><em class="a">−100°</em><em class="b">−29°</em></span></div>
-            <div class="p3-row"><span class="lab">Renderer</span><span class="seg"><span class="std">Standard</span><span class="enh">Enhanced</span></span></div>
+            <div class="p3-row"><span class="lab">Y 轴旋转</span><span class="track"><i class="fill"></i><i class="thumb"></i></span><span class="val"><em class="a">−100°</em><em class="b">−29°</em></span></div>
+            <div class="p3-row"><span class="lab">渲染器</span><span class="seg"><span class="std">标准</span><span class="enh">增强</span></span></div>
           </div>
           <div class="p3-body lights">
             <div class="thumbs">
-              <span class="thumb"><canvas data-model="enhanced" data-size="34x34"></canvas>Default</span>
-              <span class="thumb"><canvas data-model="studio" data-size="34x34"></canvas>Studio</span>
-              <span class="thumb sunset"><canvas data-model="sunset" data-size="34x34"></canvas>Sunset</span>
+              <span class="thumb"><canvas data-model="enhanced" data-size="34x34"></canvas>默认</span>
+              <span class="thumb"><canvas data-model="studio" data-size="34x34"></canvas>影棚</span>
+              <span class="thumb sunset"><canvas data-model="sunset" data-size="34x34"></canvas>日落</span>
             </div>
-            <div class="l-head">Lights<span>${ICON.sun3d}${ICON.plus}</span></div>
-            <div class="l-row"><span class="kind">${ICON.sun3d}</span><i class="dot"></i>Sun 1<span class="eye">${ICON.eye3d}</span></div>
+            <div class="l-head">灯光<span>${ICON.sun3d}${ICON.plus}</span></div>
+            <div class="l-row"><span class="kind">${ICON.sun3d}</span><i class="dot"></i>太阳光 1<span class="eye">${ICON.eye3d}</span></div>
           </div>
         </div>
         <svg class="l-ring" viewBox="0 0 480 267" width="480" height="267"><path d="M302 98 Q355 46 408 98"/></svg>
@@ -337,26 +337,26 @@
         .at-12 .l-knob.set { opacity: 1; }`,
     },
     "color-frames": {
-      title: "Color frames",
+      title: "彩色画框",
       pointer: false,
       steps: [
-        { caption: "Frames in the layers panel", ms: 1500 },
-        { caption: "Each gets a color, with a guide down what's in it", ms: 2200 },
-        { caption: "Tint rows washes each row in it", ms: 2000 },
-        { caption: "Or pick a palette, like Sunset", ms: 2200 },
+        { caption: "图层面板中的画框", ms: 1500 },
+        { caption: "每个画框分配一种颜色，并为子图层添加引导线", ms: 2200 },
+        { caption: "着色行会为每一行添上浅色底纹", ms: 2000 },
+        { caption: "也可以选择调色板，如日落", ms: 2200 },
       ],
       html: `<div class="win">${editor(
         [
-          layer("frame", "Hero", 0, "caretDown", "g0 own"),
-          layer("text", "Headline", 1, null, "g0"),
-          layer("image", "Photo", 1, null, "g0"),
-          layer("rect", "Get started", 1, null, "g0"),
-          layer("frame", "Pricing", 0, "caretDown", "g1 own"),
-          layer("text", "Plans", 1, null, "g1"),
-          layer("frame", "Footer", 0, "caretRight", "g2"),
+          layer("frame", "首屏", 0, "caretDown", "g0 own"),
+          layer("text", "主标题", 1, null, "g0"),
+          layer("image", "照片", 1, null, "g0"),
+          layer("rect", "开始使用", 1, null, "g0"),
+          layer("frame", "定价", 0, "caretDown", "g1 own"),
+          layer("text", "方案", 1, null, "g1"),
+          layer("frame", "页脚", 0, "caretRight", "g2"),
         ].join(""),
-        `<span class="fl" style="left:24px;top:28px">Hero</span><div class="fr" style="left:24px;top:46px">${art("landing", 232, 130)}</div>
-         <span class="fl" style="left:24px;top:190px">Pricing</span><div class="fr pricing" style="left:24px;top:208px;width:232px;height:90px"><b>Simple pricing</b><span><i>Free</i><i>$12</i><i>$40</i></span></div>`,
+        `<span class="fl" style="left:24px;top:28px">首屏</span><div class="fr" style="left:24px;top:46px">${art("landing", 232, 130)}</div>
+         <span class="fl" style="left:24px;top:190px">定价</span><div class="fr pricing" style="left:24px;top:208px;width:232px;height:90px"><b>简洁定价</b><span><i>免费</i><i>$12</i><i>$40</i></span></div>`,
       )}</div>`,
       css: `
         .win { left: 20px; top: 20px; width: 540px; height: 300px; }
@@ -374,41 +374,41 @@
     },
 
     "settings-search": {
-      title: "Settings search",
+      title: "设置搜索",
       steps: [
-        { caption: "Settings has a search box", ms: 1300, at: [320, 210] },
-        { caption: "Settings has a search box", ms: 700, at: [110, 76] },
-        { caption: "Settings has a search box", ms: 500, click: true },
-        { caption: "It finds a setting on any page", ms: 1700 },
-        { caption: "Turn it on right there", ms: 750, at: [438, 149] },
-        { caption: "Turn it on right there", ms: 1800, click: true },
+        { caption: "设置中内置搜索框", ms: 1300, at: [320, 210] },
+        { caption: "设置中内置搜索框", ms: 700, at: [110, 76] },
+        { caption: "设置中内置搜索框", ms: 500, click: true },
+        { caption: "可搜索任意页面中的设置项", ms: 1700 },
+        { caption: "直接在结果中开启", ms: 750, at: [438, 149] },
+        { caption: "直接在结果中开启", ms: 1800, click: true },
       ],
       html: `
         <div class="win">
-          <div class="head">Settings<span class="shut">${ICON.close}</span></div>
+          <div class="head">设置<span class="shut">${ICON.close}</span></div>
           <div class="body">
             <nav>
-              <div class="find">${ICON.search}<span class="q"><span class="ph">Search</span><span class="typed">${[..."frame"].map((c) => `<b>${c}</b>`).join("")}</span><i class="caret"></i></span><span class="clear">${CLEAR}</span></div>
+              <div class="find">${ICON.search}<span class="q"><span class="ph">搜索</span><span class="typed">${[..."画框"].map((c) => `<b>${c}</b>`).join("")}</span><i class="caret"></i></span><span class="clear">${CLEAR}</span></div>
               <div class="pages">
-                <span class="pg on">${ICON.general}General</span><span class="pg">${ICON.appearance}Appearance</span><span class="pg">${ICON.appIcon}App Icon</span><span class="pg">${ICON.tabs}Tabs &amp; Memory</span>
+                <span class="pg on">${ICON.general}通用</span><span class="pg">${ICON.appearance}外观</span><span class="pg">${ICON.appIcon}应用图标</span><span class="pg">${ICON.tabs}标签页与内存</span>
                 <i class="rule"></i>
-                <span class="pg hit">${ICON.editor}Editor<em>2</em></span><span class="pg">${ICON.images}Images</span><span class="pg">${ICON.plugins}Plugins</span>
+                <span class="pg hit">${ICON.editor}编辑器<em>2</em></span><span class="pg">${ICON.images}图片</span><span class="pg">${ICON.plugins}插件</span>
                 <i class="rule"></i>
-                <span class="pg">${ICON.ai}AI Tools</span><span class="pg">${ICON.discord}Discord</span>
+                <span class="pg">${ICON.ai}AI 工具</span><span class="pg">${ICON.discord}Discord</span>
               </div>
             </nav>
             <main class="page">
-              <div class="pt">General</div>
-              <h5>Home</h5>
-              <div class="sr"><span><b>Ligma's home page</b><small>A faster home of Ligma's own, with starred files, Recents and search</small></span><i class="sw on"></i></div>
-              <div class="sr"><span><b>Use the classic home page</b><small>Keeps Figma's usual home page on accounts trying its new one</small></span><i class="sw"></i></div>
+              <div class="pt">通用</div>
+              <h5>主页</h5>
+              <div class="sr"><span><b>Pigma 主页</b><small>Pigma 自带的快速主页，支持收藏文件、最近使用与搜索</small></span><i class="sw on"></i></div>
+              <div class="sr"><span><b>使用经典主页</b><small>在使用新版主页的账号上保留 Figma 原版主页</small></span><i class="sw"></i></div>
             </main>
             <main class="results">
-              <div class="pt">Editor</div>
-              <h5>Layers</h5>
-              <div class="sr"><span><b>Color <mark>frame</mark>s</b><small><mark>Frame</mark>s in the layers panel take turns through the rainbow, on their icons, with a guide in their color</small></span><i class="sw pick"></i></div>
-              <div class="sr sub off"><span><b>Palette</b></span><span class="pal"><i></i>Rainbow${ICON.chevron}</span></div>
-              <div class="sr sub off"><span><b>Tint rows</b><small>Each layer's row also takes a light wash of its <mark>frame</mark>'s color</small></span><i class="sw"></i></div>
+              <div class="pt">编辑器</div>
+              <h5>图层</h5>
+              <div class="sr"><span><b>彩色<mark>画框</mark></b><small>图层面板中的<mark>画框</mark>图标按彩虹色轮换，并带有同色引导线</small></span><i class="sw pick"></i></div>
+              <div class="sr sub off"><span><b>调色板</b></span><span class="pal"><i></i>彩虹${ICON.chevron}</span></div>
+              <div class="sr sub off"><span><b>着色行</b><small>每个图层行也会带有所属<mark>画框</mark>颜色的浅色底纹</small></span><i class="sw"></i></div>
             </main>
           </div>
         </div>`,
@@ -461,24 +461,24 @@
     },
 
     heal: {
-      title: "Heal",
+      title: "修复",
       brush: true,
       steps: [
-        { caption: "An image with a date stamp", ms: 1300, at: [270, 120] },
-        { caption: "Heal is in the image bar", ms: 700, at: [149, 236] },
-        { caption: "Heal is in the image bar", ms: 600, click: true },
-        { caption: "Paint over what to remove", ms: 700, at: [296, 182] },
-        { caption: "Paint over what to remove", ms: 1150, at: [370, 180], move: 1000 },
-        { caption: "Healed, on your computer", ms: 1600 },
-        { caption: "Healed, on your computer", ms: 700, at: [418, 236] },
-        { caption: "Healed, on your computer", ms: 1300, click: true },
+        { caption: "带日期水印的图片", ms: 1300, at: [270, 120] },
+        { caption: "修复工具位于图片操作栏中", ms: 700, at: [149, 236] },
+        { caption: "修复工具位于图片操作栏中", ms: 600, click: true },
+        { caption: "涂抹要移除的区域", ms: 700, at: [296, 182] },
+        { caption: "涂抹要移除的区域", ms: 1150, at: [370, 180], move: 1000 },
+        { caption: "本地完成修复", ms: 1600 },
+        { caption: "本地完成修复", ms: 700, at: [418, 236] },
+        { caption: "本地完成修复", ms: 1300, click: true },
       ],
       html: `
         <div class="win canvas"></div>
         ${selected(`<canvas data-size="260x146" data-sharp="1"></canvas><span class="stamp">08 14 '19</span>`, "260 × 146")}
         <svg class="stroke" viewBox="0 0 480 267" width="480" height="267"><path d="M296 182c18-6 30 4 46-2s20 2 28 0" pathLength="1"/></svg>
         ${imageBar}
-        <div class="bar heal"><span class="hint">Paint over what to remove</span><span class="div"></span><span class="seg"><span class="on">Heal</span><span>Scrub</span></span><span class="div"></span><label class="field"><span>Size</span><i>24</i></label><span class="div"></span><span class="b done">Done</span></div>`,
+        <div class="bar heal"><span class="hint">涂抹要移除的区域</span><span class="div"></span><span class="seg"><span class="on">修复</span><span>擦除</span></span><span class="div"></span><label class="field"><span>大小</span><i>24</i></label><span class="div"></span><span class="b done">完成</span></div>`,
       css: `
         .stamp { position: absolute; right: 8px; bottom: 6px; color: #ff8a1f; font: 700 10px/1 "Roboto Mono", ui-monospace, Consolas, monospace; letter-spacing: .04em; text-shadow: 0 0 3px rgba(255, 120, 20, .6); transition: opacity 700ms ${EASE} 150ms, filter 700ms ${EASE} 150ms; }
         .stroke { position: absolute; left: 0; top: 0; pointer-events: none; }
@@ -498,26 +498,26 @@
     },
 
     upscale: {
-      title: "Upscale",
+      title: "放大",
       steps: [
-        { caption: "A small image", ms: 1300, at: [270, 120] },
-        { caption: "Upscale is in the image bar", ms: 700, at: [218, 236] },
-        { caption: "Upscale is in the image bar", ms: 600, click: true },
-        { caption: "Make it 2 or 4 times as large", ms: 650, at: [93, 236] },
-        { caption: "Make it 2 or 4 times as large", ms: 600, click: true },
-        { caption: "Make it 2 or 4 times as large", ms: 650, at: [342, 236] },
-        { caption: "Compare before and after", ms: 1300, click: true },
-        { caption: "Compare before and after", ms: 650, at: [240, 119] },
-        { caption: "Compare before and after", ms: 1100, at: [175, 119], move: 900 },
-        { caption: "Apply keeps it", ms: 700, at: [338, 236] },
-        { caption: "Apply keeps it", ms: 1600, click: true },
+        { caption: "一张小尺寸图片", ms: 1300, at: [270, 120] },
+        { caption: "放大工具位于图片操作栏中", ms: 700, at: [218, 236] },
+        { caption: "放大工具位于图片操作栏中", ms: 600, click: true },
+        { caption: "放大至 2 倍或 4 倍", ms: 650, at: [93, 236] },
+        { caption: "放大至 2 倍或 4 倍", ms: 600, click: true },
+        { caption: "放大至 2 倍或 4 倍", ms: 650, at: [342, 236] },
+        { caption: "对比前后效果", ms: 1300, click: true },
+        { caption: "对比前后效果", ms: 650, at: [240, 119] },
+        { caption: "对比前后效果", ms: 1100, at: [175, 119], move: 900 },
+        { caption: "点击应用保留结果", ms: 700, at: [338, 236] },
+        { caption: "点击应用保留结果", ms: 1600, click: true },
       ],
       html: `
         <div class="win canvas"></div>
         ${selected(`<canvas class="lo" data-size="40x22"></canvas><canvas class="hi" data-size="260x146" data-sharp="1"></canvas>
-          <span class="tag before">Before</span><span class="tag after">After</span><i class="line"></i><i class="knob">${ICON.arrows}</i>`, '<span class="d1">260 × 146</span><span class="d2">1040 × 584</span>')}
+          <span class="tag before">处理前</span><span class="tag after">处理后</span><i class="line"></i><i class="knob">${ICON.arrows}</i>`, '<span class="d1">260 × 146</span><span class="d2">1040 × 584</span>')}
         ${imageBar}
-        <div class="bar up"><span class="seg x"><span class="x2">2×</span><span class="x4">4×</span></span><span class="div"></span><span class="seg"><span>Fast</span><span class="on">Photo</span><span>Illustration</span></span><span class="div"></span><span class="b go" style="width:72px">${ICON.upscale}Upscale</span><span class="b apply" style="width:62px">${ICON.check}Apply</span><span class="div"></span><span class="b">Cancel</span></div>`,
+        <div class="bar up"><span class="seg x"><span class="x2">2×</span><span class="x4">4×</span></span><span class="div"></span><span class="seg"><span>快速</span><span class="on">照片</span><span>插画</span></span><span class="div"></span><span class="b go" style="width:72px">${ICON.upscale}放大</span><span class="b apply" style="width:62px">${ICON.check}应用</span><span class="div"></span><span class="b">取消</span></div>`,
       css: `
         .lo { image-rendering: pixelated; }
         .hi { clip-path: inset(0 0 0 100%); }
@@ -551,51 +551,51 @@
     },
 
     "account-settings": {
-      title: "Account settings",
+      title: "账号设置",
       size: [560, 311],
       steps: [
-        { caption: "Your account, on Ligma's home page", ms: 1200, at: [330, 240] },
-        { caption: "Your account, on Ligma's home page", ms: 650, at: [90, 40] },
-        { caption: "Its menu, as Figma has it", ms: 1000, click: true },
-        { caption: "Settings for your Figma account", ms: 650, at: [90, 248] },
-        { caption: "Settings for your Figma account", ms: 1600, click: true },
-        { caption: "Emails stay blurred until you click", ms: 800, at: [420, 141] },
-        { caption: "Emails stay blurred until you click", ms: 1800, click: true },
+        { caption: "Pigma 主页上的账号入口", ms: 1200, at: [330, 240] },
+        { caption: "Pigma 主页上的账号入口", ms: 650, at: [90, 40] },
+        { caption: "与 Figma 一致的账号菜单", ms: 1000, click: true },
+        { caption: "管理你的 Figma 账号设置", ms: 650, at: [90, 248] },
+        { caption: "管理你的 Figma 账号设置", ms: 1600, click: true },
+        { caption: "邮箱默认模糊显示，点击即可查看", ms: 800, at: [420, 141] },
+        { caption: "邮箱默认模糊显示，点击即可查看", ms: 1800, click: true },
       ],
       html: `
         <div class="win home">
           <aside>
             <div class="acct"><i class="av" style="--av:#e8604c">C</i><b>Chris</b>${ICON.chevron}<span class="bell">${ICON.bell}<em>4</em></span></div>
             <div class="tree">
-              <span class="nav find">${ICON.search}Search<kbd>Ctrl+K</kbd></span>
-              <span class="nav on">${ICON.home}Home</span>
-              <span class="nav">${ICON.clock}Recents</span>
-              <span class="nav">${ICON.star}Starred<small>5</small></span>
-              <span class="nav">${ICON.people}Shared with you</span>
-              <span class="nav">${ICON.file}Drafts<small>6</small></span>
+              <span class="nav find">${ICON.search}搜索<kbd>Ctrl+K</kbd></span>
+              <span class="nav on">${ICON.home}主页</span>
+              <span class="nav">${ICON.clock}最近使用</span>
+              <span class="nav">${ICON.star}已收藏<small>5</small></span>
+              <span class="nav">${ICON.people}与你共享</span>
+              <span class="nav">${ICON.file}草稿<small>6</small></span>
             </div>
           </aside>
-          <section class="main"><h4>Home</h4><div class="chips"><span class="on">All</span><span>Design</span><span>FigJam</span><span>Slides</span></div><h5>${ICON.chevron}Starred<small>5</small></h5><div class="cards"><div class="thumb">${art("landing", 260, 146)}</div><div class="thumb">${art("icons", 260, 146)}</div></div></section>
+          <section class="main"><h4>主页</h4><div class="chips"><span class="on">全部</span><span>设计</span><span>FigJam</span><span>Slides</span></div><h5>${ICON.chevron}已收藏<small>5</small></h5><div class="cards"><div class="thumb">${art("landing", 260, 146)}</div><div class="thumb">${art("icons", 260, 146)}</div></div></section>
           <i class="veil"></i>
         </div>
         <div class="hmenu">
           <div class="acard"><i class="av" style="--av:#e8604c">C</i><b>Chris</b><span class="blur">chris@example.com</span></div>
           <i class="msep"></i>
-          <span class="mi"><span class="mic">${ICON.plus}</span>Add account</span>
+          <span class="mi"><span class="mic">${ICON.plus}</span>添加账号</span>
           <i class="msep"></i>
-          <span class="mi">Change theme<span class="arrow">${ICON.right}</span></span>
-          <span class="mi hover">Settings</span>
+          <span class="mi">切换主题<span class="arrow">${ICON.right}</span></span>
+          <span class="mi hover">设置</span>
           <i class="msep"></i>
-          <span class="mi">Log out</span>
+          <span class="mi">退出登录</span>
         </div>
         <div class="acs">
-          <div class="ah"><b>Settings</b><span class="blur">chris@example.com</span><span class="x">${ICON.close}</span></div>
+          <div class="ah"><b>设置</b><span class="blur">chris@example.com</span><span class="x">${ICON.close}</span></div>
           <div class="ab">
-            <div class="an"><span class="nav on">${ICON.account}Account</span><span class="nav">${ICON.community}Community</span><span class="nav">${ICON.bell}Notifications</span><span class="nav">${ICON.lock}Security</span></div>
+            <div class="an"><span class="nav on">${ICON.account}账号</span><span class="nav">${ICON.community}社区</span><span class="nav">${ICON.bell}通知</span><span class="nav">${ICON.lock}安全</span></div>
             <div class="ac">
-              <div class="aprof"><i class="av big" style="--av:#14ae9a">C</i><div class="id"><b>Chris</b><span class="blur email">chris@example.com</span></div><span class="btn">Change photo</span></div>
-              <div class="srow"><div class="sl"><small>Name</small><span>Chris</span></div><span class="btn">Change name</span></div>
-              <div class="srow"><div class="sl"><small>Email</small><span class="blur">chris@example.com</span></div><span class="btn">Change email${ICON.external}</span></div>
+              <div class="aprof"><i class="av big" style="--av:#14ae9a">C</i><div class="id"><b>Chris</b><span class="blur email">chris@example.com</span></div><span class="btn">更换头像</span></div>
+              <div class="srow"><div class="sl"><small>姓名</small><span>Chris</span></div><span class="btn">修改姓名</span></div>
+              <div class="srow"><div class="sl"><small>邮箱</small><span class="blur">chris@example.com</span></div><span class="btn">修改邮箱${ICON.external}</span></div>
             </div>
           </div>
         </div>`,
@@ -614,25 +614,25 @@
     },
 
     "themed-loading": {
-      title: "Themed loading",
+      title: "主题加载页",
       steps: [
-        { caption: "Open a file from Home", ms: 1100, at: [330, 250] },
-        { caption: "Open a file from Home", ms: 650, at: [390, 196] },
-        { caption: "It opens in your theme, not white", ms: 1500, click: true },
-        { caption: "Ligma's logo while it loads", ms: 2600 },
-        { caption: "Then your file", ms: 2000, at: [420, 250] },
+        { caption: "从主页打开文件", ms: 1100, at: [330, 250] },
+        { caption: "从主页打开文件", ms: 650, at: [390, 196] },
+        { caption: "按当前主题背景加载，告别白屏", ms: 1500, click: true },
+        { caption: "加载时展示 Pigma 标志", ms: 2600 },
+        { caption: "随后进入文件", ms: 2000, at: [420, 250] },
       ],
       html: `
         <div class="win">
-          ${tabBar({ home: true, list: [{ kind: "design", title: "Onboarding flow" }, { kind: "board", title: "Team retro" }, { kind: "design", title: "Ligma site — v3", cls: "opening" }] })}
+          ${tabBar({ home: true, list: [{ kind: "design", title: "引导流程" }, { kind: "board", title: "团队复盘" }, { kind: "design", title: "Pigma 官网 — v3", cls: "opening" }] })}
           <div class="view homeview home">
-            <aside><div class="acct"><i class="av" style="--av:#e8604c">C</i><b>Chris</b>${ICON.chevron}</div><div class="tree"><span class="nav find">${ICON.search}Search</span><span class="nav on">${ICON.home}Home</span><span class="nav">${ICON.clock}Recents</span><span class="nav">${ICON.star}Starred<small>5</small></span></div></aside>
-            <section class="main"><h5>${ICON.chevron}Starred<small>5</small></h5><div class="cards"><div class="card"><div class="thumb">${art("landing", 232, 130)}</div><div class="cn"><span class="g">${ICON.design}</span>Ligma site — v3</div></div></div></section>
+            <aside><div class="acct"><i class="av" style="--av:#e8604c">C</i><b>Chris</b>${ICON.chevron}</div><div class="tree"><span class="nav find">${ICON.search}搜索</span><span class="nav on">${ICON.home}主页</span><span class="nav">${ICON.clock}最近使用</span><span class="nav">${ICON.star}已收藏<small>5</small></span></div></aside>
+            <section class="main"><h5>${ICON.chevron}已收藏<small>5</small></h5><div class="cards"><div class="card"><div class="thumb">${art("landing", 232, 130)}</div><div class="cn"><span class="g">${ICON.design}</span>Pigma 官网 — v3</div></div></div></section>
           </div>
           <div class="view load">${LOGO}<div class="progress"><i></i></div></div>
           <div class="view file">${editor(
-            [layer("frame", "Desktop", 0, "caretDown", "own"), layer("frame", "Nav", 1, "caretRight"), layer("text", "Ship the next thing", 1), layer("rect", "Get started", 1), layer("frame", "Footer", 1, "caretRight")].join(""),
-            `<span class="fl" style="left:24px;top:24px">Desktop</span><div class="fr" style="left:24px;top:42px">${art("landing", 232, 130)}</div>`,
+            [layer("frame", "桌面端", 0, "caretDown", "own"), layer("frame", "导航栏", 1, "caretRight"), layer("text", "打造下一个产品", 1), layer("rect", "开始使用", 1), layer("frame", "页脚", 1, "caretRight")].join(""),
+            `<span class="fl" style="left:24px;top:24px">桌面端</span><div class="fr" style="left:24px;top:42px">${art("landing", 232, 130)}</div>`,
           )}</div>
         </div>`,
       css: `
@@ -659,27 +659,27 @@
     },
 
     "home-page": {
-      title: "Ligma's home page",
+      title: "Pigma 主页",
       size: [640, 356],
       steps: [
-        { caption: "Starred files come first", ms: 1300, at: [420, 330] },
-        { caption: "Pick one up", ms: 700, at: [542, 206] },
-        { caption: "Pick one up", ms: 500, click: true },
-        { caption: "Put it where you want it", ms: 1300, at: [142, 206], move: 1100 },
-        { caption: "Put it where you want it", ms: 700 },
-        { caption: "See who has a file open", ms: 2000, at: [420, 330] },
+        { caption: "已收藏文件排在最前", ms: 1300, at: [420, 330] },
+        { caption: "按住拖动文件", ms: 700, at: [542, 206] },
+        { caption: "按住拖动文件", ms: 500, click: true },
+        { caption: "放到想要的位置", ms: 1300, at: [142, 206], move: 1100 },
+        { caption: "放到想要的位置", ms: 700 },
+        { caption: "查看谁正在编辑该文件", ms: 2000, at: [420, 330] },
       ],
       html: `
         <div class="win home">
           <section class="main">
-            <h4>Home</h4>
-            <div class="chips"><span class="on">All</span><span>Design</span><span>FigJam</span><span>Slides</span></div>
-            <h5>${ICON.chevron}Starred<small>4</small><span class="all">View all${ICON.right}</span></h5>
+            <h4>主页</h4>
+            <div class="chips"><span class="on">全部</span><span>设计</span><span>FigJam</span><span>Slides</span></div>
+            <h5>${ICON.chevron}已收藏<small>4</small><span class="all">查看全部${ICON.right}</span></h5>
             <i class="hole"></i>
-            <div class="card a"><div class="thumb">${art("landing", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="faces"><i class="face" style="--av:#9747ff">S</i></div><div class="cn"><span class="g">${ICON.design}</span>Ligma site — v3</div><div class="cm">Website · You edited 12 min ago</div></div>
-            <div class="card b"><div class="thumb">${art("icons", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="cn"><span class="g">${ICON.design}</span>Icon set 16px</div><div class="cm">App · You edited 5 h ago</div></div>
-            <div class="card c"><div class="thumb">${art("bank", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="cn"><span class="g">${ICON.design}</span>Halcyon Bank</div><div class="cm">Client work · 4 h ago</div></div>
-            <div class="card d"><div class="thumb">${art("board", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="cn"><span class="g board">${ICON.board}</span>Q4 roadmap</div><div class="cm">Marketing · Yesterday</div></div>
+            <div class="card a"><div class="thumb">${art("landing", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="faces"><i class="face" style="--av:#9747ff">S</i></div><div class="cn"><span class="g">${ICON.design}</span>Pigma 官网 — v3</div><div class="cm">网站 · 你在 12 分钟前编辑</div></div>
+            <div class="card b"><div class="thumb">${art("icons", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="cn"><span class="g">${ICON.design}</span>16px 图标集</div><div class="cm">应用 · 你在 5 小时前编辑</div></div>
+            <div class="card c"><div class="thumb">${art("bank", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="cn"><span class="g">${ICON.design}</span>Halcyon 银行</div><div class="cm">客户项目 · 4 小时前</div></div>
+            <div class="card d"><div class="thumb">${art("board", 180, 101)}<span class="pin">${ICON.star}</span></div><div class="cn"><span class="g board">${ICON.board}</span>Q4 路线图</div><div class="cm">市场 · 昨天</div></div>
           </section>
         </div>`,
       css: `
@@ -700,30 +700,30 @@
     },
 
     "tab-emoji": {
-      title: "Tab emoji",
+      title: "标签页表情",
       steps: [
-        { caption: "Your file tabs", ms: 1100, at: [330, 190] },
-        { caption: "Right-click one", ms: 650, at: [268, 35] },
-        { caption: "Right-click one", ms: 900, click: true },
-        { caption: "Add Emoji", ms: 600, at: [306, 82] },
-        { caption: "Add Emoji", ms: 700, click: true },
-        { caption: "Pick one", ms: 700, at: [402, 146] },
-        { caption: "It's the tab's icon now", ms: 1900, click: true },
+        { caption: "你的文件标签页", ms: 1100, at: [330, 190] },
+        { caption: "右键点击标签页", ms: 650, at: [268, 35] },
+        { caption: "右键点击标签页", ms: 900, click: true },
+        { caption: "添加表情", ms: 600, at: [306, 82] },
+        { caption: "添加表情", ms: 700, click: true },
+        { caption: "挑选一个表情", ms: 700, at: [402, 146] },
+        { caption: "它现在就是标签页图标", ms: 1900, click: true },
       ],
       html: `
         <div class="win">
-          ${tabBar({ list: [{ kind: "design", title: "Brand kit" }, { kind: "design", title: "Onboarding flow", cls: "on before", icon: `<span class="ico">${ICON.design}<span class="emoji">🚀</span></span>` }, { kind: "board", title: "Team retro" }] })}
+          ${tabBar({ list: [{ kind: "design", title: "品牌规范" }, { kind: "design", title: "引导流程", cls: "on before", icon: `<span class="ico">${ICON.design}<span class="emoji">🚀</span></span>` }, { kind: "board", title: "团队复盘" }] })}
           <div class="view">${editor(
-            [layer("frame", "Welcome", 0, "caretDown", "own"), layer("text", "Get started", 1), layer("image", "Hero", 1), layer("frame", "Sign up", 0, "caretRight"), layer("frame", "Done", 0, "caretRight")].join(""),
-            `<span class="fl" style="left:24px;top:24px">Welcome</span><div class="fr phone" style="left:24px;top:42px"><b>Welcome</b><small>Plan, design and ship together</small><em>Get started</em></div>`,
+            [layer("frame", "欢迎页", 0, "caretDown", "own"), layer("text", "开始使用", 1), layer("image", "首屏", 1), layer("frame", "注册", 0, "caretRight"), layer("frame", "完成", 0, "caretRight")].join(""),
+            `<span class="fl" style="left:24px;top:24px">欢迎页</span><div class="fr phone" style="left:24px;top:42px"><b>欢迎</b><small>一起规划、设计与交付</small><em>开始使用</em></div>`,
           )}</div>
         </div>
-        <div class="tmenu"><span class="it">Pin Tab</span><span class="it pick">Add Emoji</span><span class="it">Copy Link</span><span class="it">Open in Browser</span><span class="it">Reload</span><span class="it">Move to New Window</span><i class="sep"></i><span class="it">Close</span></div>
+        <div class="tmenu"><span class="it">固定标签页</span><span class="it pick">添加表情</span><span class="it">复制链接</span><span class="it">在浏览器中打开</span><span class="it">重新加载</span><span class="it">移至新窗口</span><i class="sep"></i><span class="it">关闭</span></div>
         <div class="picker">
-          <div class="psearch">${ICON.search}<span>Search emoji</span></div>
-          <h6>Suggested</h6>
+          <div class="psearch">${ICON.search}<span>搜索表情</span></div>
+          <h6>推荐</h6>
           <div class="cells">${[..."😀❤👍🔥✨🎨🚀💡✅📌⭐🎯📱🧩🌈🍋"].map((e, i) => `<span${i === 6 ? ' class="pick"' : ""}>${e}</span>`).join("")}</div>
-          <h6>Smileys &amp; People</h6>
+          <h6>笑脸与人物</h6>
           <div class="cells">${[..."😃😄😁😆😅🤣😂🙂"].map((e) => `<span>${e}</span>`).join("")}</div>
         </div>`,
       css: `
@@ -751,31 +751,31 @@
     },
 
     "ligma-mcp": {
-      title: "Ligma MCP",
+      title: "Pigma MCP",
       steps: [
-        { caption: "Ligma MCP, in the right panel", ms: 1500, at: [150, 250] },
-        { caption: "What AI tools did in the file, newest first", ms: 1300 },
-        { caption: "What AI tools did in the file, newest first", ms: 1200 },
-        { caption: "What AI tools did in the file, newest first", ms: 1300 },
-        { caption: "What AI tools did in the file, newest first", ms: 900 },
-        { caption: "Select what a call made", ms: 800, at: [462, 233] },
-        { caption: "Select what a call made", ms: 1900, click: true },
+        { caption: "右侧面板中的 Pigma MCP", ms: 1500, at: [150, 250] },
+        { caption: "按最新优先列出 AI 工具对文件的操作", ms: 1300 },
+        { caption: "按最新优先列出 AI 工具对文件的操作", ms: 1200 },
+        { caption: "按最新优先列出 AI 工具对文件的操作", ms: 1300 },
+        { caption: "按最新优先列出 AI 工具对文件的操作", ms: 900 },
+        { caption: "选中某次调用创建的图层", ms: 800, at: [462, 233] },
+        { caption: "选中某次调用创建的图层", ms: 1900, click: true },
       ],
       html: `
         <div class="win">
           <div class="ed">
             <div class="cv">
-              <span class="fl card-l">Pricing card</span>
-              <div class="card2"><b>Pro</b><span>$12 a month</span><em>Choose Pro</em></div>
+              <span class="fl card-l">定价卡片</span>
+              <div class="card2"><b>专业版</b><span>每月 $12</span><em>选择专业版</em></div>
             </div>
             <div class="rp">
-              <div class="rh"><b>Design</b><span>Prototype</span><em>100%</em></div>
-              <div class="sec"><div class="sh">Page</div><div class="srow2"><i class="swatch"></i>1E1E1E<span>100%</span></div></div>
+              <div class="rh"><b>设计</b><span>原型</span><em>100%</em></div>
+              <div class="sec"><div class="sh">页面</div><div class="srow2"><i class="swatch"></i>1E1E1E<span>100%</span></div></div>
               <div class="sec mcp">
-                <div class="sh">Ligma MCP<span class="chip">Connected</span><span class="cog">${ICON.gear}</span></div>
-                <div class="mr r3"><span class="mi2"><span class="spin">${ICON.spinner}</span><span class="ok">${ICON.done}</span></span><span class="mn">create_text</span><span class="mm">now</span></div>
-                <div class="mr r2"><span class="mi2"><span class="spin">${ICON.spinner}</span><span class="ok">${ICON.done}</span></span><span class="mn">set_auto_layout</span><span class="mm">now</span></div>
-                <div class="mr r1"><span class="mi2"><span class="spin">${ICON.spinner}</span><span class="ok">${ICON.done}</span></span><span class="mn">create_frame</span><span class="mm">now</span><span class="sel2">${ICON.target}</span></div>
+                <div class="sh">Pigma MCP<span class="chip">已连接</span><span class="cog">${ICON.gear}</span></div>
+                <div class="mr r3"><span class="mi2"><span class="spin">${ICON.spinner}</span><span class="ok">${ICON.done}</span></span><span class="mn">create_text</span><span class="mm">刚刚</span></div>
+                <div class="mr r2"><span class="mi2"><span class="spin">${ICON.spinner}</span><span class="ok">${ICON.done}</span></span><span class="mn">set_auto_layout</span><span class="mm">刚刚</span></div>
+                <div class="mr r1"><span class="mi2"><span class="spin">${ICON.spinner}</span><span class="ok">${ICON.done}</span></span><span class="mn">create_frame</span><span class="mm">刚刚</span><span class="sel2">${ICON.target}</span></div>
               </div>
             </div>
           </div>
@@ -820,20 +820,20 @@
     },
 
     "lasso-fill": {
-      title: "Lasso fill",
+      title: "套索填充",
       steps: [
-        { caption: "Lasso fill, under Pencil", ms: 1100, at: [330, 120] },
-        { caption: "Lasso fill, under Pencil", ms: 700, at: [288, 236] },
-        { caption: "Lasso fill, under Pencil", ms: 700, click: true },
-        { caption: "Lasso fill, under Pencil", ms: 600, at: [300, 192] },
-        { caption: "Lasso fill, under Pencil", ms: 500, click: true },
-        { caption: "Draw around an area", ms: 700, at: [186, 112] },
-        { caption: "Draw around an area", ms: 1650, along: "M186 112C188 76 230 58 262 64C296 70 318 100 312 128C306 154 262 162 226 150C204 143 188 132 190 124", move: 1500 },
-        { caption: "It fills with color, smoothed", ms: 2000, at: [380, 190] },
+        { caption: "铅笔工具下的套索填充", ms: 1100, at: [330, 120] },
+        { caption: "铅笔工具下的套索填充", ms: 700, at: [288, 236] },
+        { caption: "铅笔工具下的套索填充", ms: 700, click: true },
+        { caption: "铅笔工具下的套索填充", ms: 600, at: [300, 192] },
+        { caption: "铅笔工具下的套索填充", ms: 500, click: true },
+        { caption: "圈出要填充的区域", ms: 700, at: [186, 112] },
+        { caption: "圈出要填充的区域", ms: 1650, along: "M186 112C188 76 230 58 262 64C296 70 318 100 312 128C306 154 262 162 226 150C204 143 188 132 190 124", move: 1500 },
+        { caption: "自动平滑并填充颜色", ms: 2000, at: [380, 190] },
       ],
       html: `
         <div class="win canvas"></div>
-        <span class="fl" style="left:110px;top:30px">Sticker</span>
+        <span class="fl" style="left:110px;top:30px">贴纸</span>
         <div class="sheet"></div>
         <svg class="loop" viewBox="0 0 480 267" width="480" height="267">
           <defs><mask id="reveal"><path class="rv" d="M186 112C188 76 230 58 262 64C296 70 318 100 312 128C306 154 262 162 226 150C204 143 188 132 190 124" pathLength="1"/></mask></defs>
@@ -841,7 +841,7 @@
           <path class="dash" mask="url(#reveal)" d="M186 112C188 76 230 58 262 64C296 70 318 100 312 128C306 154 262 162 226 150C204 143 188 132 190 124"/>
         </svg>
         ${toolbar()}
-        <div class="pmenu"><span class="pit">${ICON.pencil}Pencil<em>Shift+P</em></span><span class="pit las">${ICON.lasso}Lasso fill</span></div>`,
+        <div class="pmenu"><span class="pit">${ICON.pencil}铅笔<em>Shift+P</em></span><span class="pit las">${ICON.lasso}套索填充</span></div>`,
       css: `
         .sheet { position: absolute; left: 110px; top: 48px; width: 260px; height: 150px; background: #fff; }
         .loop { position: absolute; left: 0; top: 0; }
@@ -865,34 +865,34 @@
     },
 
     "app-icons": {
-      title: "App icons",
+      title: "应用图标",
       size: [640, 356],
       steps: [
-        { caption: "Settings > App Icon", ms: 1300, at: [300, 230] },
-        { caption: "Pick one of dozens", ms: 700, at: [451, 260] },
-        { caption: "Pick one of dozens", ms: 1500, click: true },
-        { caption: "It's on the taskbar and the Dock", ms: 1700, at: [342, 336] },
-        { caption: "Change it any time", ms: 700, at: [354, 260] },
-        { caption: "Change it any time", ms: 1800, click: true },
+        { caption: "设置 > 应用图标", ms: 1300, at: [300, 230] },
+        { caption: "几十款图标任你挑选", ms: 700, at: [451, 260] },
+        { caption: "几十款图标任你挑选", ms: 1500, click: true },
+        { caption: "同步显示在任务栏和程序坞中", ms: 1700, at: [342, 336] },
+        { caption: "随时可以更换", ms: 700, at: [354, 260] },
+        { caption: "随时可以更换", ms: 1800, click: true },
       ],
       html: `
         <div class="win">
-          <div class="head">Settings<span class="shut">${ICON.close}</span></div>
+          <div class="head">设置<span class="shut">${ICON.close}</span></div>
           <nav class="snav">
-            <div class="find">${ICON.search}<span class="q"><span class="ph">Search</span></span></div>
-            <span class="pg">${ICON.general}General</span><span class="pg">${ICON.appearance}Appearance</span><span class="pg on">${ICON.appIcon}App Icon</span><span class="pg">${ICON.tabs}Tabs &amp; Memory</span>
-            <i class="rule"></i><span class="pg">${ICON.editor}Editor</span><span class="pg">${ICON.images}Images</span>
+            <div class="find">${ICON.search}<span class="q"><span class="ph">搜索</span></span></div>
+            <span class="pg">${ICON.general}通用</span><span class="pg">${ICON.appearance}外观</span><span class="pg on">${ICON.appIcon}应用图标</span><span class="pg">${ICON.tabs}标签页与内存</span>
+            <i class="rule"></i><span class="pg">${ICON.editor}编辑器</span><span class="pg">${ICON.images}图片</span>
           </nav>
           <main class="ai-page">
-            <div class="pt">App Icon</div>
-            <h5>Current icon</h5>
-            <div class="cur"><span class="stack"><img data-icon="ligma" class="c0"><img data-icon="onyx" class="c1"><img data-icon="ligma-dark" class="c2"></span><span class="cn2"><b><span class="c0">Ligma</span><span class="c1">Onyx</span><span class="c2">Ligma Dark</span></b><small>On the taskbar and in the Start menu, and kept after updates</small></span></div>
-            <h5>Colorways</h5>
+            <div class="pt">应用图标</div>
+            <h5>当前图标</h5>
+            <div class="cur"><span class="stack"><img data-icon="ligma" class="c0"><img data-icon="onyx" class="c1"><img data-icon="ligma-dark" class="c2"></span><span class="cn2"><b><span class="c0">Pigma</span><span class="c1">曜石</span><span class="c2">Pigma 深色</span></b><small>显示在任务栏与开始菜单中，更新后也会保留</small></span></div>
+            <h5>配色方案</h5>
             <div class="iconset">
-              <span class="ic i0"><img data-icon="ligma">Ligma</span>
-              <span class="ic i2"><img data-icon="ligma-dark">Ligma Dark</span>
-              <span class="ic i1"><img data-icon="onyx">Onyx</span>
-              <span class="ic"><img data-icon="ink">Ink</span>
+              <span class="ic i0"><img data-icon="ligma">Pigma</span>
+              <span class="ic i2"><img data-icon="ligma-dark">Pigma 深色</span>
+              <span class="ic i1"><img data-icon="onyx">曜石</span>
+              <span class="ic"><img data-icon="ink">墨黑</span>
             </div>
           </main>
         </div>
@@ -933,26 +933,26 @@
     },
 
     "split-view": {
-      title: "Split view",
+      title: "分屏视图",
       size: [560, 311],
       steps: [
-        { caption: "Drag a file tab onto the canvas", ms: 1100, at: [350, 250] },
-        { caption: "Drag a file tab onto the canvas", ms: 700, at: [297, 35] },
-        { caption: "Drag a file tab onto the canvas", ms: 400, click: true },
-        { caption: "Drop it on either half", ms: 1300, at: [470, 190], move: 900 },
-        { caption: "Two files side by side, one set of panels", ms: 2300, click: true },
+        { caption: "将文件标签页拖到画布上", ms: 1100, at: [350, 250] },
+        { caption: "将文件标签页拖到画布上", ms: 700, at: [297, 35] },
+        { caption: "将文件标签页拖到画布上", ms: 400, click: true },
+        { caption: "放到左侧或右侧半屏", ms: 1300, at: [470, 190], move: 900 },
+        { caption: "两个文件并排显示，共用一套面板", ms: 2300, click: true },
       ],
       html: `
         <div class="win">
-          ${tabBar({ home: false, list: [{ kind: "design", title: "Onboarding flow", cls: "on" }, { kind: "board", title: "Team retro", cls: "two" }] })}
+          ${tabBar({ home: false, list: [{ kind: "design", title: "引导流程", cls: "on" }, { kind: "board", title: "团队复盘", cls: "two" }] })}
           <div class="view">${editor(
-            [layer("frame", "Welcome", 0, "caretDown", "own"), layer("text", "Get started", 1), layer("image", "Hero", 1), layer("frame", "Sign up", 0, "caretRight"), layer("frame", "Done", 0, "caretRight")].join(""),
-            `<span class="fl" style="left:24px;top:24px">Welcome</span><div class="fr phone" style="left:24px;top:42px"><b>Welcome</b><small>Plan, design and ship together</small><em>Get started</em></div>
-             <div class="half"><span class="fl" style="left:16px;top:24px">Retro board</span><div class="fr" style="left:16px;top:42px">${art("board", 220, 124)}</div></div>
+            [layer("frame", "欢迎页", 0, "caretDown", "own"), layer("text", "开始使用", 1), layer("image", "首屏", 1), layer("frame", "注册", 0, "caretRight"), layer("frame", "完成", 0, "caretRight")].join(""),
+            `<span class="fl" style="left:24px;top:24px">欢迎页</span><div class="fr phone" style="left:24px;top:42px"><b>欢迎</b><small>一起规划、设计与交付</small><em>开始使用</em></div>
+             <div class="half"><span class="fl" style="left:16px;top:24px">复盘白板</span><div class="fr" style="left:16px;top:42px">${art("board", 220, 124)}</div></div>
              <i class="hint2"></i>`,
           )}</div>
         </div>
-        <div class="ghost">${ICON.board}Team retro</div>`,
+        <div class="ghost">${ICON.board}团队复盘</div>`,
       css: `
         .win { left: 16px; top: 16px; width: 528px; height: 330px; }
         .view { position: absolute; left: 0; right: 0; top: 38px; bottom: 0; }
@@ -971,15 +971,15 @@
     },
 
     "select-object": {
-      title: "Select object",
+      title: "选择对象",
       steps: [
-        { caption: "An image", ms: 1000, at: [330, 120] },
-        { caption: "Select object, in the image bar", ms: 700, at: [191, 236] },
-        { caption: "Select object, in the image bar", ms: 600, click: true },
-        { caption: "Point at what you want", ms: 900, at: [240, 100] },
-        { caption: "Click to pick it, on your computer", ms: 1400, click: true },
-        { caption: "Isolate cuts it out", ms: 700, at: [257, 236] },
-        { caption: "Isolate cuts it out", ms: 1900, click: true },
+        { caption: "一张图片", ms: 1000, at: [330, 120] },
+        { caption: "选择对象工具位于图片操作栏中", ms: 700, at: [191, 236] },
+        { caption: "选择对象工具位于图片操作栏中", ms: 600, click: true },
+        { caption: "指向想要选中的主体", ms: 900, at: [240, 100] },
+        { caption: "点击即可在本地识别选中", ms: 1400, click: true },
+        { caption: "点击分离即可抠出主体", ms: 700, at: [257, 236] },
+        { caption: "点击分离即可抠出主体", ms: 1900, click: true },
       ],
       html: `
         <div class="win canvas"></div>
@@ -990,8 +990,8 @@
           </defs>
           <use class="o-hover" href="#subject" filter="url(#hover)"/><use class="o-picked" href="#subject" filter="url(#picked)"/>
         </svg>`, "260 × 146")}
-        <div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b" style="width:102px">${ICON.pick}Select object</span><span class="b" style="width:134px">${ICON.cutout}Remove background</span></div>
-        <div class="bar obj"><span class="seg"><span class="on">New</span><span>Add</span><span>Take away</span></span><span class="div"></span><span class="b" style="width:70px">${ICON.isolate}Isolate</span><span class="b" style="width:62px">${ICON.erase}Erase</span><span class="div"></span><span class="b done">Done</span></div>`,
+        <div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b" style="width:102px">${ICON.pick}选择对象</span><span class="b" style="width:134px">${ICON.cutout}移除背景</span></div>
+        <div class="bar obj"><span class="seg"><span class="on">新建</span><span>添加</span><span>减去</span></span><span class="div"></span><span class="b" style="width:70px">${ICON.isolate}分离</span><span class="b" style="width:62px">${ICON.erase}擦除</span><span class="div"></span><span class="b done">完成</span></div>`,
       css: `
         .fb { flood-color: var(--brand); } .fb18 { flood-color: var(--brand); flood-opacity: .18; } .fb30 { flood-color: var(--brand); flood-opacity: .3; }
         .ov { position: absolute; inset: 0; }
@@ -1008,21 +1008,21 @@
     },
 
     vectorize: {
-      title: "Vectorize",
+      title: "矢量化",
       steps: [
-        { caption: "An image", ms: 1200, at: [300, 120] },
-        { caption: "Vectorize, in the image bar", ms: 700, at: [329, 236] },
-        { caption: "Traced into flat-colored shapes", ms: 1900, click: true },
-        { caption: "Recolor it, like in grayscale", ms: 700, at: [151, 236] },
-        { caption: "Recolor it, like in grayscale", ms: 1400, click: true },
-        { caption: "or merge it down to fewer colors", ms: 700, at: [281, 236] },
-        { caption: "or merge it down to fewer colors", ms: 1900, at: [268, 236], move: 600 },
+        { caption: "一张图片", ms: 1200, at: [300, 120] },
+        { caption: "矢量化工具位于图片操作栏中", ms: 700, at: [329, 236] },
+        { caption: "描摹为扁平色块矢量图形", ms: 1900, click: true },
+        { caption: "可重新着色，例如转为灰度", ms: 700, at: [151, 236] },
+        { caption: "可重新着色，例如转为灰度", ms: 1400, click: true },
+        { caption: "或合并减少颜色数量", ms: 700, at: [281, 236] },
+        { caption: "或合并减少颜色数量", ms: 1900, at: [268, 236], move: 600 },
       ],
       html: `
         <div class="win canvas"></div>
         ${selected(`<canvas class="orig" data-size="260x146" data-sharp="1"></canvas><canvas class="v6" data-size="260x146" data-sharp="1" data-paint="vector:6"></canvas><canvas class="g6" data-size="260x146" data-sharp="1" data-paint="vector:6:gray"></canvas><canvas class="g3" data-size="260x146" data-sharp="1" data-paint="vector:3:gray"></canvas>`, "260 × 146")}
-        <div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b" style="width:134px">${ICON.cutout}Remove background</span><span class="b" style="width:82px">${ICON.vectorize}Vectorize</span></div>
-        <div class="bar rec"><span class="rt">Recolor</span><span class="modes"><span class="mode color on"><i></i></span><span class="mode gray"><i></i></span><span class="mode bw"><i></i></span></span><span class="div"></span><span class="count"><span class="n6">6</span><span class="n3">3</span></span><span class="slider"><i class="fill"></i><i class="thumb"></i></span><span class="div"></span><span class="b done primary">Done</span></div>`,
+        <div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b" style="width:134px">${ICON.cutout}移除背景</span><span class="b" style="width:82px">${ICON.vectorize}矢量化</span></div>
+        <div class="bar rec"><span class="rt">重新着色</span><span class="modes"><span class="mode color on"><i></i></span><span class="mode gray"><i></i></span><span class="mode bw"><i></i></span></span><span class="div"></span><span class="count"><span class="n6">6</span><span class="n3">3</span></span><span class="slider"><i class="fill"></i><i class="thumb"></i></span><span class="div"></span><span class="b done primary">完成</span></div>`,
       css: `
         .v6, .g6, .g3 { opacity: 0; transition: opacity 250ms; }
         .at-2 .v6 { opacity: 1; }
@@ -1054,17 +1054,17 @@
     },
 
     "remove-background": {
-      title: "Remove background",
+      title: "移除背景",
       steps: [
-        { caption: "An image with a background", ms: 1300, at: [320, 120] },
-        { caption: "Remove background, in the image bar", ms: 700, at: [260, 236] },
-        { caption: "It runs on your computer", ms: 1500, click: true },
-        { caption: "The original stays underneath, hidden", ms: 2100 },
+        { caption: "带背景的图片", ms: 1300, at: [320, 120] },
+        { caption: "移除背景工具位于图片操作栏中", ms: 700, at: [260, 236] },
+        { caption: "完全在本地运行", ms: 1500, click: true },
+        { caption: "原图保留在下方并隐藏", ms: 2100 },
       ],
       html: `
         <div class="win canvas"></div>
         ${selected(`${PLANT}<i class="shimmer"></i>`, "260 × 146")}
-        <div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b" style="width:134px">${ICON.cutout}Remove background</span></div>`,
+        <div class="bar image"><span class="b icon">${ICON.crop}</span><span class="div"></span><span class="b" style="width:134px">${ICON.cutout}移除背景</span></div>`,
       css: `
         .backdrop { transition: opacity 450ms ${EASE}; }
         .at-3 .backdrop { opacity: 0; }
@@ -1074,24 +1074,24 @@
     },
 
     "tab-previews": {
-      title: "Tab previews",
+      title: "标签页预览",
       steps: [
-        { caption: "Point at a tab", ms: 1000, at: [300, 200] },
-        { caption: "Point at a tab", ms: 700, at: [125, 35] },
-        { caption: "to see how it last looked", ms: 1800 },
-        { caption: "Asleep tabs say so", ms: 700, at: [418, 35] },
-        { caption: "Asleep tabs say so", ms: 1800 },
+        { caption: "将鼠标悬停在标签页上", ms: 1000, at: [300, 200] },
+        { caption: "将鼠标悬停在标签页上", ms: 700, at: [125, 35] },
+        { caption: "预览它上次打开时的画面", ms: 1800 },
+        { caption: "休眠标签页也会标明状态", ms: 700, at: [418, 35] },
+        { caption: "休眠标签页也会标明状态", ms: 1800 },
       ],
       html: `
         <div class="win">
-          ${tabBar({ list: [{ kind: "design", title: "Brand kit", cls: "a" }, { kind: "design", title: "Onboarding flow", cls: "on" }, { kind: "board", title: "Team retro", cls: "b" }] })}
+          ${tabBar({ list: [{ kind: "design", title: "品牌规范", cls: "a" }, { kind: "design", title: "引导流程", cls: "on" }, { kind: "board", title: "团队复盘", cls: "b" }] })}
           <div class="view">${editor(
-            [layer("frame", "Welcome", 0, "caretDown", "own"), layer("text", "Get started", 1), layer("image", "Hero", 1), layer("frame", "Sign up", 0, "caretRight")].join(""),
-            `<span class="fl" style="left:24px;top:24px">Welcome</span><div class="fr phone" style="left:24px;top:42px"><b>Welcome</b><small>Plan, design and ship together</small><em>Get started</em></div>`,
+            [layer("frame", "欢迎页", 0, "caretDown", "own"), layer("text", "开始使用", 1), layer("image", "首屏", 1), layer("frame", "注册", 0, "caretRight")].join(""),
+            `<span class="fl" style="left:24px;top:24px">欢迎页</span><div class="fr phone" style="left:24px;top:42px"><b>欢迎</b><small>一起规划、设计与交付</small><em>开始使用</em></div>`,
           )}</div>
         </div>
-        <div class="pv p1"><div class="pimg">${art("landing", 248, 140)}</div><div class="ptext"><b>Brand kit</b><span>Figma Design</span></div></div>
-        <div class="pv p2"><div class="pimg">${art("board", 248, 140)}</div><div class="ptext"><b>Team retro</b><span>FigJam · Asleep</span></div></div>`,
+        <div class="pv p1"><div class="pimg">${art("landing", 248, 140)}</div><div class="ptext"><b>品牌规范</b><span>Figma Design</span></div></div>
+        <div class="pv p2"><div class="pimg">${art("board", 248, 140)}</div><div class="ptext"><b>团队复盘</b><span>FigJam · 已休眠</span></div></div>`,
       css: `
         .win { left: 16px; top: 16px; width: 520px; height: 300px; }
         .view { position: absolute; left: 0; right: 0; top: 38px; bottom: 0; }
@@ -1110,13 +1110,13 @@
     },
 
     "plugins-rail": {
-      title: "Plugins in the left rail",
+      title: "左侧栏插件",
       steps: [
-        { caption: "Your plugins, under Figma's own buttons", ms: 1500, at: [260, 200] },
-        { caption: "Your plugins, under Figma's own buttons", ms: 1100, at: [40, 196] },
-        { caption: "One click opens it", ms: 1800, click: true },
-        { caption: "Right-click one for its menu", ms: 700, at: [40, 232] },
-        { caption: "Right-click one for its menu", ms: 1700, click: true },
+        { caption: "你的插件固定在 Figma 原生按钮下方", ms: 1500, at: [260, 200] },
+        { caption: "你的插件固定在 Figma 原生按钮下方", ms: 1100, at: [40, 196] },
+        { caption: "单击即可打开", ms: 1800, click: true },
+        { caption: "右键打开插件菜单", ms: 700, at: [40, 232] },
+        { caption: "右键打开插件菜单", ms: 1700, click: true },
       ],
       html: `
         <div class="win">
@@ -1129,13 +1129,13 @@
               <span class="rb p3b"><i class="pl" style="--p:linear-gradient(135deg,#3dd68c,#0f9d63)">${ICON.images}</i></span>
               <span class="rb"><i class="pl" style="--p:linear-gradient(135deg,#ffd34d,#f5a524)">${ICON.textTool}</i></span>
             </div>
-            <div class="lp"><div class="lh">Layers</div>${[layer("frame", "Home", 0, "caretDown", "own"), layer("text", "Title", 1), layer("rect", "Card", 1), layer("frame", "Profile", 0, "caretRight")].join("")}</div>
-            <div class="cv"><span class="fl" style="left:24px;top:24px">Home</span><div class="fr phone" style="left:24px;top:42px"><b>Home</b><small>Today's picks</small><em>Open</em></div></div>
+            <div class="lp"><div class="lh">图层</div>${[layer("frame", "主页", 0, "caretDown", "own"), layer("text", "标题", 1), layer("rect", "卡片", 1), layer("frame", "个人资料", 0, "caretRight")].join("")}</div>
+            <div class="cv"><span class="fl" style="left:24px;top:24px">主页</span><div class="fr phone" style="left:24px;top:42px"><b>主页</b><small>今日精选</small><em>打开</em></div></div>
           </div>
         </div>
-        <span class="tip">Icon Library</span>
-        <div class="pw"><div class="pwh"><i class="pl sm" style="--p:linear-gradient(135deg,#8f7bff,#5b3df5)">${ICON.assets}</i><b>Icon Library</b>${ICON.close}</div><div class="pwb">${["home", "search", "star", "bell", "file", "lock", "plus", "check", "clock", "people", "images", "gear"].map((name) => `<span>${ICON[name]}</span>`).join("")}</div></div>
-        <div class="cmenu"><span class="it">View details</span><span class="it">Remove</span></div>`,
+        <span class="tip">图标库</span>
+        <div class="pw"><div class="pwh"><i class="pl sm" style="--p:linear-gradient(135deg,#8f7bff,#5b3df5)">${ICON.assets}</i><b>图标库</b>${ICON.close}</div><div class="pwb">${["home", "search", "star", "bell", "file", "lock", "plus", "check", "clock", "people", "images", "gear"].map((name) => `<span>${ICON[name]}</span>`).join("")}</div></div>
+        <div class="cmenu"><span class="it">查看详情</span><span class="it">移除</span></div>`,
       css: `
         .win { left: 16px; top: 16px; width: 560px; height: 300px; }
         .rail { display: flex; flex: none; flex-direction: column; align-items: center; gap: 4px; width: 48px; padding-top: 8px; border-right: 1px solid var(--border); background: var(--bg); }
@@ -1165,27 +1165,27 @@
     },
 
     themes: {
-      title: "Color themes",
+      title: "配色主题",
       size: [640, 356],
       steps: [
-        { caption: "Themes, in Settings > Appearance", ms: 1400, at: [520, 300] },
-        { caption: "Themes, in Settings > Appearance", ms: 700, at: [319, 228] },
-        { caption: "Each colors Figma's interface", ms: 1900, click: true },
-        { caption: "Nine, each with a light and a dark", ms: 700, at: [319, 320] },
-        { caption: "Nine, each with a light and a dark", ms: 1900, click: true },
+        { caption: "位于 设置 > 外观", ms: 1400, at: [520, 300] },
+        { caption: "位于 设置 > 外观", ms: 700, at: [319, 228] },
+        { caption: "每套主题都会为 Figma 界面着色", ms: 1900, click: true },
+        { caption: "共九套主题，均提供浅色与深色模式", ms: 700, at: [319, 320] },
+        { caption: "共九套主题，均提供浅色与深色模式", ms: 1900, click: true },
       ],
       html: `
         <div class="tw ted">
           <div class="ed">
-            <div class="lp"><div class="lh">Layers</div>${[layer("frame", "Desktop", 0, "caretDown", "own picked"), layer("frame", "Nav", 1, "caretRight"), layer("text", "Ship the next thing", 1), layer("rect", "Get started", 1), layer("frame", "Footer", 1, "caretRight")].join("")}</div>
-            <div class="cv"><span class="fl">Desktop</span><div class="fr">${art("landing", 232, 130)}</div></div>
+            <div class="lp"><div class="lh">图层</div>${[layer("frame", "桌面端", 0, "caretDown", "own picked"), layer("frame", "导航栏", 1, "caretRight"), layer("text", "打造下一个产品", 1), layer("rect", "开始使用", 1), layer("frame", "页脚", 1, "caretRight")].join("")}</div>
+            <div class="cv"><span class="fl">桌面端</span><div class="fr">${art("landing", 232, 130)}</div></div>
           </div>
         </div>
         <div class="win setw">
-          <div class="head">Settings<span class="shut">${ICON.close}</span></div>
-          <nav class="snav"><div class="find">${ICON.search}<span class="q"><span class="ph">Search</span></span></div><span class="pg">${ICON.general}General</span><span class="pg on">${ICON.appearance}Appearance</span><span class="pg">${ICON.appIcon}App Icon</span><span class="pg">${ICON.tabs}Tabs &amp; Memory</span><i class="rule"></i><span class="pg">${ICON.editor}Editor</span><span class="pg">${ICON.images}Images</span></nav>
-          <main class="tpage"><h5>Themes</h5><small class="lede">One for light mode, one for dark. They color Figma's interface, not the canvas</small>
-            ${themeCard("figma", "Figma")}${themeCard("grove", "Grove")}${themeCard("lagoon", "Lagoon")}
+          <div class="head">设置<span class="shut">${ICON.close}</span></div>
+          <nav class="snav"><div class="find">${ICON.search}<span class="q"><span class="ph">搜索</span></span></div><span class="pg">${ICON.general}通用</span><span class="pg on">${ICON.appearance}外观</span><span class="pg">${ICON.appIcon}应用图标</span><span class="pg">${ICON.tabs}标签页与内存</span><i class="rule"></i><span class="pg">${ICON.editor}编辑器</span><span class="pg">${ICON.images}图片</span></nav>
+          <main class="tpage"><h5>主题</h5><small class="lede">浅色和深色各一套。仅改变 Figma 界面配色，不影响画布</small>
+            ${themeCard("figma", "Figma")}${themeCard("grove", "林荫")}${themeCard("lagoon", "泻湖")}
           </main>
         </div>`,
       css: `
@@ -1219,17 +1219,17 @@
     },
 
     discord: {
-      title: "Discord status",
+      title: "Discord 状态",
       steps: [
-        { caption: "Your status on Discord", ms: 1800, at: [200, 220] },
-        { caption: "Your status on Discord", ms: 700, at: [292, 35] },
-        { caption: "It follows the file you're in", ms: 2200, click: true },
+        { caption: "你在 Discord 上的实时状态", ms: 1800, at: [200, 220] },
+        { caption: "你在 Discord 上的实时状态", ms: 700, at: [292, 35] },
+        { caption: "会随当前编辑的文件自动更新", ms: 2200, click: true },
       ],
       html: `
         <div class="win">
-          ${tabBar({ home: false, list: [{ kind: "design", title: "Onboarding flow", cls: "on a" }, { kind: "design", title: "Brand kit", cls: "b" }] })}
+          ${tabBar({ home: false, list: [{ kind: "design", title: "引导流程", cls: "on a" }, { kind: "design", title: "品牌规范", cls: "b" }] })}
           <div class="view">${editor(
-            [layer("frame", "Welcome", 0, "caretDown", "own"), layer("text", "Get started", 1), layer("image", "Hero", 1), layer("frame", "Sign up", 0, "caretRight")].join(""),
+            [layer("frame", "欢迎页", 0, "caretDown", "own"), layer("text", "开始使用", 1), layer("image", "首屏", 1), layer("frame", "注册", 0, "caretRight")].join(""),
             "",
           )}</div>
         </div>
@@ -1238,10 +1238,10 @@
           <div class="dav">C<i></i></div>
           <div class="dn"><b>Chris</b><span>chris</span></div>
           <div class="dsec">
-            <h6>Playing</h6>
+            <h6>正在使用</h6>
             <div class="act">
               <span class="app">${LOGO_COLOR}<i class="tool">${ICON.move}</i></span>
-              <span class="lines"><b>Ligma</b><span class="swap"><span class="f1">Onboarding flow</span><span class="f2">Brand kit</span></span><span class="dim"><span class="f1">Welcome</span><span class="f2">Page 1</span></span><span class="dim">02:14 elapsed</span></span>
+              <span class="lines"><b>Pigma</b><span class="swap"><span class="f1">引导流程</span><span class="f2">品牌规范</span></span><span class="dim"><span class="f1">欢迎页</span><span class="f2">页面 1</span></span><span class="dim">已过去 02:14</span></span>
             </div>
           </div>
         </div>`,
@@ -2228,7 +2228,7 @@
       const g = f.createLinearGradient(w * 0.15, 0, w * 0.85, 0);
       g.addColorStop(0, PINK);
       g.addColorStop(1, ORANGE);
-      word(f, "Ligma", w / 2, h / 2, 50 * k, g);
+      word(f, "Pigma", w / 2, h / 2, 50 * k, g);
       if (v === 0) return flat;
       const out = fxCanvas(w, h);
       const c = fxContext(out);
@@ -2355,17 +2355,17 @@
       const k = w / 176;
       const out = fxCanvas(w, h);
       const c = fxContext(out);
-      word(c, "Ligma", w / 2, h / 2, 42 * k);
+      word(c, "Pigma", w / 2, h / 2, 42 * k);
       const colors = v === 3 ? ["#ffb3d1", "#ffe39a", "#a9c5ff", "#a8f0cf"] : [PINK, YELLOW, GREEN, ORANGE, PURPLE, "#3ec8ff"];
       const [n, gap] = [[0, 0], [3, 4], [6, 3.4], [4, 4.4]][v];
       c.lineJoin = "round";
       for (let i = n; i > 0; i--) {
         c.lineWidth = i * gap * 2 * k;
         c.strokeStyle = colors[(i - 1) % colors.length];
-        c.strokeText("Ligma", w / 2, h / 2);
+        c.strokeText("Pigma", w / 2, h / 2);
       }
       c.fillStyle = BLUE;
-      c.fillText("Ligma", w / 2, h / 2);
+      c.fillText("Pigma", w / 2, h / 2);
       return out;
     },
     blend(_, v, w, h) {
@@ -2486,7 +2486,7 @@
       const k = w / 176;
       const flat = fxCanvas(w, h);
       const f = fxContext(flat);
-      word(f, "Ligma", w / 2, h / 2, 44 * k, ORANGE);
+      word(f, "Pigma", w / 2, h / 2, 44 * k, ORANGE);
       const [left, right, top, bottom] = [w * 0.1, w * 0.9, h * 0.3, h * 0.7];
       f.strokeStyle = "rgba(13, 153, 255, .8)";
       f.lineWidth = 1 * k;
@@ -2607,12 +2607,13 @@
   // dragged, then a preset picked. `slider` is its label, where the thumb
   // sits as it opens, after dragging and with the preset, in percent, and
   // the values shown then
-  const effectDemo = ({ name, fx, src, layer, says, slider, other, presets, preset, chipsLabel = "Presets", floor }) => {
+  const effectDemo = ({ name, fx, src, layer, says, slider, other, presets, preset, chipsLabel = "预设", floor }) => {
     const [label, [a, b, c], [ta, tb, tc]] = slider;
     const thumb = (p) => [320 + (90 * p) / 100, 135];
     let x = 252;
     const chips = presets.map((chip) => {
-      const width = Math.round(chip.length * 5.8 + 22);
+      const textWidth = [...chip].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 11 : 6), 0);
+      const width = Math.round(textWidth + 18);
       const html = `<span class="fxchip" style="width:${width}px">${chip}</span>`;
       const center = x + width / 2;
       x += width + 6;
@@ -2642,7 +2643,7 @@
             ${row("r1", label, `--a:${a};--b:${b};--c:${c}`, `<em class="va">${ta}</em><em class="vb">${tb}</em><em class="vc">${tc}</em>`)}
             ${row("", other[0], `--a:${other[1]}`, `<em>${other[2]}</em>`)}
           </div>
-          <div class="fxfoot"><span class="btn">Cancel</span><span class="btn primary">Apply</span></div>
+          <div class="fxfoot"><span class="btn">取消</span><span class="btn primary">应用</span></div>
         </div>`,
       css: `.at-4 .fxchip:nth-child(${preset + 1}) { background: var(--bg-secondary); }`,
     };
@@ -2693,38 +2694,38 @@
   // Each effect's demo: what it says at each stage, its slider, another
   // row left as it is, and its presets (the effect's own), one picked
   const EFFECTS = {
-    repeater: { name: "Repeater", fx: "repeater", layer: "Card", says: ["Repeats a layer along a trail", "More copies, turning as they go", "Ring puts them around a circle"], slider: ["Copies", [20, 55, 40], ["8", "14", "12"]], other: ["Size", 60, "97%"], presets: ["Trail", "Spiral", "Ring"], preset: 2 },
-    disintegrate: { name: "Disintegrate", fx: "disintegrate", src: "orb", layer: "Orb", says: ["Breaks a layer into pieces and throws them", "Time throws them further", "Snap, the Thanos snap"], slider: ["Time", [22, 60, 50], ["0.22", "0.60", "0.50"]], other: ["Pieces", 45, "320"], presets: ["Dissolve", "Snap", "Explode"], preset: 1 },
-    bitcrush: { name: "Bitcrush", fx: "bitcrush", src: "photo", layer: "Photo", says: ["Pixelates and posterizes a layer", "Bigger pixels, fewer colors", "Glitch tears it into bands"], slider: ["Pixel size", [20, 45, 15], ["4", "7", "3"]], other: ["Bit depth", 50, "5"], presets: ["Classic", "Game Boy", "Glitch"], preset: 2 },
-    dither: { name: "Dither", fx: "dither", src: "photo", layer: "Photo", says: ["Dithers a picture in a palette", "Larger pixels", "Handheld's four greens"], slider: ["Pixel size", [15, 45, 25], ["2", "4", "3"]], other: ["Contrast", 50, "0"], presets: ["Classic", "Bayer", "Handheld"], preset: 2 },
-    halftone: { name: "Halftone", fx: "halftone", src: "photo", layer: "Photo", says: ["Prints a picture as dots", "Larger dots", "Pop prints it in three inks"], slider: ["Dot size", [30, 60, 40], ["5", "8", "6"]], other: ["Angle", 25, "45°"], presets: ["Dots", "Newspaper", "Pop"], preset: 2 },
-    modulate: { name: "Modulate", fx: "modulate", src: "photo", layer: "Photo", says: ["Draws a picture in lines, thicker where it's dark", "Waves bend the lines", "Or in rings"], slider: ["Wave", [0, 60, 0], ["0", "60", "0"]], other: ["Spacing", 35, "5"], presets: ["Lines", "Waves", "Rings"], preset: 2 },
-    chromatic: { name: "Chromatic Aberration", fx: "chromatic", src: "photo", layer: "Photo", says: ["Splits a picture's colors as a lens does", "Stronger toward the edges", "Shift moves them sideways"], slider: ["Amount", [30, 60, 15], ["3", "6", "1"]], other: ["Falloff", 50, "50%"], presets: ["Lens", "Strong", "Shift"], preset: 2 },
-    fisheye: { name: "Fisheye", fx: "fisheye", src: "photo", layer: "Photo", says: ["Bulges a picture as a fisheye lens does", "Bulges further", "Pinch squeezes it in"], slider: ["Strength", [60, 85, 25], ["60%", "110%", "−45%"]], other: ["Radius", 100, "100%"], presets: ["Fisheye", "Bulge", "Pinch"], preset: 2 },
-    liquify: { name: "Liquify", fx: "liquify", src: "photo", layer: "Photo", says: ["Twirls, pinches or ripples a picture", "Twirls further", "Pond sends out rings. Or paint it with brushes"], slider: ["Angle", [35, 75, 0], ["120°", "260°", "0°"]], other: ["Radius", 60, "60%"], presets: ["Twirl", "Whirlpool", "Pond"], preset: 2 },
-    displace: { name: "Displace", fx: "displace", src: "photo", layer: "Photo", says: ["Pushes a picture's pixels around with noise", "Pushes further", "Glass blocks moves it cell by cell"], slider: ["Strength", [30, 65, 50], ["4", "9", "7"]], other: ["Scale", 40, "40"], presets: ["Wobble", "Glass blocks"], preset: 1 },
-    motion: { name: "Motion Blur", fx: "motion", src: "ball", layer: "Ball", says: ["Smears a layer along a line", "Smears it further", "Spin turns it around its middle"], slider: ["Distance", [25, 60, 40], ["30", "70", "45°"]], other: ["Angle", 0, "0°"], presets: ["Pan", "Zoom burst", "Spin"], preset: 2 },
-    glow: { name: "Glow", fx: "glow", src: "photo", layer: "Photo", says: ["Makes a picture's bright parts glow", "Glows wider and brighter", "Dreamy glows more of it"], slider: ["Radius", [25, 60, 40], ["6", "14", "10"]], other: ["Threshold", 60, "60%"], presets: ["Bloom", "Neon", "Dreamy"], preset: 2 },
-    shadow: { name: "Shadow", fx: "shadow", src: "pawn", floor: true, layer: "Pawn", says: ["Casts a shadow from a cutout's own shape", "A lower light lays it on the floor", "Studio spreads it out softly"], slider: ["Light height", [80, 25, 90], ["70°", "20°", "80°"]], other: ["Opacity", 45, "45%"], presets: ["Drop", "Floor", "Studio"], preset: 2 },
-    reflection: { name: "Reflection", fx: "reflection", src: "tallPawn", floor: true, layer: "Pawn", says: ["Reflects a cutout in the floor", "A longer reflection", "Lake ripples it"], slider: ["Length", [45, 95, 80], ["45%", "95%", "80%"]], other: ["Opacity", 55, "55%"], presets: ["Glossy", "Mirror", "Lake"], preset: 2 },
-    rim: { name: "Rim Light", fx: "rim", src: "darkPawn", layer: "Pawn", says: ["Lights a cutout's edges from behind", "A wider rim", "Neon, a bright pink rim that glows"], slider: ["Width", [30, 60, 30], ["3", "6", "3"]], other: ["Shade", 30, "30%"], presets: ["Golden hour", "Neon"], preset: 1 },
-    glitter: { name: "Glitter", fx: "glitter", src: "heart", layer: "Heart", says: ["Turns a layer into glitter, flake by flake", "Larger flakes", "Disco adds glints on top"], slider: ["Size", [30, 55, 40], ["6", "11", "8"]], other: ["Depth", 55, "55%"], presets: ["Glitter", "Chunky", "Disco"], preset: 2 },
-    sticker: { name: "Sticker", fx: "sticker", src: "heart", layer: "Heart", says: ["Makes a layer a die-cut sticker", "A thicker border", "Hologram, as a foil sticker"], slider: ["Border", [35, 65, 45], ["5", "9", "6"]], other: ["Shadow", 40, "40%"], presets: ["Die cut", "Hologram"], preset: 1 },
-    screen: { name: "Screen", fx: "screen", src: "photo", layer: "Photo", says: ["Films a picture off a monitor", "Closer, so its pixels show", "Head on films it square"], slider: ["Distance", [70, 35, 60], ["100%", "60%", "85%"]], other: ["Focus", 70, "70%"], presets: ["Angled", "Close up", "Head on"], preset: 2 },
-    shapeFill: { name: "Shape Fill", fx: "shapeFill", layer: "Heart", says: ["Packs a shape with copies of other layers", "Smaller copies, packed tighter", "Loose lets them cross the edge"], slider: ["Size", [70, 35, 70], ["100%", "60%", "100%"]], other: ["Spacing", 20, "1"], presets: ["Inside", "Loose"], preset: 1, chipsLabel: "Fit" },
-    warp: { name: "Warp", fx: "warp", layer: "Ligma", says: ["Bends text or a shape into an arc", "Bends it further", "Flag waves it"], slider: ["Bend", [35, 70, 40], ["35%", "70%", "40%"]], other: ["Distort", 50, "0"], presets: ["Arc", "Bulge", "Flag"], preset: 2 },
-    scatter: { name: "Scatter Brush", fx: "scatter", layer: "Path", says: ["Scatters copies of layers along a path", "Denser, and spread wider", "Confetti mixes shapes and colors"], slider: ["Density", [30, 70, 55], ["26", "60", "46"]], other: ["Size", 50, "100%"], presets: ["Even", "Confetti"], preset: 1 },
-    pattern: { name: "Pattern Brush", fx: "pattern", layer: "Path", says: ["Bends layers end to end along a path", "Smaller, so more fit", "Spaced leaves gaps between them"], slider: ["Size", [70, 40, 70], ["100%", "60%", "100%"]], other: ["Turn", 0, "0°"], presets: ["Stretched", "Spaced"], preset: 1 },
-    extrude: { name: "Extrude 3D", fx: "extrude", layer: "Star", says: ["Gives a shape shaded depth", "Deeper", "Up left turns it the other way"], slider: ["Depth", [30, 60, 45], ["16", "32", "22"]], other: ["Light", 35, "315°"], presets: ["Down right", "Deep", "Up left"], preset: 2 },
-    longShadow: { name: "Long Shadow", fx: "longShadow", layer: "Tile", says: ["Casts a long flat shadow", "Longer, out past the edge", "Down drops it straight down"], slider: ["Length", [25, 80, 80], ["40", "130", "130"]], other: ["Angle", 35, "45°"], presets: ["Classic", "Solid", "Down"], preset: 2 },
-    outline: { name: "Outline Stack", fx: "outline", layer: "Ligma", says: ["Stacks rings around a layer", "More rings", "Halo, softer and wider apart"], slider: ["Rings", [30, 60, 40], ["3", "6", "4"]], other: ["Gap", 40, "4"], presets: ["Retro", "Halo", "Lines"], preset: 1 },
-    blend: { name: "Blend", fx: "blend", layer: "Shapes", says: ["Morphs one shape into another in steps", "More steps", "Smooth blends them as one shape"], slider: ["Steps", [15, 35, 100], ["5", "10", "Smooth"]], other: ["Spacing", 50, "Even"], presets: ["Smooth", "Steps"], preset: 0 },
-    roughen: { name: "Roughen", fx: "roughen", layer: "Star", says: ["Makes edges jagged", "Rougher", "Hand drawn wobbles them"], slider: ["Size", [30, 70, 35], ["3", "7", "3.5"]], other: ["Detail", 55, "10"], presets: ["Jagged", "Hand drawn"], preset: 1 },
-    pucker: { name: "Pucker & Bloat", fx: "pucker", layer: "Hexagon", says: ["Pinches a shape's edges into spikes", "Further, to sharp points", "Bloat puffs them into lobes"], slider: ["Amount", [35, 10, 85], ["−65%", "−105%", "75%"]], other: ["Smooth", 50, "50%"], presets: ["Pucker", "Spiky", "Bloat"], preset: 2 },
-    round: { name: "Round Corners", fx: "round", layer: "Star", says: ["Rounds every sharp corner", "Rounder", "Pill rounds them all the way"], slider: ["Radius", [20, 45, 90], ["5", "11", "22"]], other: ["Smoothing", 60, "60%"], presets: ["Soft", "Round", "Pill"], preset: 2 },
-    envelope: { name: "Envelope", fx: "envelope", layer: "Ligma", says: ["Bends a layer by a grid", "Bulges it further", "Wave, or drag the grid on the preview"], slider: ["Amount", [40, 75, 50], ["55%", "95%", "60%"]], other: ["Grid", 40, "4 × 2"], presets: ["Arch", "Bulge", "Wave"], preset: 2 },
-    polar: { name: "Polar Coordinates", fx: "polar", src: "photo", layer: "Photo", says: ["Wraps a layer round a circle", "A hole in the middle makes a ring", "Inside out puts the top outside"], slider: ["Hole", [0, 40, 0], ["0%", "40%", "0%"]], other: ["Turn", 0, "0°"], presets: ["Disc", "Ring", "Inside out"], preset: 2 },
-    kaleidoscope: { name: "Kaleidoscope", fx: "kaleidoscope", src: "photo", layer: "Photo", says: ["Mirrors a slice of a layer round a center", "More slices", "Eight, turned and closer"], slider: ["Segments", [30, 70, 45], ["6", "12", "8"]], other: ["Zoom", 45, "90%"], presets: ["Six", "Eight", "Twelve"], preset: 1 },
+    repeater: { name: "重复器", fx: "repeater", layer: "卡片", says: ["沿路径重复图层", "增加副本并随路径旋转", "环形将其排成一圈"], slider: ["副本数", [20, 55, 40], ["8", "14", "12"]], other: ["缩放", 60, "97%"], presets: ["拖尾", "螺旋", "环形"], preset: 2 },
+    disintegrate: { name: "消散", fx: "disintegrate", src: "orb", layer: "光球", says: ["将图层击碎为碎片并抛散", "调整时间让碎片飞得更远", "响指，如灭霸响指般化作尘埃"], slider: ["时间", [22, 60, 50], ["0.22", "0.60", "0.50"]], other: ["碎片数", 45, "320"], presets: ["溶解", "响指", "爆炸"], preset: 1 },
+    bitcrush: { name: "位深破碎", fx: "bitcrush", src: "photo", layer: "照片", says: ["像素化并色调分离图层", "更大像素、更少色彩", "故障将其撕裂为错位条带"], slider: ["像素大小", [20, 45, 15], ["4", "7", "3"]], other: ["位深", 50, "5"], presets: ["经典", "Game Boy", "故障"], preset: 2 },
+    dither: { name: "抖动", fx: "dither", src: "photo", layer: "照片", says: ["用限定调色板对图像抖动处理", "更大的像素颗粒", "掌机风格四色绿"], slider: ["像素大小", [15, 45, 25], ["2", "4", "3"]], other: ["对比度", 50, "0"], presets: ["经典", "拜耳", "掌机"], preset: 2 },
+    halftone: { name: "半调", fx: "halftone", src: "photo", layer: "照片", says: ["将图像印制为网点", "更大的网点", "波普三色油墨叠印"], slider: ["网点大小", [30, 60, 40], ["5", "8", "6"]], other: ["角度", 25, "45°"], presets: ["网点", "报纸", "波普"], preset: 2 },
+    modulate: { name: "调制", fx: "modulate", src: "photo", layer: "照片", says: ["用线条描绘图像，暗部线条更粗", "波浪让线条起伏弯曲", "或以同心圆环呈现"], slider: ["波浪", [0, 60, 0], ["0", "60", "0"]], other: ["间距", 35, "5"], presets: ["线条", "波浪", "圆环"], preset: 2 },
+    chromatic: { name: "色差", fx: "chromatic", src: "photo", layer: "照片", says: ["如镜头般分离图像色彩", "边缘色散更明显", "平移可横向错开通道"], slider: ["强度", [30, 60, 15], ["3", "6", "1"]], other: ["衰减", 50, "50%"], presets: ["镜头", "强烈", "平移"], preset: 2 },
+    fisheye: { name: "鱼眼", fx: "fisheye", src: "photo", layer: "照片", says: ["如鱼眼镜头般让画面向外鼓起", "进一步鼓胀", "挤压将画面向中心收拢"], slider: ["强度", [60, 85, 25], ["60%", "110%", "−45%"]], other: ["半径", 100, "100%"], presets: ["鱼眼", "凸起", "挤压"], preset: 2 },
+    liquify: { name: "液化", fx: "liquify", src: "photo", layer: "照片", says: ["旋转、挤压或荡起水波", "进一步扭转", "涟漪荡开波纹。也可直接用画笔涂抹"], slider: ["角度", [35, 75, 0], ["120°", "260°", "0°"]], other: ["半径", 60, "60%"], presets: ["旋转", "漩涡", "涟漪"], preset: 2 },
+    displace: { name: "置换", fx: "displace", src: "photo", layer: "照片", says: ["用噪点推移图像像素", "推移幅度更大", "玻璃砖按方格错位画面"], slider: ["强度", [30, 65, 50], ["4", "9", "7"]], other: ["缩放", 40, "40"], presets: ["晃动", "玻璃砖"], preset: 1 },
+    motion: { name: "动感模糊", fx: "motion", src: "ball", layer: "球体", says: ["沿直线拖影模糊图层", "拉长拖影距离", "旋转围绕中心产生转动模糊"], slider: ["距离", [25, 60, 40], ["30", "70", "45°"]], other: ["角度", 0, "0°"], presets: ["平移", "放射缩放", "旋转"], preset: 2 },
+    glow: { name: "发光", fx: "glow", src: "photo", layer: "照片", says: ["让图像高光部分发光", "光晕更宽更亮", "梦幻让更多区域泛光"], slider: ["半径", [25, 60, 40], ["6", "14", "10"]], other: ["阈值", 60, "60%"], presets: ["辉光", "霓虹", "梦幻"], preset: 2 },
+    shadow: { name: "阴影", fx: "shadow", src: "pawn", floor: true, layer: "棋子", says: ["根据抠图自身轮廓投射阴影", "降低光源高度让阴影铺在地面", "影棚让阴影柔和扩散"], slider: ["光源高度", [80, 25, 90], ["70°", "20°", "80°"]], other: ["不透明度", 45, "45%"], presets: ["投影", "地面", "影棚"], preset: 2 },
+    reflection: { name: "倒影", fx: "reflection", src: "tallPawn", floor: true, layer: "棋子", says: ["在地面映出抠图倒影", "拉长倒影距离", "湖面添加水波涟漪"], slider: ["长度", [45, 95, 80], ["45%", "95%", "80%"]], other: ["不透明度", 55, "55%"], presets: ["光泽", "镜面", "湖面"], preset: 2 },
+    rim: { name: "轮廓光", fx: "rim", src: "darkPawn", layer: "棋子", says: ["从背面照亮抠图边缘", "加宽边缘光带", "霓虹添加发光的亮粉轮廓"], slider: ["宽度", [30, 60, 30], ["3", "6", "3"]], other: ["暗部", 30, "30%"], presets: ["黄金时刻", "霓虹"], preset: 1 },
+    glitter: { name: "闪粉", fx: "glitter", src: "heart", layer: "爱心", says: ["将图层化作片片闪粉", "更大的闪片", "迪斯科在表面点缀星芒"], slider: ["大小", [30, 55, 40], ["6", "11", "8"]], other: ["层次", 55, "55%"], presets: ["闪粉", "粗粒", "迪斯科"], preset: 2 },
+    sticker: { name: "贴纸", fx: "sticker", src: "heart", layer: "爱心", says: ["将图层制成模切贴纸", "加粗白色描边", "镭射呈现炫彩锡箔质感"], slider: ["边框", [35, 65, 45], ["5", "9", "6"]], other: ["阴影", 40, "40%"], presets: ["模切", "镭射"], preset: 1 },
+    screen: { name: "屏幕", fx: "screen", src: "photo", layer: "照片", says: ["模拟翻拍显示器屏幕的画面", "拉近镜头，像素点清晰可见", "正视以正面视角拍摄屏幕"], slider: ["距离", [70, 35, 60], ["100%", "60%", "85%"]], other: ["对焦", 70, "70%"], presets: ["斜拍", "特写", "正视"], preset: 2 },
+    shapeFill: { name: "形状填充", fx: "shapeFill", layer: "爱心", says: ["用其他图层的副本填满形状", "缩小副本以更紧密排布", "宽松模式允许元素超出边界"], slider: ["大小", [70, 35, 70], ["100%", "60%", "100%"]], other: ["间距", 20, "1"], presets: ["内部", "宽松"], preset: 1, chipsLabel: "适配" },
+    warp: { name: "弯曲", fx: "warp", layer: "Pigma", says: ["将文字或形状弯成弧形", "增大弯曲弧度", "旗帜使其呈波浪起伏"], slider: ["弯曲", [35, 70, 40], ["35%", "70%", "40%"]], other: ["扭曲", 50, "0"], presets: ["拱形", "凸起", "旗帜"], preset: 2 },
+    scatter: { name: "散布画笔", fx: "scatter", layer: "路径", says: ["沿路径随机散布图层副本", "更密集、分布更广", "彩纸混排多种形状与颜色"], slider: ["密度", [30, 70, 55], ["26", "60", "46"]], other: ["大小", 50, "100%"], presets: ["均匀", "彩纸"], preset: 1 },
+    pattern: { name: "图案画笔", fx: "pattern", layer: "路径", says: ["将图层首尾相连沿路径弯曲", "缩小尺寸以排列更多", "间隔模式在元素间留出空隙"], slider: ["大小", [70, 40, 70], ["100%", "60%", "100%"]], other: ["旋转", 0, "0°"], presets: ["拉伸", "间隔"], preset: 1 },
+    extrude: { name: "3D 挤出", fx: "extrude", layer: "星形", says: ["为形状赋予带明暗的立体厚度", "增加挤出深度", "向左上调整挤出方向"], slider: ["深度", [30, 60, 45], ["16", "32", "22"]], other: ["光照", 35, "315°"], presets: ["向右下", "深厚", "向左上"], preset: 2 },
+    longShadow: { name: "长阴影", fx: "longShadow", layer: "图块", says: ["投射扁平长阴影", "拉长阴影直至超出边缘", "向下垂直投射阴影"], slider: ["长度", [25, 80, 80], ["40", "130", "130"]], other: ["角度", 35, "45°"], presets: ["经典", "纯色", "向下"], preset: 2 },
+    outline: { name: "描边堆叠", fx: "outline", layer: "Pigma", says: ["在图层外围堆叠多层描边", "增加描边层数", "光环风格更柔和、间距更宽"], slider: ["层数", [30, 60, 40], ["3", "6", "4"]], other: ["间距", 40, "4"], presets: ["复古", "光环", "线条"], preset: 1 },
+    blend: { name: "混合", fx: "blend", layer: "形状", says: ["分步将一个形状渐变过渡为另一个", "增加过渡步数", "平滑模式将其融为一体"], slider: ["步数", [15, 35, 100], ["5", "10", "平滑"]], other: ["间距", 50, "均匀"], presets: ["平滑", "分步"], preset: 0 },
+    roughen: { name: "粗糙化", fx: "roughen", layer: "星形", says: ["让边缘变得锯齿粗糙", "更粗糙的边缘", "手绘风格带来自然抖动"], slider: ["大小", [30, 70, 35], ["3", "7", "3.5"]], other: ["细节", 55, "10"], presets: ["锯齿", "手绘"], preset: 1 },
+    pucker: { name: "收缩与膨胀", fx: "pucker", layer: "六边形", says: ["将形状边缘向内收尖", "进一步收成锐利尖角", "膨胀向外鼓成花瓣状"], slider: ["强度", [35, 10, 85], ["−65%", "−105%", "75%"]], other: ["平滑", 50, "50%"], presets: ["收缩", "尖刺", "膨胀"], preset: 2 },
+    round: { name: "圆角", fx: "round", layer: "星形", says: ["将每个尖角变得圆润", "更大的圆角半径", "胶囊将所有边角圆滑到底"], slider: ["半径", [20, 45, 90], ["5", "11", "22"]], other: ["平滑度", 60, "60%"], presets: ["柔和", "圆润", "胶囊"], preset: 2 },
+    envelope: { name: "封套变形", fx: "envelope", layer: "Pigma", says: ["通过网格自由扭曲图层", "进一步向外鼓胀", "波浪效果，或直接在预览上拖动网格"], slider: ["强度", [40, 75, 50], ["55%", "95%", "60%"]], other: ["网格", 40, "4 × 2"], presets: ["拱形", "凸起", "波浪"], preset: 2 },
+    polar: { name: "极坐标", fx: "polar", src: "photo", layer: "照片", says: ["将图层卷成圆形", "中间留孔形成圆环", "内外翻转将顶部朝外展开"], slider: ["内孔", [0, 40, 0], ["0%", "40%", "0%"]], other: ["旋转", 0, "0°"], presets: ["圆盘", "圆环", "内外翻转"], preset: 2 },
+    kaleidoscope: { name: "万花筒", fx: "kaleidoscope", src: "photo", layer: "照片", says: ["将图层切片绕中心镜像复制", "增加切片数量", "八瓣并旋转拉近视角"], slider: ["瓣数", [30, 70, 45], ["6", "12", "8"]], other: ["缩放", 45, "90%"], presets: ["六瓣", "八瓣", "十二瓣"], preset: 1 },
   };
   for (const [id, spec] of Object.entries(EFFECTS)) DEMOS[`fx-${id}`] = effectDemo(spec);
 
@@ -2732,33 +2733,50 @@
   // it (effect-thumbs.webp, made by the effects themselves: a 4 × 4 grid
   // in the order of `THUMBS`), over its name
   const THUMBS = ["Repeater", "Disintegrate", "Bitcrush", "Dither", "Halftone", "Modulate", "Chromatic Aberration", "Fisheye", "Shape Fill", "Warp", "Scatter Brush", "Pattern Brush", "Extrude 3D", "Long Shadow", "Outline Stack"];
+  const THUMB_LABELS = {
+    Repeater: "重复器",
+    Disintegrate: "消散",
+    Bitcrush: "位深破碎",
+    Dither: "抖动",
+    Halftone: "半调",
+    Modulate: "调制",
+    "Chromatic Aberration": "色差",
+    Fisheye: "鱼眼",
+    "Shape Fill": "形状填充",
+    Warp: "弯曲",
+    "Scatter Brush": "散布画笔",
+    "Pattern Brush": "图案画笔",
+    "Extrude 3D": "3D 挤出",
+    "Long Shadow": "长阴影",
+    "Outline Stack": "描边堆叠",
+  };
   const STAR = '<svg width="16" height="16" fill="none" viewBox="0 0 16 16"><path stroke="currentColor" stroke-linejoin="round" d="M8 2.85l1.5 3.69 3.97.28-3.04 2.57.95 3.86L8 11.15l-3.38 2.1.95-3.86-3.04-2.57 3.97-.28Z"/></svg>';
   const tile = (name, cls = "") => {
     const i = THUMBS.indexOf(name);
-    return `<span class="tile ${cls}"><span class="pic2" style="background-position:${(i % 4) * -75}px ${Math.floor(i / 4) * -75}px"></span><span class="nm">${name}</span><span class="star">${STAR}</span></span>`;
+    return `<span class="tile ${cls}"><span class="pic2" style="background-position:${(i % 4) * -75}px ${Math.floor(i / 4) * -75}px"></span><span class="nm">${THUMB_LABELS[name] ?? name}</span><span class="star">${STAR}</span></span>`;
   };
 
   DEMOS["fx-library"] = {
-    title: "Effects",
+    title: "效果",
     // Larger, so the library shows at its real size
     size: [600, 334],
     steps: [
-      { caption: "A button after Actions in the toolbar", ms: 1300, at: [380, 180] },
-      { caption: "A button after Actions in the toolbar", ms: 700, at: [244, 292], move: 800 },
-      { caption: "Every effect, pictured at work", ms: 1800, click: true },
-      { caption: "Raster, Vector and Favorites", ms: 650, at: [176, 72], move: 600 },
-      { caption: "Raster, Vector and Favorites", ms: 1600, click: true },
-      { caption: "Star one to keep it in Favorites", ms: 700, at: [370, 140], move: 500 },
-      { caption: "Star one to keep it in Favorites", ms: 500, at: [393, 111], move: 350 },
-      { caption: "Star one to keep it in Favorites", ms: 1800, click: true },
+      { caption: "工具栏中操作按钮后的效果入口", ms: 1300, at: [380, 180] },
+      { caption: "工具栏中操作按钮后的效果入口", ms: 700, at: [244, 292], move: 800 },
+      { caption: "每个效果均带实时示例预览", ms: 1800, click: true },
+      { caption: "按位图、矢量与收藏分类", ms: 650, at: [176, 72], move: 600 },
+      { caption: "按位图、矢量与收藏分类", ms: 1600, click: true },
+      { caption: "点击星标即可加入收藏", ms: 700, at: [370, 140], move: 500 },
+      { caption: "点击星标即可加入收藏", ms: 500, at: [393, 111], move: 350 },
+      { caption: "点击星标即可加入收藏", ms: 1800, click: true },
     ],
     html: `
       <div class="win fxwin"></div>
       <div class="tbclip"><div class="fxtb">${FIGMA_TOOLBAR}</div></div>
       <div class="fxm">
         <div class="top">
-          <div class="search">${ICON.search.replace(/width="16" height="16"/, 'width="24" height="24"')}<span>Search effects</span></div>
-          <div class="tabs"><span class="tab all">All</span><span class="tab">Raster</span><span class="tab vec">Vector</span><span class="tab">Favorites</span></div>
+          <div class="search">${ICON.search.replace(/width="16" height="16"/, 'width="24" height="24"')}<span>搜索效果</span></div>
+          <div class="tabs"><span class="tab all">全部</span><span class="tab">位图</span><span class="tab vec">矢量</span><span class="tab">收藏</span></div>
         </div>
         <div class="grid gall">${["Repeater", "Disintegrate", "Bitcrush", "Dither", "Halftone", "Modulate", "Chromatic Aberration", "Fisheye"].map((name) => tile(name)).join("")}</div>
         <div class="grid gvec">${["Repeater", "Shape Fill", "Warp", "Scatter Brush", "Pattern Brush", "Extrude 3D", "Long Shadow", "Outline Stack"].map((name) => tile(name, name === "Scatter Brush" ? "t2" : "")).join("")}</div>
@@ -2791,18 +2809,18 @@
   };
 
   DEMOS["fx-section"] = {
-    title: "Ligma Effects",
+    title: "Pigma 效果",
     steps: [
-      { caption: "A layer's effects, under Figma's own", ms: 1600, at: [200, 230] },
-      { caption: "Hide one to see what's under it", ms: 700, at: [424, 209], move: 700 },
-      { caption: "Hide one to see what's under it", ms: 1600, click: true },
-      { caption: "Hide one to see what's under it", ms: 1000, click: true },
-      { caption: "Drag them to change the order", ms: 600, at: [330, 209], move: 500 },
-      { caption: "Drag them to change the order", ms: 2200, at: [330, 237], move: 700 },
+      { caption: "图层的效果列表，位于 Figma 原生效果下方", ms: 1600, at: [200, 230] },
+      { caption: "隐藏某项以查看底层效果", ms: 700, at: [424, 209], move: 700 },
+      { caption: "隐藏某项以查看底层效果", ms: 1600, click: true },
+      { caption: "隐藏某项以查看底层效果", ms: 1000, click: true },
+      { caption: "拖动可调整叠加顺序", ms: 600, at: [330, 209], move: 500 },
+      { caption: "拖动可调整叠加顺序", ms: 2200, at: [330, 237], move: 700 },
     ],
     html: `
       <div class="win fxwin"></div>
-      <span class="fl fxname">Photo</span>
+      <span class="fl fxname">照片</span>
       <div class="fxl sx">
         <canvas class="q0" data-size="176x132" data-src="photo" data-fx="fisheye:1>halftone:1"></canvas>
         <canvas class="q1" data-size="176x132" data-src="photo" data-fx="fisheye:1"></canvas>
@@ -2810,12 +2828,12 @@
         <i class="sel"><b></b><b></b><b></b><b></b></i>
       </div>
       <div class="dp">
-        <div class="ps"><div class="ph">Layer</div><div class="pr"><span class="box">Pass through</span><span class="box n">100%</span></div></div>
-        <div class="ps"><div class="ph">Fill</div><div class="pr"><span class="box"><i class="sw"></i>Image</span><span class="box n">100%</span></div></div>
-        <div class="ps"><div class="ph dim">Effects<span>${ICON.plus}</span></div></div>
-        <div class="ps last"><div class="ph">Ligma Effects<span>${ICON.plus}</span></div>
-          <div class="er e1"><span class="ei">${SPARKLES}</span><span class="en">Halftone</span><span class="eye o">${EYE}</span><span class="eye c">${EYE_SHUT}</span><span class="rm">${MINUS}</span></div>
-          <div class="er e2"><span class="ei">${SPARKLES}</span><span class="en">Fisheye</span><span class="eye o">${EYE}</span><span class="rm">${MINUS}</span></div>
+        <div class="ps"><div class="ph">图层</div><div class="pr"><span class="box">穿透</span><span class="box n">100%</span></div></div>
+        <div class="ps"><div class="ph">填充</div><div class="pr"><span class="box"><i class="sw"></i>图片</span><span class="box n">100%</span></div></div>
+        <div class="ps"><div class="ph dim">效果<span>${ICON.plus}</span></div></div>
+        <div class="ps last"><div class="ph">Pigma 效果<span>${ICON.plus}</span></div>
+          <div class="er e1"><span class="ei">${SPARKLES}</span><span class="en">半调</span><span class="eye o">${EYE}</span><span class="eye c">${EYE_SHUT}</span><span class="rm">${MINUS}</span></div>
+          <div class="er e2"><span class="ei">${SPARKLES}</span><span class="en">鱼眼</span><span class="eye o">${EYE}</span><span class="rm">${MINUS}</span></div>
         </div>
       </div>`,
     css: `
@@ -2902,7 +2920,7 @@
 
   // Figma's own sliders, the last two of its seven, as the picker's
   // scrolled to show Ligma's section under them
-  const figmaSliders = ["Highlights", "Shadows"].map((name) => `<div class="adj-fs"><span>${name}</span><span class="adj-ftk"><i></i></span></div>`).join("");
+  const figmaSliders = ["高光", "阴影"].map((name) => `<div class="adj-fs"><span>${name}</span><span class="adj-ftk"><i></i></span></div>`).join("");
   // A row of the list: its name, open or not, then its eye and remove
   const adjustRow = (name, cls = "", open = false) =>
     `<div class="adj-ai ${cls}"><span class="adj-an${open ? " open" : ""}">${ADJUST_ICON.chevron}<span>${name}</span></span><span class="adj-ab adj-eye o">${ADJUST_ICON.eye}</span><span class="adj-ab adj-eye c">${ADJUST_ICON.hidden}</span><span class="adj-ab">${ADJUST_ICON.minus}</span></div>`;
@@ -2914,15 +2932,15 @@
     <div class="adj-ap">
       ${figmaSliders}
       <div class="adj-as">
-        <div class="adj-ah"><b>Adjustments</b><span class="adj-tag">Ligma</span><span class="adj-ab adj-add">${ADJUST_ICON.plus}</span></div>
+        <div class="adj-ah"><b>调整</b><span class="adj-tag">Pigma</span><span class="adj-ab adj-add">${ADJUST_ICON.plus}</span></div>
         <div class="adj-list">${list}</div>
-        <p class="adj-note">Made by Ligma as a new image, with the original kept hidden below it</p>
+        <p class="adj-note">由 Pigma 生成新图片，原图保留在下方并隐藏</p>
       </div>
     </div>`;
   // Its + menu, grouped as the app's, in a window too
   // short for all of it, so it scrolls
-  const ADJUST_MENU = `<div class="adj-menu">${[["Levels"], ["Curves"], "-", ["Presence", "Texture, Clarity, Dehaze"], ["Sharpen"], "-", ["Vibrance"], ["Hue/Saturation"], ["Color Balance"]]
-    .map((entry) => (entry === "-" ? '<i class="adj-sep"></i>' : `<span class="adj-mi${entry[0] === "Vibrance" ? " adj-vib" : ""}"><span></span><span>${entry[0]}</span>${entry[1] ? `<span class="adj-hint">${entry[1]}</span>` : ""}</span>`))
+  const ADJUST_MENU = `<div class="adj-menu">${[["色阶"], ["曲线"], "-", ["质感", "纹理、清晰度、去雾"], ["锐化"], "-", ["自然饱和度", null, " adj-vib"], ["色相/饱和度"], ["色彩平衡"]]
+    .map((entry) => (entry === "-" ? '<i class="adj-sep"></i>' : `<span class="adj-mi${entry[2] ?? ""}"><span></span><span>${entry[0]}</span>${entry[1] ? `<span class="adj-hint">${entry[1]}</span>` : ""}</span>`))
     .join("")}<i class="adj-bar"></i></div>`;
   // Figma's message at the bottom of the canvas
   const toast = (cls, text) => `<span class="adj-toast ${cls}">${text}</span>`;
@@ -2971,29 +2989,29 @@
     .demo-scene .adj-keys kbd { margin: 0; height: 22px; padding: 0 7px; line-height: 22px; font-size: 12px; }`;
 
   DEMOS.adjust = {
-    title: "Adjustments",
+    title: "图像调整",
     size: [540, 300],
     steps: [
-      { caption: "Adjustments for images, under Figma's sliders", ms: 1600, at: [170, 230] },
-      { caption: "Add one from the + menu", ms: 750, at: [500, 105], move: 800 },
-      { caption: "Add one from the + menu", ms: 900, click: true },
-      { caption: "Add one from the + menu", ms: 650, at: [330, 279], move: 600 },
-      { caption: "Add one from the + menu", ms: 800, click: true },
-      { caption: "It shows on the canvas as you drag", ms: 650, at: [430, 173], move: 600 },
-      { caption: "It shows on the canvas as you drag", ms: 1700, at: [453, 173], move: 1000 },
-      { caption: "Or drag across its value", ms: 700, at: [494, 205], move: 600 },
-      { caption: "Or drag across its value", ms: 2000, at: [519, 205], move: 800 },
+      { caption: "位于 Figma 滑块下方的图像调整", ms: 1600, at: [170, 230] },
+      { caption: "点击 + 菜单添加调整项", ms: 750, at: [500, 105], move: 800 },
+      { caption: "点击 + 菜单添加调整项", ms: 900, click: true },
+      { caption: "点击 + 菜单添加调整项", ms: 650, at: [330, 279], move: 600 },
+      { caption: "点击 + 菜单添加调整项", ms: 800, click: true },
+      { caption: "拖动滑块时画布实时预览", ms: 650, at: [430, 173], move: 600 },
+      { caption: "拖动滑块时画布实时预览", ms: 1700, at: [453, 173], move: 1000 },
+      { caption: "也可以左右拖动数值调整", ms: 700, at: [494, 205], move: 600 },
+      { caption: "也可以左右拖动数值调整", ms: 2000, at: [519, 205], move: 800 },
     ],
     html: `
       <div class="win adj-win"></div>
-      <span class="fl" style="left:36px;top:96px">Photo</span>
+      <span class="fl" style="left:36px;top:96px">照片</span>
       <div class="adj-img" style="left:36px;top:114px;width:220px;height:124px">
         <canvas data-size="220x124" data-src="photo" data-fx="vibrance:0"></canvas>
         <canvas class="i1" data-size="220x124" data-src="photo" data-fx="vibrance:1"></canvas>
         <canvas class="i2" data-size="220x124" data-src="photo" data-fx="vibrance:2"></canvas>
         <i class="sel"><b></b><b></b><b></b><b></b></i>
       </div>
-      ${adjustPanel(`<div class="adj-added">${adjustRow("Vibrance", "", true)}<div class="adj-ae">${adjustSlider("s1", "Vibrance", [50, 80], ["0", "60"])}${adjustSlider("s2", "Saturation", [50, 62], ["0", "25"])}</div></div>`)}
+      ${adjustPanel(`<div class="adj-added">${adjustRow("自然饱和度", "", true)}<div class="adj-ae">${adjustSlider("s1", "自然饱和度", [50, 80], ["0", "60"])}${adjustSlider("s2", "饱和度", [50, 62], ["0", "25"])}</div></div>`)}
       ${ADJUST_MENU}`,
     css: `
       .adj-added { display: none; }
@@ -3019,25 +3037,25 @@
   const stacked = (size, fx) => fx.map((chain, i) => `<canvas class="o${i}" data-size="${size}" data-src="photo" data-fx="${chain}"></canvas>`).join("");
 
   DEMOS["adjust-order"] = {
-    title: "Adjustment order",
+    title: "调整顺序",
     size: [540, 300],
     steps: [
-      { caption: "The image is made from the bottom up", ms: 1700, at: [170, 230] },
-      { caption: "Hide one to see the image without it", ms: 750, at: [476, 141], move: 800 },
-      { caption: "Hide one to see the image without it", ms: 1600, click: true },
-      { caption: "Hide one to see the image without it", ms: 1000, click: true },
-      { caption: "Drag them to change the order", ms: 650, at: [336, 205], move: 600 },
-      { caption: "Drag them to change the order", ms: 1000, at: [336, 141], move: 800 },
-      { caption: "Drag them to change the order", ms: 2000 },
+      { caption: "图像按列表从下往上依次渲染", ms: 1700, at: [170, 230] },
+      { caption: "隐藏某项以对比移除后的效果", ms: 750, at: [476, 141], move: 800 },
+      { caption: "隐藏某项以对比移除后的效果", ms: 1600, click: true },
+      { caption: "隐藏某项以对比移除后的效果", ms: 1000, click: true },
+      { caption: "拖动可调整叠加顺序", ms: 650, at: [336, 205], move: 600 },
+      { caption: "拖动可调整叠加顺序", ms: 1000, at: [336, 141], move: 800 },
+      { caption: "拖动可调整叠加顺序", ms: 2000 },
     ],
     html: `
       <div class="win adj-win"></div>
-      <span class="fl" style="left:36px;top:96px">Photo</span>
+      <span class="fl" style="left:36px;top:96px">照片</span>
       <div class="adj-img" style="left:36px;top:114px;width:220px;height:124px">
         ${stacked("220x124", ["vibrance:1>curves:1>look:1", "vibrance:1>curves:1", "curves:1>look:1>vibrance:1"])}
         <i class="sel"><b></b><b></b><b></b><b></b></i>
       </div>
-      ${adjustPanel(`${adjustRow("Color Lookup", "r0")}${adjustRow("Curves", "r1")}${adjustRow("Vibrance", "r2")}<i class="adj-drop"></i>`)}`,
+      ${adjustPanel(`${adjustRow("颜色查找", "r0")}${adjustRow("曲线", "r1")}${adjustRow("自然饱和度", "r2")}<i class="adj-drop"></i>`)}`,
     css: `
       .at-2 .o0 { opacity: 0; }
       .at-2 .o1 { opacity: 1; }
@@ -3063,35 +3081,35 @@
   };
 
   DEMOS["adjust-paste"] = {
-    title: "Copy adjustments",
+    title: "复制调整",
     size: [540, 300],
     steps: [
-      { caption: "Copy them onto other images", ms: 1500, at: [200, 200] },
-      { caption: "Shift-click rows to pick them", ms: 750, at: [344, 141], move: 800 },
-      { caption: "Shift-click rows to pick them", ms: 650, click: true },
-      { caption: "Shift-click rows to pick them", ms: 550, at: [330, 173], move: 450 },
-      { caption: "Shift-click rows to pick them", ms: 900, click: true },
-      { caption: `${MOD}+C copies them`, ms: 1600 },
-      { caption: "Select another image", ms: 750, at: [140, 214], move: 800 },
-      { caption: "Select another image", ms: 900, click: true },
-      { caption: `${MOD}+V pastes them`, ms: 2400 },
+      { caption: "可将调整复制到其他图片", ms: 1500, at: [200, 200] },
+      { caption: "按住 Shift 点击行以多选", ms: 750, at: [344, 141], move: 800 },
+      { caption: "按住 Shift 点击行以多选", ms: 650, click: true },
+      { caption: "按住 Shift 点击行以多选", ms: 550, at: [330, 173], move: 450 },
+      { caption: "按住 Shift 点击行以多选", ms: 900, click: true },
+      { caption: `${MOD}+C 复制选中项`, ms: 1600 },
+      { caption: "选中另一张图片", ms: 750, at: [140, 214], move: 800 },
+      { caption: "选中另一张图片", ms: 900, click: true },
+      { caption: `${MOD}+V 粘贴调整`, ms: 2400 },
     ],
     html: `
       <div class="win adj-win"></div>
-      <span class="fl" style="left:32px;top:52px">Photo</span>
+      <span class="fl" style="left:32px;top:52px">照片</span>
       <div class="adj-img adj-a" style="left:32px;top:70px;width:140px;height:79px">
         ${stacked("140x79", ["vibrance:1>curves:1>look:1"])}
         <i class="sel"><b></b><b></b><b></b><b></b></i>
       </div>
-      <span class="fl" style="left:60px;top:150px">Photo 2</span>
+      <span class="fl" style="left:60px;top:150px">照片 2</span>
       <div class="adj-img adj-b" style="left:60px;top:168px;width:140px;height:79px">
         ${stacked("140x79", ["vibrance:0", "curves:1>look:1"])}
         <i class="sel"><b></b><b></b><b></b><b></b></i>
       </div>
-      ${adjustPanel(`${adjustRow("Color Lookup", "r0")}${adjustRow("Curves", "r1")}${adjustRow("Vibrance", "r2")}`)}
+      ${adjustPanel(`${adjustRow("颜色查找", "r0")}${adjustRow("曲线", "r1")}${adjustRow("自然饱和度", "r2")}`)}
       <span class="adj-keys k1"><kbd>${MOD}</kbd><kbd>C</kbd></span>
       <span class="adj-keys k2"><kbd>${MOD}</kbd><kbd>V</kbd></span>
-      ${toast("t1", "Copied 2 adjustments")}${toast("t2", "Adjustments pasted to 1 image")}`,
+      ${toast("t1", "已复制 2 项调整")}${toast("t2", "已将调整粘贴到 1 张图片")}`,
     css: `
       .adj-b .sel { opacity: 0; }
       .at-2 .r0, .at-4 .r1 { background: color-mix(in srgb, var(--brand) 15%, var(--bg)); }
@@ -3119,43 +3137,43 @@
   const kbRow = (name, info, keys, cls = "") =>
     `<div class="kr ${cls}"><span class="kn"><b>${name}<i class="kdot"></i></b><small>${info}</small></span><span class="kk">${keys}</span><span class="kt"><i class="kreset">${RESET}</i><i class="kadd">${ICON.plus}</i></span></div>`;
   const kbBar = (q) =>
-    `<div class="kbar"><div class="find">${ICON.search}<span class="q"><span class="ph">Filter shortcuts</span><span class="typed">${typed(q)}</span><i class="caret"></i></span><span class="clear">${CLEAR}</span><span class="kbtn">${KEYS}</span></div><span class="spick">Design${PICK}</span><span class="kchk"><i></i>Changed</span></div>`;
+    `<div class="kbar"><div class="find">${ICON.search}<span class="q"><span class="ph">筛选快捷键</span><span class="typed">${typed(q)}</span><i class="caret"></i></span><span class="clear">${CLEAR}</span><span class="kbtn">${KEYS}</span></div><span class="spick">设计${PICK}</span><span class="kchk"><i></i>已修改</span></div>`;
   const SELECTION = (frame, group, rest = "") => `
-    <h5>Selection</h5>
-    ${kbRow("Frame selection", "Also called wrap in frame or group in frame", frame, "kframe")}
-    ${kbRow("Group selection", "Also called group layers or group objects", group, "kgroup")}
+    <h5>选择</h5>
+    ${kbRow("为所选内容添加画框", "又称包裹为画框或画框编组", frame, "kframe")}
+    ${kbRow("编组所选内容", "又称编组图层或编组对象", group, "kgroup")}
     ${rest}`;
   const QUESTION = '<svg class="fwhy" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M6.5 6.6a1.5 1.5 0 1 1 2.3 1.27c-.5.32-.8.63-.8 1.13"/><path d="M8 10.9v.01" stroke-width="1.3"/></svg>';
   const flagRow = (title, about, unsure, name, value, cls = "") =>
     `<div class="frow ${cls}"><span class="ftext"><b>${title}${unsure ? QUESTION : ""}</b><span>${about}</span><code>${name}</code></span><span class="spick fv"><span class="fvl">${value}</span>${PICK}</span></div>`;
 
   DEMOS.keyboard = {
-    title: "Keyboard shortcuts",
+    title: "键盘快捷键",
     size: [540, 300],
     steps: [
-      { caption: "Change any Figma or Ligma shortcut", ms: 1500, at: [420, 262] },
-      { caption: "Find an action by any name for it", ms: 700, at: [160, 100] },
-      { caption: "Find an action by any name for it", ms: 400, click: true },
-      { caption: "Find an action by any name for it", ms: 1500 },
-      { caption: "Click a shortcut, then press the keys", ms: 750, at: [452, 200] },
-      { caption: "Click a shortcut, then press the keys", ms: 1300, click: true },
-      { caption: "It changes at once, in open files too", ms: 2400 },
+      { caption: "自定义任意 Figma 或 Pigma 快捷键", ms: 1500, at: [420, 262] },
+      { caption: "按任意名称搜索操作", ms: 700, at: [160, 100] },
+      { caption: "按任意名称搜索操作", ms: 400, click: true },
+      { caption: "按任意名称搜索操作", ms: 1500 },
+      { caption: "点击快捷键，然后按下新按键", ms: 750, at: [452, 200] },
+      { caption: "点击快捷键，然后按下新按键", ms: 1300, click: true },
+      { caption: "立即生效，已打开的文件也会同步更新", ms: 2400 },
     ],
     html: `
       <div class="win spage">
-        <div class="shead">Settings</div>
-        <div class="spt">Keyboard</div>
-        ${kbBar("group")}
+        <div class="shead">设置</div>
+        <div class="spt">键盘</div>
+        ${kbBar("编组")}
         <div class="kls">
           <div class="kl kall">
-            <h5>Ligma</h5>
-            ${kbRow("New tab", "Opens a new tab on Home, or Figma's files", keycap("⌘T"))}
-            ${kbRow("Close tab", "Closes the tab you're on, or settings when they have focus", keycap("⌘W"))}
-            ${kbRow("Show next tab", "Shows the tab to the right, round to the first after the last", keycap("⌃⇥"))}
-            ${kbRow("Show previous tab", "Shows the tab to the left, round to the last before the first", keycap("⌃⇧⇥"))}
+            <h5>Pigma</h5>
+            ${kbRow("新建标签页", "在主页或 Figma 文件页打开新标签页", keycap("⌘T"))}
+            ${kbRow("关闭标签页", "关闭当前标签页，或在聚焦设置时关闭设置窗口", keycap("⌘W"))}
+            ${kbRow("显示下一个标签页", "切换到右侧标签页，末尾时循环至第一个", keycap("⌃⇥"))}
+            ${kbRow("显示上一个标签页", "切换到左侧标签页，开头时循环至最后一个", keycap("⌃⇧⇥"))}
           </div>
           <div class="kl kfound">
-            ${SELECTION(keycap("⌥⌘G"), `${keycap("⌘G", "kold")}${keycap('<span>Press keys</span><i class="caret"></i>', "krec")}${keycap("⌃G", "knew")}`, kbRow("Ungroup selection", "Also called unwrap", `${keycap("⌘⌫")}${keycap("⇧⌘G")}`))}
+            ${SELECTION(keycap("⌥⌘G"), `${keycap("⌘G", "kold")}${keycap('<span>按下按键</span><i class="caret"></i>', "krec")}${keycap("⌃G", "knew")}`, kbRow("取消编组", "又称解包", `${keycap("⌘⌫")}${keycap("⇧⌘G")}`))}
           </div>
         </div>
       </div>`,
@@ -3182,27 +3200,27 @@
   };
 
   DEMOS["keyboard-conflict"] = {
-    title: "Shortcuts in use",
+    title: "快捷键冲突",
     size: [540, 300],
     steps: [
-      { caption: "Keys another action has ask first", ms: 1200, at: [420, 262] },
-      { caption: "Keys another action has ask first", ms: 750, at: [506, 164] },
-      { caption: "Keys another action has ask first", ms: 1000, click: true },
-      { caption: "Keys another action has ask first", ms: 2000 },
-      { caption: "Keep Both runs both, and Replace moves them", ms: 800, at: [475, 242] },
-      { caption: "Keep Both runs both, and Replace moves them", ms: 2400, click: true },
+      { caption: "按键已被占用时会先询问", ms: 1200, at: [420, 262] },
+      { caption: "按键已被占用时会先询问", ms: 750, at: [506, 164] },
+      { caption: "按键已被占用时会先询问", ms: 1000, click: true },
+      { caption: "按键已被占用时会先询问", ms: 2000 },
+      { caption: "保留两者会同时触发，替换则会改绑", ms: 800, at: [475, 242] },
+      { caption: "保留两者会同时触发，替换则会改绑", ms: 2400, click: true },
     ],
     html: `
       <div class="win spage">
-        <div class="shead">Settings</div>
-        ${kbBar("group")}
+        <div class="shead">设置</div>
+        ${kbBar("编组")}
         <div class="kl">
-          ${SELECTION(keycap("⌥⌘G", "kgone"), `${keycap("⌘G")}${keycap('<span>Press keys</span><i class="caret"></i>', "krec")}${keycap("⌥⌘G", "knew")}`, `
+          ${SELECTION(keycap("⌥⌘G", "kgone"), `${keycap("⌘G")}${keycap('<span>按下按键</span><i class="caret"></i>', "krec")}${keycap("⌥⌘G", "knew")}`, `
             <div class="knote"><div class="kni">
-              <span><b>⌥⌘G is already Frame selection</b><small>In the Object menu. Also called wrap in frame or group in frame.</small></span>
-              <span class="knb"><small>Keep Both runs both on ⌥⌘G. Replace takes ⌥⌘G off Frame selection.</small><span class="sbtn">Cancel</span><span class="sbtn">Keep Both</span><span class="sbtn primary">Replace</span></span>
+              <span><b>⌥⌘G 已分配给“为所选内容添加画框”</b><small>位于对象菜单中。又称包裹为画框或画框编组。</small></span>
+              <span class="knb"><small>保留两者会在按下 ⌥⌘G 时同时执行；替换会移除原快捷键</small><span class="sbtn">取消</span><span class="sbtn">保留两者</span><span class="sbtn primary">替换</span></span>
             </div></div>
-            ${kbRow("Select children", "Also called select sublayers or select nested layers", keycap("↩"))}`)}
+            ${kbRow("选择子图层", "又称选择嵌套图层", keycap("↩"))}`)}
         </div>
       </div>`,
     css: `
@@ -3227,38 +3245,38 @@
   };
 
   DEMOS["figma-flags"] = {
-    title: "Figma flags",
+    title: "Figma 实验功能",
     size: [540, 300],
     steps: [
-      { caption: "Every Figma flag, with what it does", ms: 2000, at: [420, 280] },
-      { caption: "Find one by what it does", ms: 700, at: [170, 66] },
-      { caption: "Find one by what it does", ms: 400, click: true },
-      { caption: "Find one by what it does", ms: 1600 },
-      { caption: "Default is Figma's value for your account", ms: 750, at: [452, 195] },
-      { caption: "Default is Figma's value for your account", ms: 1300, click: true },
-      { caption: "Or set it On or Off", ms: 650, at: [428, 221] },
-      { caption: "Files take it when they reload", ms: 2600, click: true },
+      { caption: "列出所有 Figma 实验功能及其作用", ms: 2000, at: [420, 280] },
+      { caption: "按功能说明搜索开关", ms: 700, at: [170, 66] },
+      { caption: "按功能说明搜索开关", ms: 400, click: true },
+      { caption: "按功能说明搜索开关", ms: 1600 },
+      { caption: "默认即当前账号的 Figma 原始配置", ms: 750, at: [452, 195] },
+      { caption: "默认即当前账号的 Figma 原始配置", ms: 1300, click: true },
+      { caption: "也可以手动设为开启或关闭", ms: 650, at: [428, 221] },
+      { caption: "重新加载文件后即生效", ms: 2600, click: true },
     ],
     html: `
       <div class="win spage fwin">
-        <div class="shead">Settings</div>
+        <div class="shead">设置</div>
         <div class="fbar">
-          <div class="find">${ICON.search}<span class="q"><span class="ph">Filter 2,082 flags</span><span class="typed">${typed("alt text")}</span><i class="caret"></i></span><span class="clear">${CLEAR}</span></div>
-          <div class="fviews"><span class="spick">All areas${PICK}</span><span class="fseg"><span class="on">All<em>2,082</em></span><span>On<em><i class="was">909</i><i class="now">910</i></em></span><span>Off<em><i class="was">1,173</i><i class="now">1,172</i></em></span><span>Changed<em><i class="was">0</i><i class="now">1</i></em></span></span></div>
+          <div class="find">${ICON.search}<span class="q"><span class="ph">筛选 2,082 项实验功能</span><span class="typed">${typed("替代文本")}</span><i class="caret"></i></span><span class="clear">${CLEAR}</span></div>
+          <div class="fviews"><span class="spick">全部区域${PICK}</span><span class="fseg"><span class="on">全部<em>2,082</em></span><span>开启<em><i class="was">909</i><i class="now">910</i></em></span><span>关闭<em><i class="was">1,173</i><i class="now">1,172</i></em></span><span>已修改<em><i class="was">0</i><i class="now">1</i></em></span></span></div>
         </div>
         <div class="fls">
           <div class="flist fall">
-            <div class="fg">Canvas &amp; editing<em>160</em></div>
-            ${flagRow("Custom shaders", "Lets you write your own shader effects and fills in a code editor", true, "custom_shaders", "Default (Off)")}
-            ${flagRow("Vector editing on 3D layers", "Lets layers with 3D transforms be edited in vector edit mode", true, "vec_cartwheel_vector_edit", "Default (On)")}
+            <div class="fg">画布与编辑<em>160</em></div>
+            ${flagRow("自定义着色器", "允许在代码编辑器中编写自定义着色器效果和填充", true, "custom_shaders", "默认（关闭）")}
+            ${flagRow("3D 图层的矢量编辑", "允许在矢量编辑模式下编辑带 3D 变换的图层", true, "vec_cartwheel_vector_edit", "默认（开启）")}
           </div>
           <div class="flist ffound">
-            <div class="fg">Files &amp; sharing<em>1 of 73</em></div>
-            ${flagRow("Alt text for comment images", "Lets people add and view alt text on images attached to comments", "", "comments_media_alt_text", '<i class="was">Default (Off)</i><i class="now">On</i>', "falt")}
+            <div class="fg">文件与共享<em>73 项中的 1 项</em></div>
+            ${flagRow("评论图片替代文本", "允许为评论附件图片添加和查看替代文本", "", "comments_media_alt_text", '<i class="was">默认（关闭）</i><i class="now">开启</i>', "falt")}
           </div>
         </div>
-        <div class="smenu fmenu"><span class="on">${TICK}Default (Off)</span><span class="fon">${TICK}On</span><span>${TICK}Off</span></div>
-        <div class="fapply"><span>Open files take your changes when they reload</span><span class="sbtn primary">Reload Files</span></div>
+        <div class="smenu fmenu"><span class="on">${TICK}默认（关闭）</span><span class="fon">${TICK}开启</span><span>${TICK}关闭</span></div>
+        <div class="fapply"><span>重新加载已打开的文件以应用更改</span><span class="sbtn primary">重新加载文件</span></div>
       </div>`,
     css: `
       .at-2 .find { border-color: var(--brand); }
@@ -4007,7 +4025,7 @@
     root.className = "demos";
     root.setAttribute("role", "region");
     root.setAttribute("aria-roledescription", "carousel");
-    root.setAttribute("aria-label", "Feature demos");
+    root.setAttribute("aria-label", "功能演示");
     const stage = Object.assign(document.createElement("div"), { className: "demo-stage" });
     const view = Object.assign(document.createElement("div"), { className: "demo-view" });
     const caption = Object.assign(document.createElement("div"), { className: "demo-caption" });
@@ -4062,8 +4080,8 @@
     if (many) {
       const prev = Object.assign(document.createElement("button"), { className: "demo-arrow demo-prev", tabIndex: -1, innerHTML: ARROW("M7.5 2.5 4 6l3.5 3.5") });
       const next = Object.assign(document.createElement("button"), { className: "demo-arrow demo-next", tabIndex: -1, innerHTML: ARROW("M4.5 2.5 8 6 4.5 9.5") });
-      prev.setAttribute("aria-label", "Previous demo");
-      next.setAttribute("aria-label", "Next demo");
+      prev.setAttribute("aria-label", "上一个演示");
+      next.setAttribute("aria-label", "下一个演示");
       // A quick double click would select the text around it
       for (const control of [prev, next]) control.addEventListener("mousedown", (e) => e.preventDefault());
       prev.addEventListener("click", () => pick(index - 1));
@@ -4071,7 +4089,7 @@
       stage.append(prev, next);
       const list = Object.assign(document.createElement("div"), { className: "demo-dots" });
       list.setAttribute("role", "tablist");
-      list.setAttribute("aria-label", "Demos");
+      list.setAttribute("aria-label", "演示列表");
       ids.forEach((id, i) => {
         const dot = Object.assign(document.createElement("button"), { className: "demo-dot" });
         dot.setAttribute("role", "tab");

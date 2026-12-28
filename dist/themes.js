@@ -8,14 +8,14 @@
 const LIGMA_THEMES = [
   // Figma's own colors. Its swatch mixes the colors of Figma's logo
   { id: "figma", name: "Figma", mesh: [35, 300, 235, 155, 20] },
-  { id: "grove", name: "Grove", hue: 160, accent: 155 },
-  { id: "lagoon", name: "Lagoon", hue: 195, accent: 190 },
-  { id: "ocean", name: "Ocean", hue: 235, accent: 240 },
-  { id: "midnight", name: "Midnight", hue: 270, accent: 275 },
-  { id: "iris", name: "Iris", hue: 300, accent: 305 },
-  { id: "rose", name: "Rose", hue: 355, accent: 0 },
-  { id: "ember", name: "Ember", hue: 45, accent: 42 },
-  { id: "amber", name: "Amber", hue: 80, accent: 72 },
+  { id: "grove", name: "林间", hue: 160, accent: 155 },
+  { id: "lagoon", name: "潟湖", hue: 195, accent: 190 },
+  { id: "ocean", name: "深海", hue: 235, accent: 240 },
+  { id: "midnight", name: "午夜", hue: 270, accent: 275 },
+  { id: "iris", name: "鸢尾", hue: 300, accent: 305 },
+  { id: "rose", name: "玫瑰", hue: 355, accent: 0 },
+  { id: "ember", name: "余烬", hue: 45, accent: 42 },
+  { id: "amber", name: "琥珀", hue: 80, accent: 72 },
 ];
 
 // Figma's ramps (UI3), steps 100 to 1000. Blue differs between light and

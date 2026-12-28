@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Tab Preview</title>
+<title>标签页预览</title>
 <!-- A hovered tab's preview card (see src-tauri/src/preview.rs): its last
      image, name and product. The window is exactly the card: the page
      draws it from `get_tab_preview` and reports its size with
@@ -107,7 +107,7 @@
     design: "Figma Design",
     board: "FigJam",
     slides: "Figma Slides",
-    proto: "Prototype",
+    proto: "原型",
     make: "Figma Make",
     site: "Figma Sites",
     buzz: "Figma Buzz",
@@ -146,8 +146,8 @@
     const card = await invoke("get_tab_preview");
     if (!card || asked !== latest) return;
     applyTheme(card.theme);
-    $("title").textContent = card.title || "Loading…";
-    $("detail").textContent = [PRODUCTS[card.kind] ?? "Figma", card.asleep && "Asleep"].filter(Boolean).join(" · ");
+    $("title").textContent = card.title || "正在加载…";
+    $("detail").textContent = [PRODUCTS[card.kind] ?? "Figma", card.asleep && "已休眠"].filter(Boolean).join(" · ");
     const image = $("image");
     image.hidden = !card.image;
     if (card.image) {

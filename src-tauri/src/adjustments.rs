@@ -95,7 +95,7 @@ const PAGE_JS: &str = r##"(() => {
       return [];
     }
   };
-  const plural = (count) => `${count} image${count === 1 ? "" : "s"}`;
+  const plural = (count) => `${count} 张图片`;
   // One toast at a time, so quick copies and pastes don't queue behind
   // each other
   let toast;
@@ -123,7 +123,7 @@ const PAGE_JS: &str = r##"(() => {
       // With Ligma's own (color_adjustments.rs), while they're on
       const ligma = window.__ligmaColor?.settingsOf(node, paint) ?? undefined;
       keep({ filters: Object.fromEntries(FILTERS.map((key) => [key, paint.filters?.[key] ?? 0])), ligma, armed: true });
-      notify(figma, "Adjustments copied");
+      notify(figma, "已复制调整");
       return true;
     }
     return false;
@@ -164,19 +164,19 @@ const PAGE_JS: &str = r##"(() => {
       if (ligma !== undefined) await window.__ligmaColor?.apply(node, list, index, ligma).catch(() => unmade++);
     }
     if (!images && !skipped) {
-      notify(figma, "No images selected");
+      notify(figma, "未选择图片");
       return;
     }
     try {
       figma.commitUndo();
     } catch {}
-    notify(figma, `${done} ${plural(images)}${skipped ? `, ${skipped} skipped` : ""}${unmade ? `, ${unmade} without Ligma's adjustments` : ""}`);
+    notify(figma, `${done}${plural(images)}${skipped ? `，跳过 ${skipped} 张` : ""}${unmade ? `，${unmade} 张未应用 Pigma 调整` : ""}`);
   };
   const paste = (at) => {
     const value = copied();
-    if (value?.filters) adjust(value.filters, "Adjustments pasted to", at, value.ligma);
+    if (value?.filters) adjust(value.filters, "已粘贴调整至 ", at, value.ligma);
   };
-  const reset = (at) => adjust(Object.fromEntries(FILTERS.map((key) => [key, 0])), "Adjustments reset on", at, null);
+  const reset = (at) => adjust(Object.fromEntries(FILTERS.map((key) => [key, 0])), "已重置调整：", at, null);
 
   const visible = (node) => node.getClientRects().length > 0;
   // The nearest box around `start` that `holds`, short of the whole page
@@ -330,9 +330,9 @@ const PAGE_JS: &str = r##"(() => {
     if (!rotate) return;
     const button = Object.assign(document.createElement("button"), { type: "button", className: rotate.className });
     button.dataset.ligmaAdjustments = "";
-    button.dataset.tooltip = "Adjustments";
+    button.dataset.tooltip = "调整";
     button.dataset.tooltipType = "text";
-    button.setAttribute("aria-label", "Adjustments");
+    button.setAttribute("aria-label", "调整");
     const icon = rotate.querySelector("span")?.cloneNode(false) ?? document.createElement("span");
     icon.setAttribute("aria-hidden", "true");
     icon.innerHTML = ICON;
@@ -361,7 +361,7 @@ const PAGE_JS: &str = r##"(() => {
     copy: `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><rect ${STROKE} x="9.5" y="9.5" width="9" height="9" rx="1.5"/><path ${STROKE} d="M14.5 9.5V7A1.5 1.5 0 0 0 13 5.5H7A1.5 1.5 0 0 0 5.5 7v6A1.5 1.5 0 0 0 7 14.5h2.5"/></svg>`,
     paste: `<svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path ${STROKE} d="M9.5 6.5H8A1.5 1.5 0 0 0 6.5 8v10A1.5 1.5 0 0 0 8 19.5h8a1.5 1.5 0 0 0 1.5-1.5V8A1.5 1.5 0 0 0 16 6.5h-1.5"/><rect ${STROKE} x="9.5" y="5" width="5" height="3" rx="1"/></svg>`,
   };
-  const BAR_LABELS = { copy: "Copy adjustments", paste: "Paste adjustments" };
+  const BAR_LABELS = { copy: "复制调整", paste: "粘贴调整" };
   const addBarButtons = () => {
     const bar = document.querySelector(BAR);
     for (const ours of document.querySelectorAll("[data-ligma-adjustments-bar]")) {
@@ -426,7 +426,7 @@ const PAGE_JS: &str = r##"(() => {
     run: (action) => {
       if (!state.on) return;
       const figma = api();
-      if (action === "copy" && !copy(menuPaint) && figma) notify(figma, "No images selected");
+      if (action === "copy" && !copy(menuPaint) && figma) notify(figma, "未选择图片");
       else if (action === "paste") paste(menuPaint);
       else if (action === "reset") reset(menuPaint);
     },
@@ -508,10 +508,10 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
     let app = app.clone();
     std::thread::spawn(move || {
         let items = vec![
-            Some(("copy", "Copy Adjustments")),
-            Some(("paste", "Paste Adjustments")),
+            Some(("copy", "复制调整")),
+            Some(("paste", "粘贴调整")),
             None,
-            Some(("reset", "Reset Adjustments")),
+            Some(("reset", "重置调整")),
         ];
         let extras = crate::tab_menu::Extras {
             disabled: if copied { vec![] } else { vec!["paste"] },

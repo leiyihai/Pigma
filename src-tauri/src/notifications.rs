@@ -194,7 +194,7 @@ fn check(app: &AppHandle) {
         })
         .collect();
     if new.len() > MAX_SHOWN {
-        show(app, "Figma", &format!("{} new notifications", new.len()), "", None);
+        show(app, "Figma", &format!("{} 条新通知", new.len()), "", None);
         return;
     }
     for item in new {
@@ -272,11 +272,11 @@ fn show(app: &AppHandle, title: &str, subtitle: &str, text: &str, link: Option<U
     // Waits for the click, so on its own thread
     std::thread::spawn(move || {
         let shown = notify_rust::Notification::new()
-            .appname("Ligma")
+            .appname("Pigma")
             .icon("ligma")
             .summary(&title)
             .body(&body)
-            .action("default", "Open")
+            .action("default", "打开")
             .show();
         match shown {
             Ok(handle) => handle.wait_for_action(|action| {

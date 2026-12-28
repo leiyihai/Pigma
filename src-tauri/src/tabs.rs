@@ -2299,43 +2299,43 @@ fn show_menu(app: &AppHandle, id: u32) -> tauri::Result<()> {
         let active = state.active_in(&window);
         let file = |id: u32| state.tabs.iter().any(|tab| tab.id == id && tab.file_key.is_some());
         let split = if pair.is_some_and(|pair| pair.contains(&id)) {
-            Some(("unsplit", "End Split View"))
+            Some(("unsplit", "退出分屏"))
         } else {
             // With the active file tab
-            (state.split_view && id != active && active != HOME_ID && file(id) && file(active)).then_some(("split", "Split View"))
+            (state.split_view && id != active && active != HOME_ID && file(id) && file(active)).then_some(("split", "分屏显示"))
         };
         (alone, split)
     };
     // Files only, while Discord is shown anything
     let discord = key.filter(|_| crate::presence::is_on(app)).map(|key| {
         if crate::presence::is_hidden(app, &key) {
-            ("discord-show", "Show File on Discord")
+            ("discord-show", "在 Discord 上显示文件")
         } else {
-            ("discord-hide", "Hide File on Discord")
+            ("discord-hide", "在 Discord 上隐藏文件")
         }
     });
     // A file's emoji, picked under its tab (see emoji_picker.rs)
     let emoji = file_key_of(app, id).map(|_| {
         if with_tab(app, id, |tab| has_emoji(&tab.title)).unwrap_or(false) {
-            ("emoji", "Change Emoji")
+            ("emoji", "更改表情")
         } else {
-            ("emoji", "Add Emoji")
+            ("emoji", "添加表情")
         }
     });
     let items = if id == HOME_ID {
-        vec![Some(("copy", "Copy Link")), Some(("reload", "Reload")), Some(("close-others", "Close Other Tabs"))]
+        vec![Some(("copy", "复制链接")), Some(("reload", "重新加载")), Some(("close-others", "关闭其他标签页"))]
     } else {
-        let mut items = vec![Some(if pinned { ("unpin", "Unpin Tab") } else { ("pin", "Pin Tab") })];
+        let mut items = vec![Some(if pinned { ("unpin", "取消固定标签页") } else { ("pin", "固定标签页") })];
         if emoji.is_some() {
             items.push(emoji);
         }
         items.extend([
-            Some(("copy", "Copy Link")),
-            Some(("browser", "Open in Browser")),
-            Some(("reload", "Reload")),
+            Some(("copy", "复制链接")),
+            Some(("browser", "在浏览器中打开")),
+            Some(("reload", "重新加载")),
         ]);
         if !alone {
-            items.push(Some(("new-window", "Move to New Window")));
+            items.push(Some(("new-window", "移至新窗口")));
         }
         if split.is_some() {
             items.push(split);
@@ -2345,9 +2345,9 @@ fn show_menu(app: &AppHandle, id: u32) -> tauri::Result<()> {
         }
         items.extend([
             None,
-            Some(("close", "Close")),
-            Some(("close-others", "Close Other Tabs")),
-            Some(("close-all", "Close All Tabs")),
+            Some(("close", "关闭")),
+            Some(("close-others", "关闭其他标签页")),
+            Some(("close-all", "关闭所有标签页")),
         ]);
         items
     };
@@ -3089,7 +3089,7 @@ fn window_background(app: &AppHandle) -> tauri::window::Color {
 pub fn build_window(app: &AppHandle, label: &str, size: LogicalSize<f64>, visible: bool) -> tauri::Result<Window> {
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title(app.config().product_name.as_deref().unwrap_or("Ligma"))
+        .title(app.config().product_name.as_deref().unwrap_or("Pigma"))
         .inner_size(size.width, size.height)
         .min_inner_size(800.0, 600.0)
         .visible(visible)

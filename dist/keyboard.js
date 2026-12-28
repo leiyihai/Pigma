@@ -24,8 +24,44 @@
     [/^motion-/, "Timeline"], [/-while-resizing$/, "Cursor"], [/^(delete-selection|canvas-search-)/, "Edit"], [/^crop-image$/, "Transform"], [/^(next|previous)-artboard|^page-(next|previous)/, "Zoom"],
   ];
   const sectionOf = (name) => CATEGORY.get(name) ?? FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? "Other";
+  const SECTION_LABELS = {
+    Ligma: "Pigma",
+    Essential: "基础",
+    Tools: "工具",
+    View: "视图",
+    Zoom: "缩放与翻页",
+    Selection: "选择",
+    Edit: "编辑",
+    Text: "文本",
+    Shape: "形状",
+    Transform: "变换",
+    Arrange: "排列",
+    Components: "组件",
+    Timeline: "时间轴",
+    Accessibility: "辅助功能",
+    Advanced: "高级",
+    Cursor: "光标",
+    Other: "其他",
+    "More actions": "更多操作",
+  };
+  const sectionLabel = (name) => SECTION_LABELS[name] ?? name;
+  const WHEN_LABELS = {
+    "while resizing": "调整大小时",
+    "in the timeline": "在时间轴中",
+    "while moving": "移动时",
+    "while dragging": "拖动时",
+    "while drawing": "绘制时",
+    "while rotating": "旋转时",
+    "while cropping": "裁剪时",
+    "while editing text": "编辑文本时",
+    "while hovering": "悬停时",
+    "with selection": "选中对象时",
+    "in vector edit mode": "矢量编辑模式下",
+    "on canvas": "在画布上",
+  };
+  const whenLabel = (when) => (when ? WHEN_LABELS[when.toLowerCase()] ?? when : "");
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-  const EDITORS = [["design", "Design"], ["figjam", "FigJam"], ["slides", "Slides"], ["sites", "Sites"], ["buzz", "Buzz"], ["make", "Make"], ["dev", "Dev Mode"]];
+  const EDITORS = [["design", "Figma Design"], ["figjam", "FigJam"], ["slides", "Figma Slides"], ["sites", "Figma Sites"], ["buzz", "Figma Buzz"], ["make", "Figma Make"], ["dev", "Dev Mode"]];
   // Figma's actions for its own debugging, which it lists with the rest
   const INTERNAL = /debug|perf-hud|fake-mp|time-sliced|^toggle-recording-interactions$/;
   const LIGMA = "ligma:";
@@ -35,13 +71,13 @@
   // Keys the system keeps, so a shortcut on them would never run
   const RESERVED = macos
     ? {
-        "Meta+KeyQ": "quits Ligma", "Meta+KeyH": "hides Ligma", "Alt+Meta+KeyH": "hides other apps", "Meta+KeyM": "minimizes the window",
-        "Meta+KeyX": "is Cut in the Edit menu", "Meta+KeyC": "is Copy in the Edit menu", "Meta+KeyV": "is Paste in the Edit menu",
-        "Control+Meta+KeyF": "makes the window full screen", "Meta+Tab": "switches apps", "Meta+Space": "opens Spotlight",
-        "Shift+Meta+Digit3": "takes a screenshot", "Shift+Meta+Digit4": "takes a screenshot", "Shift+Meta+Digit5": "takes a screenshot",
-        "Control+Meta+KeyQ": "locks the screen", "Meta+Backquote": "switches windows",
+        "Meta+KeyQ": "用于退出 Pigma", "Meta+KeyH": "用于隐藏 Pigma", "Alt+Meta+KeyH": "用于隐藏其他应用", "Meta+KeyM": "用于最小化窗口",
+        "Meta+KeyX": "是编辑菜单中的剪切快捷键", "Meta+KeyC": "是编辑菜单中的复制快捷键", "Meta+KeyV": "是编辑菜单中的粘贴快捷键",
+        "Control+Meta+KeyF": "用于切换全屏", "Meta+Tab": "用于切换应用", "Meta+Space": "用于打开聚焦搜索",
+        "Shift+Meta+Digit3": "用于截屏", "Shift+Meta+Digit4": "用于截屏", "Shift+Meta+Digit5": "用于截屏",
+        "Control+Meta+KeyQ": "用于锁定屏幕", "Meta+Backquote": "用于切换窗口",
       }
-    : { "Alt+F4": "closes the window", "Alt+Tab": "switches windows", "Control+Alt+Delete": "belongs to the system" };
+    : { "Alt+F4": "用于关闭窗口", "Alt+Tab": "用于切换窗口", "Control+Alt+Delete": "为系统保留快捷键" };
 
   // A key press as Ligma keeps shortcuts (see keyboard.rs): modifiers, then
   // the key. Letters are the ones the layout types, as on the menu bar
@@ -87,7 +123,7 @@
   };
   // One of the keys Figma keeps for itself (`HELD` in keyboard.rs): a
   // shortcut, a modifier alone, one with the pointer, or keys in turn
-  const POINTER = { Drag: "Drag", Click: "Click", DoubleClick: "Double-click" };
+  const POINTER = { Drag: "拖动", Click: "点击", DoubleClick: "双击" };
   const formatHeld = (keys) =>
     keys
       .split(" ")
@@ -149,19 +185,19 @@
 
   // What Ligma's own do
   const LIGMA_INFO = {
-    "new-tab": "Opens a new tab on Home, or Figma's files",
-    "close-tab": "Closes the tab you're on, or settings when they have focus",
-    "close-other-tabs": "Closes every tab in the window but the one you're on",
-    "next-tab": "Shows the tab to the right, round to the first after the last",
-    "previous-tab": "Shows the tab to the left, round to the last before the first",
-    home: "Shows the Home tab",
-    "last-tab": "Shows the window's last tab",
-    "reload-tab": "Loads the tab you're on again",
-    "pin-tab": "Pins the tab you're on to the left, or unpins it",
-    "copy-link": "Copies the link to the tab's file",
-    "open-in-browser": "Opens the tab's file in your web browser",
-    "move-to-new-window": "Moves the tab you're on to a window of its own",
-    settings: "Opens Ligma's settings",
+    "new-tab": "在主页或 Figma 文件列表打开新标签页",
+    "close-tab": "关闭当前标签页，或在设置窗口聚焦时关闭设置",
+    "close-other-tabs": "关闭当前窗口中除当前标签页外的所有标签页",
+    "next-tab": "切换到右侧标签页，到达末尾时循环到第一个",
+    "previous-tab": "切换到左侧标签页，到达开头时循环到最后一个",
+    home: "切换到主页标签页",
+    "last-tab": "切换到当前窗口的最后一个标签页",
+    "reload-tab": "重新加载当前标签页",
+    "pin-tab": "将当前标签页固定到左侧或取消固定",
+    "copy-link": "复制当前标签页文件的链接",
+    "open-in-browser": "在浏览器中打开当前标签页的文件",
+    "move-to-new-window": "将当前标签页移至新窗口",
+    settings: "打开 Pigma 设置",
   };
   // What Figma knows of an action (`describe` in keyboard.rs): where it is
   // in its menus, what else Actions search finds it by, and whether it
@@ -176,13 +212,12 @@
   const whereIs = (menu) => {
     if (!menu?.length) return null;
     const [top, ...under] = menu;
-    return under.length ? `In the ${top} menu, under ${under.join(", then ")}` : `In the ${top} menu`;
+    return under.length ? `位于「${top}」菜单 → ${under.join(" → ")}` : `位于「${top}」菜单`;
   };
   // As "Also called keep overlap or pathfinder intersect"
   const calledAlso = (words) => {
     if (!words?.length) return null;
-    const list = words.length > 1 ? `${words.slice(0, -1).join(", ")} or ${words.at(-1)}` : words[0];
-    return `Also called ${list}`;
+    return `又称：${words.join("、")}`;
   };
   // What `key` is, or null where neither Ligma nor Figma says: for its row,
   // one plain sentence, what else Figma calls it where it does, as that
@@ -191,12 +226,12 @@
   const detail = (key, { full = false } = {}) => {
     if (key.startsWith(LIGMA)) {
       const id = key.slice(LIGMA.length);
-      return LIGMA_INFO[id] ?? (/^tab-\d$/.test(id) ? `Shows the window's tab ${id.slice(4)}, if it has one` : null);
+      return LIGMA_INFO[id] ?? (/^tab-\d$/.test(id) ? `切换到窗口中的第 ${id.slice(4)} 个标签页` : null);
     }
     const info = infoOf(key);
     if (!full) return calledAlso(info?.also?.slice(0, 2)) ?? whereIs(info?.menu);
-    const sentences = [whereIs(info?.menu), calledAlso(info?.also), info?.edit ? "Only in files you can edit" : null].filter(Boolean);
-    return sentences.length > 1 ? `${sentences.join(". ")}.` : sentences[0] ?? null;
+    const sentences = [whereIs(info?.menu), calledAlso(info?.also), info?.edit ? "仅适用于可编辑文件" : null].filter(Boolean);
+    return sentences.length > 1 ? `${sentences.join("。")}。` : sentences[0] ?? null;
   };
 
   // Every action in play, Ligma's first, each with its section
@@ -271,7 +306,7 @@
   // The modifiers held so far, in the key being recorded
   const showHeld = (event) => {
     held = heldText(event);
-    for (const live of panel.querySelectorAll(".kb-recorder .kb-held, #kb-keys-chip.listening")) live.textContent = held || "Press keys";
+    for (const live of panel.querySelectorAll(".kb-recorder .kb-held, #kb-keys-chip.listening")) live.textContent = held || "请按键";
   };
   function startRecording(key, index = null) {
     if (!recording) invoke("set_keyboard_recording", { on: true });
@@ -286,18 +321,18 @@
     invoke("set_keyboard_recording", { on: false });
     if (redraw) render({ focus: "row" });
   }
-  const ligmaNeeds = macos ? "⌃, ⌥ or ⌘, or a function key" : "Ctrl, Alt or a function key";
+  const ligmaNeeds = macos ? "⌃、⌥、⌘ 或功能键" : "Ctrl、Alt 或功能键";
   function recorded(event) {
     const combo = comboOf(event);
     const { key, index } = recording;
     stopRecording(false);
-    const reserved = RESERVED[combo] ?? (windows && event.metaKey ? "belongs to Windows" : null);
+    const reserved = RESERVED[combo] ?? (windows && event.metaKey ? "为 Windows 系统保留快捷键" : null);
     if (reserved) {
-      note = { key, kind: "error", text: `${format(combo)} ${reserved}, so it can't run anything else` };
+      note = { key, kind: "error", text: `${format(combo)} ${reserved}，无法用于其他操作` };
       return render({ focus: "row" });
     }
     if (key.startsWith(LIGMA) && !/(^|\+)(Control|Alt|Meta)\+/.test(combo) && !/^(Shift\+)?F\d+$/.test(combo)) {
-      note = { key, kind: "error", text: `Ligma's shortcuts need ${ligmaNeeds}, so they don't take keys that type` };
+      note = { key, kind: "error", text: `Pigma 快捷键需要包含 ${ligmaNeeds}，以免与输入按键冲突` };
       return render({ focus: "row" });
     }
     if (index != null && bindings(key)[index] === combo) return render({ focus: "row" });
@@ -401,8 +436,8 @@
     title.append(node("span", { textContent: action.label }));
     if (isChanged) {
       const dot = node("span", { className: "kb-dot" });
-      dot.title = "Changed";
-      dot.setAttribute("aria-label", "Changed");
+      dot.title = "已修改";
+      dot.setAttribute("aria-label", "已修改");
       title.append(dot);
     }
     name.append(title);
@@ -413,10 +448,10 @@
       name.append(line);
     }
     const keys = node("div", { className: "kb-keys" });
-    if (action.when) keys.append(node("span", { className: "kb-when", textContent: action.when }));
+    if (action.when) keys.append(node("span", { className: "kb-when", textContent: whenLabel(action.when) }));
     for (const text of action.fixed ?? action.held?.map(formatHeld) ?? []) {
       const cap = node("span", { className: "keycap fixed", textContent: text });
-      cap.title = "Figma's own, which can't be changed";
+      cap.title = "Figma 内置快捷键，无法修改";
       keys.append(cap);
     }
     const editable = !action.fixed && action.runnable !== false;
@@ -428,10 +463,10 @@
       const change = node("button", { className: "keycap-key", type: "button", textContent: text });
       const sharing = usersOf(combo, key).map((other) => other.label);
       cap.classList.toggle("shared", sharing.length > 0);
-      change.title = sharing.length ? `Change. Also runs ${sharing.join(", ")}` : "Change";
-      change.setAttribute("aria-label", sharing.length ? `${text}, also runs ${sharing.join(", ")}, change` : `${text}, change`);
+      change.title = sharing.length ? `修改（同时触发 ${sharing.join("、")}）` : "修改";
+      change.setAttribute("aria-label", sharing.length ? `${text}，同时触发 ${sharing.join("、")}，修改` : `${text}，修改`);
       change.addEventListener("click", () => startRecording(key, index));
-      cap.append(change, button("keycap-remove", `Remove ${text}`, ICONS.remove, () => {
+      cap.append(change, button("keycap-remove", `移除 ${text}`, ICONS.remove, () => {
         note = null;
         setBindings(key, list.filter((_, at) => at !== index));
       }));
@@ -440,10 +475,10 @@
     if (recording?.key === key && recording.index == null) keys.append(recorder());
     // Adding and going back to Figma's, each in its own place on every row
     const tools = node("div", { className: "kb-tools" });
-    tools.append(editable ? button("icon-button kb-add", "Add shortcut", ICONS.plus, () => startRecording(key)) : node("span"));
+    tools.append(editable ? button("icon-button kb-add", "添加快捷键", ICONS.plus, () => startRecording(key)) : node("span"));
     if (isChanged) {
-      const was = defaults(key).length ? defaults(key).map(format).join(", ") : "no shortcut";
-      tools.append(button("icon-button kb-reset", `Reset to ${was}`, ICONS.reset, () => {
+      const was = defaults(key).length ? defaults(key).map(format).join("、") : "无快捷键";
+      tools.append(button("icon-button kb-reset", `重置为 ${was}`, ICONS.reset, () => {
         note = null;
         setBindings(key, defaults(key));
       }));
@@ -457,8 +492,8 @@
   function recorder() {
     const el = node("span", { className: "keycap kb-recorder", tabIndex: 0 });
     el.setAttribute("role", "status");
-    el.setAttribute("aria-label", "Press the keys for the shortcut, or Esc to cancel");
-    el.append(node("span", { className: "kb-held", textContent: held || "Press keys" }));
+    el.setAttribute("aria-label", "按下要设置的快捷键，或按 Esc 取消");
+    el.append(node("span", { className: "kb-held", textContent: held || "请按键" }));
     return el;
   }
 
@@ -468,13 +503,13 @@
     el.setAttribute("role", "alert");
     if (note.kind === "error") {
       el.append(node("span", { className: "kb-note-text", textContent: note.text }));
-      el.append(button("button", "Dismiss", "OK", () => dismiss()));
+      el.append(button("button", "关闭", "确定", () => dismiss()));
       return el;
     }
     const names = note.others.map((other) => other.label);
-    const list = names.length > 2 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join(" and ");
+    const list = names.join("、");
     const keys = format(note.combo);
-    el.append(node("span", { className: "kb-note-text", textContent: `${keys} is already ${list}` }));
+    el.append(node("span", { className: "kb-note-text", textContent: `${keys} 已被 ${list} 占用` }));
     // What each of them is, so it's clear what giving the keys up loses
     const clash = node("ul", { className: "kb-clash" });
     for (const other of note.others) {
@@ -493,25 +528,25 @@
     const shareable = !note.key.startsWith(LIGMA) && note.others.every((other) => !other.key.startsWith(LIGMA));
     const fixed = note.others.filter((other) => builtInKeys(other).includes(note.combo));
     const movable = note.others.filter((other) => !fixed.includes(other));
-    const join = (items) => (items.length > 2 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items.join(" and "));
+    const join = (items) => items.join("、");
     const movableList = join(movable.map((other) => other.label));
     const fixedText = fixed.length
-      ? `Figma keeps ${keys} for ${join(fixed.map((other) => (other.when ? `${other.label} ${other.when}` : other.label)))}`
+      ? `Figma 将 ${keys} 保留用于 ${join(fixed.map((other) => (other.when ? `${other.label}（${whenLabel(other.when)}）` : other.label)))}`
       : null;
     const count = note.others.length + 1;
-    const replaceText = movable.length ? `Replace takes ${keys} off ${movableList}.` : null;
+    const replaceText = movable.length ? `替换将从 ${movableList} 移除 ${keys}。` : null;
     const hint = shareable
-      ? [fixedText ? `${fixedText}, which still runs too.` : null, `Keep Both runs ${count === 2 ? "both" : `all ${count}`} on ${keys}.`, replaceText]
+      ? [fixedText ? `${fixedText}，它仍会同时生效。` : null, `保留两者将使这 ${count} 项操作同时响应 ${keys}。`, replaceText]
       : [
-          "Ligma's shortcuts take keys before Figma sees them, so they can't share them.",
-          fixedText ? `${fixedText}, which stops while ${keys} is Ligma's.` : null,
+          "Pigma 快捷键会先于 Figma 拦截按键，因此无法共享。",
+          fixedText ? `${fixedText}，在 ${keys} 归 Pigma 使用期间将暂停生效。` : null,
           replaceText,
         ];
-    el.append(node("span", { className: "hint", textContent: hint.filter(Boolean).join(" ") }));
+    el.append(node("span", { className: "hint", textContent: hint.filter(Boolean).join("") }));
     const buttons = node("span", { className: "buttons" });
-    buttons.append(button("button", "Cancel", "Cancel", () => dismiss()));
+    buttons.append(button("button", "取消", "取消", () => dismiss()));
     if (shareable) {
-      buttons.append(button("button kb-keep", `Keep ${keys} on ${list} too`, "Keep Both", () => {
+      buttons.append(button("button kb-keep", `同时保留 ${list} 的 ${keys}`, "保留两者", () => {
         const { key, index, combo } = note;
         dismiss(false);
         apply(key, index, combo);
@@ -519,8 +554,8 @@
     }
     // Nothing to take the keys off when only Figma's built-in ones have them
     if (!shareable || movable.length) {
-      const replace = node("button", { className: "button primary kb-replace", type: "button", textContent: movable.length ? "Replace" : "Use Anyway" });
-      replace.title = movable.length ? `Take ${keys} off ${movableList}` : `Put ${keys} on ${labelOf(note.key)}`;
+      const replace = node("button", { className: "button primary kb-replace", type: "button", textContent: movable.length ? "替换" : "仍要使用" });
+      replace.title = movable.length ? `从 ${movableList} 移除 ${keys}` : `将 ${keys} 分配给 ${labelOf(note.key)}`;
       replace.addEventListener("click", () => {
         const { key, index, combo } = note;
         dismiss(false);
@@ -545,7 +580,7 @@
     const terms = fold(filter.value).split(/\s+/).filter(Boolean);
     if (!terms.length) return true;
     const own = (action.fixed ?? action.held?.map(formatHeld) ?? []).join(" ");
-    const text = fold(`${action.label} ${action.key} ${action.section} ${bindings(action.key).map(format).join(" ")} ${own} ${action.when ?? ""} ${detail(action.key, { full: true }) ?? ""}`);
+    const text = fold(`${action.label} ${action.key} ${action.section} ${sectionLabel(action.section)} ${bindings(action.key).map(format).join(" ")} ${own} ${action.when ?? ""} ${whenLabel(action.when)} ${detail(action.key, { full: true }) ?? ""}`);
     return terms.every((term) => text.includes(term));
   };
 
@@ -576,24 +611,24 @@
         const open = moreOpen || filtering || changedOnly;
         const head = node("button", { className: "kb-more", type: "button" }, ICONS.chevron);
         head.setAttribute("aria-expanded", open);
-        head.append(node("span", { textContent: "More actions" }), node("span", { className: "count", textContent: items.length }));
+        head.append(node("span", { textContent: sectionLabel("More actions") }), node("span", { className: "count", textContent: items.length }));
         head.addEventListener("click", () => {
           moreOpen = !moreOpen;
           render();
         });
         section.append(head);
-        if (!filtering && !changedOnly) section.append(node("div", { className: "section-hint hint", textContent: "Figma's actions with no shortcut of their own" }));
+        if (!filtering && !changedOnly) section.append(node("div", { className: "section-hint hint", textContent: "暂无默认快捷键的 Figma 操作" }));
         if (open) for (const action of items) section.append(...row(action));
       } else {
-        section.append(node("h2", { textContent: name === "Ligma" ? "Ligma" : name }));
-        if (name === "Ligma") section.append(node("div", { className: "section-hint hint", textContent: "Ligma's own, for tabs and windows, wherever you are in it" }));
+        section.append(node("h2", { textContent: sectionLabel(name) }));
+        if (name === "Ligma") section.append(node("div", { className: "section-hint hint", textContent: "Pigma 专属快捷键，用于标签页与窗口操作，全局生效" }));
         for (const action of items) section.append(...row(action));
       }
       sections.push(section);
     }
     if (!sections.length) {
       const empty = node("div", { className: "kb-empty" });
-      empty.append(node("div", { className: "title", textContent: byKeys?.combo ? `Nothing runs on ${format(byKeys.combo)}` : changedOnly && !filtering ? "No shortcuts changed yet" : `No shortcuts match “${filter.value.trim()}”` }));
+      empty.append(node("div", { className: "title", textContent: byKeys?.combo ? `没有操作使用 ${format(byKeys.combo)}` : changedOnly && !filtering ? "尚未修改任何快捷键" : `没有匹配“${filter.value.trim()}”的快捷键` }));
       sections.push(empty);
     }
     if (!catalog()) sections.unshift(missing());
@@ -619,10 +654,10 @@
     const el = node("div", { className: "kb-missing" });
     const name = EDITORS.find(([id]) => id === editor)?.[1];
     el.append(
-      node("div", { className: "title", textContent: name ? `Open a ${name} file to change its shortcuts` : "Open a Figma file to change its shortcuts" }),
-      node("div", { className: "hint", textContent: "Ligma reads Figma's shortcuts from the file and keeps them here. Design, FigJam and Slides each have their own." }),
+      node("div", { className: "title", textContent: name ? `打开一个 ${name} 文件以修改其快捷键` : "打开一个 Figma 文件以修改其快捷键" }),
+      node("div", { className: "hint", textContent: "Pigma 会从打开的文件中读取 Figma 快捷键并缓存在此处。Figma Design、FigJam 和 Figma Slides 各有独立的快捷键。" }),
     );
-    const again = node("button", { className: "button", type: "button", textContent: "Check Again" });
+    const again = node("button", { className: "button", type: "button", textContent: "重新检查" });
     again.addEventListener("click", load);
     el.append(again);
     return el;
@@ -631,7 +666,7 @@
   // The bar above the list: the editor, the filter, how many are changed
   function showBar() {
     const known = EDITORS.filter(([id]) => data.editors[id]);
-    const options = known.length ? known : [["", "No file yet"]];
+    const options = known.length ? known : [["", "暂无文件"]];
     editorButton.dataset.options = JSON.stringify(options);
     editorButton.disabled = !known.length;
     editorButton.querySelector(".picker-label").textContent = options.find(([id]) => id === (editor ?? ""))?.[1] ?? options[0][1];
@@ -645,7 +680,7 @@
     filter.parentElement.classList.toggle("keys", !!byKeys);
     $("kb-keys-chip").hidden = !byKeys;
     $("kb-keys-chip").classList.toggle("listening", !!byKeys?.listening);
-    $("kb-keys-chip").textContent = byKeys?.listening ? held || "Press keys" : byKeys ? format(byKeys.combo) : "";
+    $("kb-keys-chip").textContent = byKeys?.listening ? held || "请按键" : byKeys ? format(byKeys.combo) : "";
     filter.hidden = !!byKeys;
     $("kb-filter-clear").hidden = !filter.value && !byKeys;
     const current = catalog();
@@ -655,8 +690,8 @@
       const editorName = EDITORS.find(([id]) => id === editor)?.[1] ?? "Figma";
       const live = data.open.includes(editor);
       status.textContent = live
-        ? `${editorName}'s shortcuts, read from a file open now. A change applies in every editor with the action.`
-        : `${editorName}'s shortcuts, read from the last ${editorName} file opened. A change applies in every editor with the action.`;
+        ? `当前已打开的 ${editorName} 文件的快捷键。修改将同步应用到所有包含该操作的编辑器。`
+        : `上次打开的 ${editorName} 文件的快捷键。修改将同步应用到所有包含该操作的编辑器。`;
     }
   }
 
@@ -763,17 +798,17 @@
   resetAll.addEventListener("click", () => {
     if (!resetAll.classList.contains("confirm")) {
       resetAll.classList.add("confirm");
-      resetAll.textContent = "Reset All Shortcuts?";
+      resetAll.textContent = "确认重置全部快捷键？";
       clearTimeout(confirmTimer);
       confirmTimer = setTimeout(() => {
         resetAll.classList.remove("confirm");
-        resetAll.textContent = "Reset All";
+        resetAll.textContent = "全部重置";
       }, 4000);
       return;
     }
     clearTimeout(confirmTimer);
     resetAll.classList.remove("confirm");
-    resetAll.textContent = "Reset All";
+    resetAll.textContent = "全部重置";
     note = null;
     changedOnly = false;
     save(undefined, { keyboardShortcuts: {} });

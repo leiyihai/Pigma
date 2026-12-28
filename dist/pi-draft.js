@@ -155,7 +155,7 @@ const addDocumentEntry = ({ file, name, size, ext, mimeType, dataBase64 = null }
     return false;
   }
   const displayName = name || file?.name || `附件.${ext || 'txt'}`;
-  const badgeText = (ext || 'FILE').toUpperCase().slice(0, 6);
+  const badgeText = (ext || '文件').toUpperCase().slice(0, 6);
   const item = document.createElement('li');
   item.className = 'pi-file-chip';
   item.dataset.attachmentKind = 'file';

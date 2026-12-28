@@ -6,11 +6,11 @@
 // (assets/Ligma.icon), drawn from dist/app-icon-*.png instead
 
 const LIGMA_APP_ICON_COLLECTIONS = [
-  { id: "colorways", name: "Colorways" },
-  { id: "materials", name: "Materials" },
-  { id: "graphic", name: "Graphic" },
-  { id: "playful", name: "Playful" },
-  { id: "seasonal", name: "Seasonal" },
+  { id: "colorways", name: "配色" },
+  { id: "materials", name: "材质" },
+  { id: "graphic", name: "图形" },
+  { id: "playful", name: "趣味" },
+  { id: "seasonal", name: "季节" },
 ];
 
 // A superellipse `radius` from the middle, close to the system's own icon
@@ -188,13 +188,13 @@ const LIGMA_SMILEY = [
 ];
 
 const LIGMA_APP_ICONS = [
-  { id: "ligma", name: "Ligma", collection: "colorways" },
+  { id: "ligma", name: "Pigma", collection: "colorways" },
 
   // Colorways
   {
     // Windows only: macOS already shows Ligma's own icon dark when the
     // system's icon style is dark
-    id: "ligma-dark", name: "Ligma Dark", collection: "colorways", windowsOnly: true,
+    id: "ligma-dark", name: "Pigma 暗色", collection: "colorways", windowsOnly: true,
     art() {
       // Ligma's own icon on a dark tile, as Figma's dark icon is
       const { fill, linear, shadow, parts } = ligmaSvg;
@@ -208,22 +208,22 @@ const LIGMA_APP_ICONS = [
       };
     },
   },
-  { id: "onyx", name: "Onyx", collection: "colorways", art: ligmaColorway([[0, "#2c2c31"], [1, "#0b0b0d"]], ["#ffffff", "#d0d0d6", "#94949c", "#ffffff"], 0.5) },
-  { id: "ink", name: "Ink", collection: "colorways", art: ligmaColorway([[0, "#fcf9f2"], [1, "#ece5d6"]], ["#151515", "#3d3d3d", "#6f6f6f", "#151515"], 0.14) },
-  { id: "slate", name: "Slate", collection: "colorways", art: ligmaColorway([[0, "#5d6d82"], [1, "#2d3747"]], ["#eef3f8", "#bccada", "#8fa3ba", "#ffc94d"], 0.35) },
-  { id: "pastel", name: "Pastel", collection: "colorways", art: ligmaColorway([[0, "#fffaf2"], [1, "#f3e9ff"]], ["#72dda5", "#ff98a9", "#bea2ff", "#86d3ff"], 0.12) },
-  { id: "blush", name: "Blush", collection: "colorways", art: ligmaColorway([[0, "#ffe9ee"], [1, "#ffc6d3"]], ["#e8577d", "#c42d5a", "#8f1740", "#e8577d"], 0.16) },
-  { id: "sunset", name: "Sunset", collection: "colorways", art: ligmaColorway([[0, "#ffb347"], [0.5, "#ff5e62"], [1, "#9a3cff"]], ["#fff4d6", "#ffd6a3", "#ffc0da", "#ffe14d"], 0.22) },
-  { id: "tangerine", name: "Tangerine", collection: "colorways", art: ligmaColorway([[0, "#ffa040"], [1, "#ff5a1f"]], ["#ffffff", "#ffe0c7", "#ffc296", "#ffffff"], 0.24) },
-  { id: "citrus", name: "Citrus", collection: "colorways", art: ligmaColorway([[0, "#fffbea"], [1, "#ffefb8"]], ["#74c83a", "#ff4d6d", "#ff8c1a", "#ffc400"], 0.16) },
-  { id: "retro", name: "Retro", collection: "colorways", art: ligmaColorway([[0, "#f6e7c8"], [1, "#ead2a4"]], ["#e8a33d", "#d9622b", "#9b3b22", "#2f6f6a"], 0.18) },
-  { id: "matcha", name: "Matcha", collection: "colorways", art: ligmaColorway([[0, "#d5e6bd"], [1, "#a9c98c"]], ["#3e6b2a", "#5a8a3c", "#7ea85c", "#fdfbe9"], 0.18) },
-  { id: "forest", name: "Forest", collection: "colorways", art: ligmaColorway([[0, "#1f5c45"], [1, "#09271d"]], ["#b5e48c", "#f4a259", "#74c69d", "#f1faee"], 0.4) },
-  { id: "tide", name: "Tide", collection: "colorways", art: ligmaColorway([[0, "#167dd6"], [1, "#0a2b5e"]], ["#7df9ff", "#3ac7ff", "#93a9ff", "#e9fdff"], 0.35) },
-  { id: "cobalt", name: "Cobalt", collection: "colorways", art: ligmaColorway([[0, "#3a86ff"], [1, "#1446d8"]], ["#ffffff", "#d6e4ff", "#a9c4ff", "#ffffff"], 0.28) },
-  { id: "ultraviolet", name: "Ultraviolet", collection: "colorways", art: ligmaColorway([[0, "#3d108f"], [1, "#11032b"]], ["#ff5cdb", "#c24cff", "#7b5cff", "#2bf0ff"], 0.45) },
+  { id: "onyx", name: "曜石", collection: "colorways", art: ligmaColorway([[0, "#2c2c31"], [1, "#0b0b0d"]], ["#ffffff", "#d0d0d6", "#94949c", "#ffffff"], 0.5) },
+  { id: "ink", name: "水墨", collection: "colorways", art: ligmaColorway([[0, "#fcf9f2"], [1, "#ece5d6"]], ["#151515", "#3d3d3d", "#6f6f6f", "#151515"], 0.14) },
+  { id: "slate", name: "石板", collection: "colorways", art: ligmaColorway([[0, "#5d6d82"], [1, "#2d3747"]], ["#eef3f8", "#bccada", "#8fa3ba", "#ffc94d"], 0.35) },
+  { id: "pastel", name: "粉彩", collection: "colorways", art: ligmaColorway([[0, "#fffaf2"], [1, "#f3e9ff"]], ["#72dda5", "#ff98a9", "#bea2ff", "#86d3ff"], 0.12) },
+  { id: "blush", name: "绯红", collection: "colorways", art: ligmaColorway([[0, "#ffe9ee"], [1, "#ffc6d3"]], ["#e8577d", "#c42d5a", "#8f1740", "#e8577d"], 0.16) },
+  { id: "sunset", name: "日落", collection: "colorways", art: ligmaColorway([[0, "#ffb347"], [0.5, "#ff5e62"], [1, "#9a3cff"]], ["#fff4d6", "#ffd6a3", "#ffc0da", "#ffe14d"], 0.22) },
+  { id: "tangerine", name: "蜜橘", collection: "colorways", art: ligmaColorway([[0, "#ffa040"], [1, "#ff5a1f"]], ["#ffffff", "#ffe0c7", "#ffc296", "#ffffff"], 0.24) },
+  { id: "citrus", name: "柑橘", collection: "colorways", art: ligmaColorway([[0, "#fffbea"], [1, "#ffefb8"]], ["#74c83a", "#ff4d6d", "#ff8c1a", "#ffc400"], 0.16) },
+  { id: "retro", name: "复古", collection: "colorways", art: ligmaColorway([[0, "#f6e7c8"], [1, "#ead2a4"]], ["#e8a33d", "#d9622b", "#9b3b22", "#2f6f6a"], 0.18) },
+  { id: "matcha", name: "抹茶", collection: "colorways", art: ligmaColorway([[0, "#d5e6bd"], [1, "#a9c98c"]], ["#3e6b2a", "#5a8a3c", "#7ea85c", "#fdfbe9"], 0.18) },
+  { id: "forest", name: "森林", collection: "colorways", art: ligmaColorway([[0, "#1f5c45"], [1, "#09271d"]], ["#b5e48c", "#f4a259", "#74c69d", "#f1faee"], 0.4) },
+  { id: "tide", name: "潮汐", collection: "colorways", art: ligmaColorway([[0, "#167dd6"], [1, "#0a2b5e"]], ["#7df9ff", "#3ac7ff", "#93a9ff", "#e9fdff"], 0.35) },
+  { id: "cobalt", name: "钴蓝", collection: "colorways", art: ligmaColorway([[0, "#3a86ff"], [1, "#1446d8"]], ["#ffffff", "#d6e4ff", "#a9c4ff", "#ffffff"], 0.28) },
+  { id: "ultraviolet", name: "紫外", collection: "colorways", art: ligmaColorway([[0, "#3d108f"], [1, "#11032b"]], ["#ff5cdb", "#c24cff", "#7b5cff", "#2bf0ff"], 0.45) },
   {
-    id: "prism", name: "Prism", collection: "colorways",
+    id: "prism", name: "棱镜", collection: "colorways",
     art() {
       // One spectrum running through the whole logo, on near black
       const { fill, linear, radial, blur, parts } = ligmaSvg;
@@ -238,16 +238,16 @@ const LIGMA_APP_ICONS = [
       };
     },
   },
-  { id: "mocha", name: "Mocha", collection: "colorways", art: ligmaColorway([[0, "#5c3d2c"], [1, "#2a1911"]], ["#f5e3c8", "#d8b38c", "#b07f58", "#fff8ec"], 0.45) },
+  { id: "mocha", name: "摩卡", collection: "colorways", art: ligmaColorway([[0, "#5c3d2c"], [1, "#2a1911"]], ["#f5e3c8", "#d8b38c", "#b07f58", "#fff8ec"], 0.45) },
 
   {
     // Glossy ice blue, like the crest of a wave
-    id: "glacier", name: "Glacier", collection: "colorways",
+    id: "glacier", name: "冰川", collection: "colorways",
     art: ligmaGradientParts("#121320", ligmaWave([[0, "#fff"], [0.263, "#58ffff"], [0.491, "#3ee8ff"], [1, "#0066ff"]])),
   },
   {
     // A different run of the spectrum through each part
-    id: "chroma", name: "Chroma", collection: "colorways",
+    id: "chroma", name: "炫彩", collection: "colorways",
     art: ligmaGradientParts("#16121d", [
       [[[0, "#f30000"], [0.087, "#f30000"], [0.263, "#fa6b05"], [0.491, "#ffd900"], [1, "#00ff26"]], [364.5, 187.5, 512, 415]],
       [[[0, "#00ffcc"], [0.263, "#0066ff"], [0.567, "#7300ff"], [1, "#ea00ff"]], [301.5, 451, 546, 595]],
@@ -256,15 +256,15 @@ const LIGMA_APP_ICONS = [
     ]),
   },
   {
-    id: "petal", name: "Petal", collection: "colorways",
+    id: "petal", name: "花瓣", collection: "colorways",
     art: ligmaGradientParts("#17060b", ligmaWave([[0, "#fff"], [0.263, "#ff58cd"], [0.491, "#ff3e3e"], [1, "#760000"]])),
   },
-  { id: "sherbet", name: "Sherbet", collection: "colorways", art: ligmaFlat("#24202f", ["#ff6363", "#99e4ff", "#b8f57c", "#ffe683"]) },
-  { id: "lullaby", name: "Lullaby", collection: "colorways", art: ligmaFlat("#24202f", ["#b8f57c", "#ff6363", "#b783ff", "#99e4ff"]) },
+  { id: "sherbet", name: "雪葩", collection: "colorways", art: ligmaFlat("#24202f", ["#ff6363", "#99e4ff", "#b8f57c", "#ffe683"]) },
+  { id: "lullaby", name: "摇篮曲", collection: "colorways", art: ligmaFlat("#24202f", ["#b8f57c", "#ff6363", "#b783ff", "#99e4ff"]) },
 
   // Materials
   {
-    id: "frosted", name: "Frosted", collection: "materials",
+    id: "frosted", name: "磨砂", collection: "materials",
     art() {
       const { fill, blur, clips, parts, linear } = ligmaSvg;
       const blobs = `<circle cx="290" cy="250" r="270" fill="#00CF66"/><circle cx="800" cy="320" r="250" fill="#00BAFF"/><circle cx="770" cy="820" r="290" fill="#904BFF"/><circle cx="240" cy="830" r="240" fill="#FF0026"/>`;
@@ -279,7 +279,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "chrome", name: "Chrome", collection: "materials",
+    id: "chrome", name: "镀铬", collection: "materials",
     art() {
       const { fill, radial, linear, shadow, parts } = ligmaSvg;
       return {
@@ -294,7 +294,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "clay", name: "Clay", collection: "materials",
+    id: "clay", name: "黏土", collection: "materials",
     art() {
       const { fill, radial, shadow, shrink } = ligmaSvg;
       const colors = ["#3fcf85", "#ff6a5c", "#9a7bff", "#46b4ff"];
@@ -309,7 +309,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "paper", name: "Paper", collection: "materials",
+    id: "paper", name: "剪纸", collection: "materials",
     art() {
       const { fill, grain, shadow, shrink } = ligmaSvg;
       const colors = ["#3bab78", "#e3464b", "#8a69d6", "#3a9dd6"];
@@ -326,7 +326,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "enamel", name: "Enamel", collection: "materials",
+    id: "enamel", name: "珐琅", collection: "materials",
     art() {
       const { fill, linear, shadow, parts } = ligmaSvg;
       const twill = `<filter id="twill" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="0.9 0.05" numOctaves="2" seed="2"/><feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .5 -.12"/></filter>`;
@@ -341,7 +341,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "gilded", name: "Gilded", collection: "materials",
+    id: "gilded", name: "鎏金", collection: "materials",
     art() {
       const { fill, radial, shadow, clips } = ligmaSvg;
       return {
@@ -355,7 +355,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "walnut", name: "Walnut", collection: "materials",
+    id: "walnut", name: "胡桃木", collection: "materials",
     art() {
       const { clips, parts } = ligmaSvg;
       const wood = (id, rows, seed) => `<filter id="${id}" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="0.003 0.07" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="${rows}"/></filter>`;
@@ -371,7 +371,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "marble", name: "Marble", collection: "materials",
+    id: "marble", name: "大理石", collection: "materials",
     art() {
       const { clips, linear, shadow, parts } = ligmaSvg;
       // Mostly `base`, with a thin band of `vein` where the noise crosses the middle
@@ -391,7 +391,7 @@ const LIGMA_APP_ICONS = [
 
   // Graphic
   {
-    id: "neon", name: "Neon", collection: "graphic",
+    id: "neon", name: "霓虹", collection: "graphic",
     art() {
       const { fill, radial, blur, shrink } = ligmaSvg;
       const colors = ["#3dff8f", "#ff2e63", "#b54bff", "#2ee6ff"];
@@ -407,7 +407,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "blueprint", name: "Blueprint", collection: "graphic",
+    id: "blueprint", name: "蓝图", collection: "graphic",
     art() {
       const { fill, linear, parts } = ligmaSvg;
       const g = LIGMA_G;
@@ -429,7 +429,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "pixel", name: "Pixel", collection: "graphic",
+    id: "pixel", name: "像素", collection: "graphic",
     art() {
       const { fill, mix } = ligmaSvg;
       const g = LIGMA_G;
@@ -462,7 +462,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "riso", name: "Riso", collection: "graphic",
+    id: "riso", name: "孔版印刷", collection: "graphic",
     art() {
       const { fill, grain, clips } = ligmaSvg;
       const g = LIGMA_G;
@@ -480,7 +480,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "terminal", name: "Terminal", collection: "graphic",
+    id: "terminal", name: "终端", collection: "graphic",
     art() {
       const { fill, radial, blur, parts } = ligmaSvg;
       const green = "#3bff74";
@@ -497,7 +497,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "selected", name: "Selected", collection: "graphic",
+    id: "selected", name: "选框", collection: "graphic",
     art() {
       const { fill, parts, shadow } = ligmaSvg;
       const g = LIGMA_G;
@@ -519,7 +519,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "sticker", name: "Sticker", collection: "graphic",
+    id: "sticker", name: "贴纸", collection: "graphic",
     art() {
       const { fill, linear, shadow, parts, clips } = ligmaSvg;
       const stripes = `<pattern id="stripes" width="48" height="48" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)"><rect width="22" height="48" fill="#fff" fill-opacity=".16"/></pattern>`;
@@ -533,7 +533,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "bauhaus", name: "Bauhaus", collection: "graphic",
+    id: "bauhaus", name: "包豪斯", collection: "graphic",
     art() {
       const { fill, grain, parts } = ligmaSvg;
       const g = LIGMA_G;
@@ -549,7 +549,7 @@ const LIGMA_APP_ICONS = [
   },
 
   {
-    id: "scribe", name: "Scribe", collection: "graphic",
+    id: "scribe", name: "钢笔", collection: "graphic",
     art() {
       // The logo's outline in pen, its line swelling and thinning, on cream
       const { fill, linear, clips } = ligmaSvg;
@@ -560,7 +560,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "interface", name: "Interface", collection: "graphic",
+    id: "interface", name: "线框", collection: "graphic",
     art() {
       // The logo as a white outline, like an icon in a toolbar
       const { fill, clips } = ligmaSvg;
@@ -573,7 +573,7 @@ const LIGMA_APP_ICONS = [
 
   // Playful
   {
-    id: "candy", name: "Candy", collection: "playful",
+    id: "candy", name: "糖果", collection: "playful",
     art() {
       const { fill, linear, shadow, clips, rand, mix } = ligmaSvg;
       const g = LIGMA_G;
@@ -600,7 +600,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "holo", name: "Holo", collection: "playful",
+    id: "holo", name: "全息", collection: "playful",
     art() {
       const { fill, parts, blur } = ligmaSvg;
       // Holographic foil: silvery ice in the middle, with the color pooling
@@ -624,7 +624,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "cosmos", name: "Cosmos", collection: "playful",
+    id: "cosmos", name: "宇宙", collection: "playful",
     art() {
       const { fill, radial, blur, rand, shadow } = ligmaSvg;
       const g = LIGMA_G;
@@ -650,7 +650,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "lava", name: "Lava", collection: "playful",
+    id: "lava", name: "熔岩", collection: "playful",
     art() {
       const { fill, linear, radial, parts } = ligmaSvg;
       const g = LIGMA_G;
@@ -665,7 +665,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "bricks", name: "Bricks", collection: "playful",
+    id: "bricks", name: "积木", collection: "playful",
     art() {
       const { fill, linear, shadow, mix, shrink } = ligmaSvg;
       const g = LIGMA_G;
@@ -688,7 +688,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "balloon", name: "Balloon", collection: "playful",
+    id: "balloon", name: "气球", collection: "playful",
     art() {
       // Foil party balloons, each block blown up on its own, on strings.
       // Shrunk and stroked round, so their corners puff out
@@ -732,7 +732,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "doodle", name: "Doodle", collection: "playful",
+    id: "doodle", name: "涂鸦", collection: "playful",
     art() {
       // Crayon and pen on a page of a school notebook
       const { fill, parts, mix } = ligmaSvg;
@@ -763,7 +763,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "knit", name: "Knit", collection: "playful",
+    id: "knit", name: "针织", collection: "playful",
     art() {
       // A sweater with the logo knitted into it, each part in its own yarn
       const { fill, linear, mix, clips } = ligmaSvg;
@@ -794,7 +794,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "buddies", name: "Buddies", collection: "playful",
+    id: "buddies", name: "伙伴", collection: "playful",
     art() {
       // The blocks and the dot as four little friends
       const { fill, linear, shadow, parts, scatter } = ligmaSvg;
@@ -827,7 +827,7 @@ const LIGMA_APP_ICONS = [
   },
 
   {
-    id: "ligmerity", name: "Ligmerity", collection: "playful",
+    id: "ligmerity", name: "笑脸", collection: "playful",
     art() {
       // The blocks and the dot as four smiley faces
       const { fill, linear } = ligmaSvg;
@@ -845,7 +845,7 @@ const LIGMA_APP_ICONS = [
 
   // Seasonal
   {
-    id: "fireworks", name: "Fireworks", collection: "seasonal",
+    id: "fireworks", name: "烟花", collection: "seasonal",
     art() {
       // New Year's: a gold logo under bursts of fireworks
       const { fill, radial, blur, scatter, clips, parts, mix } = ligmaSvg;
@@ -880,7 +880,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "sweetheart", name: "Sweetheart", collection: "seasonal",
+    id: "sweetheart", name: "甜心", collection: "seasonal",
     art() {
       // Valentine's Day: the dot turned into a heart, among hearts
       const { fill, linear, shadow, scatter, heart, mix } = ligmaSvg;
@@ -902,7 +902,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "bloom", name: "Bloom", collection: "seasonal",
+    id: "bloom", name: "花开", collection: "seasonal",
     art() {
       // Spring: the dot a flower, with petals drifting by
       const { fill, linear, shadow, scatter } = ligmaSvg;
@@ -926,7 +926,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "pool", name: "Pool", collection: "seasonal",
+    id: "pool", name: "泳池", collection: "seasonal",
     art() {
       const { fill, linear, clips, blur, shrink, mix } = ligmaSvg;
       const g = LIGMA_G;
@@ -947,7 +947,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "harvest", name: "Harvest", collection: "seasonal",
+    id: "harvest", name: "秋收", collection: "seasonal",
     art() {
       // Autumn: the logo in fall colors, leaves coming down around it
       const { fill, linear, shadow, scatter, leaf, parts } = ligmaSvg;
@@ -966,7 +966,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "pumpkin", name: "Pumpkin", collection: "seasonal",
+    id: "pumpkin", name: "南瓜", collection: "seasonal",
     art() {
       const { fill, radial, blur, clips, rand, shadow } = ligmaSvg;
       const g = LIGMA_G;
@@ -991,7 +991,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "festive", name: "Festive", collection: "seasonal",
+    id: "festive", name: "节日", collection: "seasonal",
     art() {
       // The holidays: the blocks wrapped as presents, the dot a bauble and
       // a string of lights overhead
@@ -1033,7 +1033,7 @@ const LIGMA_APP_ICONS = [
     },
   },
   {
-    id: "snowfall", name: "Snowfall", collection: "seasonal",
+    id: "snowfall", name: "落雪", collection: "seasonal",
     art() {
       const { fill, linear, rand, shadow, parts, clips } = ligmaSvg;
       const g = LIGMA_G;

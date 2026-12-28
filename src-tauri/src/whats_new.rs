@@ -118,9 +118,9 @@ pub fn offer(app: &AppHandle) {
     let handle = app.clone();
     crate::prompt::show_releases(
         app,
-        &format!("What's new in Ligma {current}"),
+        &format!("Pigma {current} 更新内容"),
         new,
-        &["All Updates", "Done"],
+        &["所有更新", "完成"],
         move |choice| {
             if choice == Some(0) {
                 if let Err(error) = crate::settings::open_window_at(&handle, Some("whats-new")) {

@@ -153,8 +153,8 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             .or_else(|_| MenuItem::with_id(app, &menu_id, text, true, None::<&str>))
     };
     let tab_items: Vec<MenuItem<tauri::DynRuntime>> = (1..=8)
-        .map(|n| (format!("tab-{n}"), format!("Show Tab {n}")))
-        .chain([("last-tab".to_owned(), "Show Last Tab".to_owned())])
+        .map(|n| (format!("tab-{n}"), format!("显示标签页 {n}")))
+        .chain([("last-tab".to_owned(), "显示最后一个标签页".to_owned())])
         .filter(|(id, _)| keyboard::has_shortcut(id))
         .map(|(id, text)| item(&id, &text))
         .collect::<tauri::Result<_>>()?;
@@ -167,8 +167,8 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         &[
             &PredefinedMenuItem::about(app, None, None)?,
             &PredefinedMenuItem::separator(app)?,
-            &item("settings", "Settings…")?,
-            &MenuItem::with_id(app, "check-for-updates", "Check for Updates…", true, None::<&str>)?,
+            &item("settings", "设置…")?,
+            &MenuItem::with_id(app, "check-for-updates", "检查更新…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::services(app, None)?,
             &PredefinedMenuItem::separator(app)?,
@@ -181,24 +181,24 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     )?;
     let file = Submenu::with_items(
         app,
-        "File",
+        "文件",
         true,
         &[
-            &item("new-tab", "New Tab")?,
-            &item("close-tab", "Close Tab")?,
-            &item("close-other-tabs", "Close Other Tabs")?,
+            &item("new-tab", "新建标签页")?,
+            &item("close-tab", "关闭标签页")?,
+            &item("close-other-tabs", "关闭其他标签页")?,
             &PredefinedMenuItem::separator(app)?,
-            &item("reload-tab", "Reload Tab")?,
-            &item("pin-tab", "Pin or Unpin Tab")?,
-            &item("move-to-new-window", "Move Tab to New Window")?,
+            &item("reload-tab", "重新加载标签页")?,
+            &item("pin-tab", "固定或取消固定标签页")?,
+            &item("move-to-new-window", "将标签页移至新窗口")?,
             &PredefinedMenuItem::separator(app)?,
-            &item("copy-link", "Copy Link to Tab")?,
-            &item("open-in-browser", "Open Tab in Browser")?,
+            &item("copy-link", "复制标签页链接")?,
+            &item("open-in-browser", "在浏览器中打开标签页")?,
         ],
     )?;
     let edit = Submenu::with_items(
         app,
-        "Edit",
+        "编辑",
         true,
         &[
             &PredefinedMenuItem::undo(app, None)?,
@@ -213,20 +213,20 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let (minimize, maximize) = (PredefinedMenuItem::minimize(app, None)?, PredefinedMenuItem::maximize(app, None)?);
     let (separator, next, previous, home) = (
         PredefinedMenuItem::separator(app)?,
-        item("next-tab", "Show Next Tab")?,
-        item("previous-tab", "Show Previous Tab")?,
-        item("home", "Show Home")?,
+        item("next-tab", "显示下一个标签页")?,
+        item("previous-tab", "显示上一个标签页")?,
+        item("home", "显示主页")?,
     );
     let (last_separator, fullscreen) = (PredefinedMenuItem::separator(app)?, PredefinedMenuItem::fullscreen(app, None)?);
     let mut window_items: Vec<&dyn IsMenuItem<tauri::DynRuntime>> = vec![&minimize, &maximize, &separator, &next, &previous, &home];
     window_items.extend(tab_items.iter().map(|item| item as &dyn IsMenuItem<tauri::DynRuntime>));
     window_items.extend([&last_separator as &dyn IsMenuItem<tauri::DynRuntime>, &fullscreen]);
-    let window = Submenu::with_items(app, "Window", true, &window_items)?;
+    let window = Submenu::with_items(app, "窗口", true, &window_items)?;
     let help = Submenu::with_items(
         app,
-        "Help",
+        "帮助",
         true,
-        &[&MenuItem::with_id(app, "report-problem", "Report a Problem…", true, None::<&str>)?],
+        &[&MenuItem::with_id(app, "report-problem", "反馈问题…", true, None::<&str>)?],
     )?;
     Menu::with_items(app, &[&app_menu, &file, &edit, &window, &help])
 }

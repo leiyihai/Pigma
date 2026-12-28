@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Emoji</title>
+<title>表情</title>
 <!-- A file's emoji picker, opened under its tab (see
      src-tauri/src/emoji_picker.rs). The window is exactly the picker: the
      page asks for the tab's emoji with `get_emoji_picker`, reports its size
@@ -172,17 +172,17 @@
   <header>
     <label class="search">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/></svg>
-      <input id="query" type="search" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off" spellcheck="false" aria-controls="grid">
+      <input id="query" type="search" placeholder="搜索表情" aria-label="搜索表情" autocomplete="off" spellcheck="false" aria-controls="grid">
     </label>
-    <button id="remove" class="icon-button" type="button" title="Remove emoji" aria-label="Remove emoji" hidden>
+    <button id="remove" class="icon-button" type="button" title="移除表情" aria-label="移除表情" hidden>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="m4.5 11.5 7-7"/></svg>
     </button>
   </header>
   <div id="list">
-    <div id="grid" role="listbox" aria-label="Emoji" tabindex="-1"><div id="space"></div></div>
+    <div id="grid" role="listbox" aria-label="表情" tabindex="-1"><div id="space"></div></div>
     <h2 id="sticky" aria-hidden="true" hidden></h2>
   </div>
-  <nav id="sections" aria-label="Sections"></nav>
+  <nav id="sections" aria-label="分类"></nav>
 </div>
 <script src="emoji-data.js"></script>
 <script>
@@ -259,6 +259,20 @@
     "Symbols": "❤️",
     "Flags": "🏁",
   };
+  const SECTION_LABELS = {
+    "Recent": "最近使用",
+    "Suggested": "推荐",
+    "Results": "搜索结果",
+    "Smileys & People": "表情与人物",
+    "Animals & Nature": "动物与自然",
+    "Food & Drink": "食物与饮品",
+    "Travel & Places": "旅行与地点",
+    "Activities": "活动",
+    "Objects": "物品",
+    "Symbols": "符号",
+    "Flags": "旗帜",
+  };
+  const sectionLabel = (name) => SECTION_LABELS[name] ?? name;
   // For design files, three rows' worth
   const SUGGESTED = "🎨 ✏️ 📐 🧩 📱 💻 🖥️ 🚀 ✨ 🔥 💡 🧪 📦 🗂️ 📊 🎯 🛠️ 💬 🎬 🌱 ⭐ ❤️ 🏠 🌙".split(" ");
 
@@ -325,7 +339,7 @@
     for (let index = from; index < to; index++) {
       const row = rows[index];
       if (row.head) {
-        html += `<h2>${escape(row.head)}</h2>`;
+        html += `<h2>${escape(sectionLabel(row.head))}</h2>`;
         continue;
       }
       html += '<div class="cells">';
@@ -417,7 +431,10 @@
     if (sticky.hidden !== hidden) sticky.hidden = hidden;
     if (hidden) return;
     const name = rows[heads[at]].head;
-    if (stuck !== name) sticky.textContent = stuck = name;
+    if (stuck !== name) {
+      stuck = name;
+      sticky.textContent = sectionLabel(name);
+    }
     const next = heads[at + 1];
     const push = next == null ? 0 : Math.min(0, rows[next].top - y - HEAD);
     sticky.style.transform = push ? `translateY(${push}px)` : "";
@@ -499,7 +516,7 @@
     }
     build(sections);
     $("list").querySelector(".empty")?.remove();
-    if (!flat.length) $("list").append(Object.assign(document.createElement("p"), { className: "empty", textContent: "No emoji found" }));
+    if (!flat.length) $("list").append(Object.assign(document.createElement("p"), { className: "empty", textContent: "未找到匹配的表情" }));
     // A search's first match is one Enter away
     focused = words.length && flat.length ? 0 : -1;
     marked = undefined;
@@ -551,8 +568,9 @@
   };
 
   for (const [name, icon] of Object.entries(NAV_ICONS)) {
-    const button = Object.assign(document.createElement("button"), { type: "button", textContent: icon, title: name, tabIndex: -1 });
-    button.setAttribute("aria-label", name);
+    const label = sectionLabel(name);
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: icon, title: label, tabIndex: -1 });
+    button.setAttribute("aria-label", label);
     button.dataset.name = name;
     button.addEventListener("click", () => {
       const head = heads.find((row) => rows[row].head === name);
