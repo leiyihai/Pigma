@@ -813,16 +813,17 @@ main {
 
 /* Click-to-zoom image preview lightbox */
 .aui-image-lightbox {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 60;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
   padding: 12px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  outline: none;
 }
 
 .aui-image-lightbox-actions {
@@ -952,6 +953,113 @@ main {
 }
 .pi-slash-option:hover, .pi-slash-option[aria-selected="true"] { background: var(--hover); }
 .pi-slash-empty { padding: 5px 6px; color: var(--text-secondary); font-size: 11px; }
+
+/* Queued follow-up messages tray */
+.pi-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pi-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pi-queue-title {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.pi-queue-clear {
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.pi-queue-clear:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pi-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.pi-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: var(--bg);
+  min-width: 0;
+}
+
+.pi-queue-index {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  color: var(--brand);
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pi-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.pi-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pi-queue-btn {
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.pi-queue-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
 
 .pi-composer-box {
   min-width: 0;
@@ -1136,6 +1244,28 @@ main {
   flex-shrink: 0;
 }
 
+.pi-stop {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--text);
+  color: var(--bg);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pi-stop:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.pi-stop:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .pi-send {
   width: 28px;
   height: 28px;
@@ -1153,7 +1283,8 @@ main {
 .pi-send:hover:not(:disabled) {
   filter: brightness(1.08);
 }
-.pi-send[data-mode="send"]:disabled {
+.pi-send[data-mode="send"]:disabled,
+.pi-send[data-mode="queue"]:disabled {
   background: var(--bg-tertiary, var(--border));
   color: var(--text-tertiary);
   opacity: 0.7;

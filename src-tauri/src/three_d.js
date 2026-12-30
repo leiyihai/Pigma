@@ -4902,7 +4902,11 @@
         if (current.staged && scenes.get(key) === current.scene) scenes.delete(key);
         release(current.scene);
       }
-      if (closing === current && !current.committing) closing = null;
+      if (closing === current && !current.committing) {
+        closing = null;
+        lastLiveScan = 0;
+        lastFullScan = 0;
+      }
     }
     return made;
   };
@@ -7005,7 +7009,7 @@
   const liveSolid = (paint) => paint.type === "SOLID" && paint.color && (paint.blendMode ?? "NORMAL") === "NORMAL";
   const livePaints = (paints) => paints.filter((paint) => paint.visible !== false);
   const liveRgb = ({ color: { r, g, b }, opacity = 1 }) => `rgba(${r * 255}, ${g * 255}, ${b * 255}, ${opacity})`;
-  const liveAxisAligned = ({ absoluteTransform: [[a, c], [b, d]] }) => a > 0 && d > 0 && b === 0 && c === 0;
+  const liveAxisAligned = ({ absoluteTransform: [[a, c], [b, d]] }) => a > 0 && d > 0 && Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4;
   const liveEffects = (node) => (node.effects ?? []).filter((effect) => effect.visible !== false);
   const liveNormalBlend = (node) => !node.isMask && [undefined, "NORMAL", "PASS_THROUGH"].includes(node.blendMode);
   const livePlain = (node) => liveNormalBlend(node) && !liveEffects(node).length;
@@ -7058,7 +7062,8 @@
     const [fill] = fills;
     if (fill.type !== "IMAGE" || fill.imageHash !== settings.hash || fill.scaleMode !== "FILL" || (fill.opacity ?? 1) !== 1
       || (fill.blendMode ?? "NORMAL") !== "NORMAL" || Object.values(fill.filters ?? {}).some((value) => value !== 0)) return null;
-    const [base, ...extra] = livePaints(page.backgrounds);
+    const [rawBase, ...extra] = livePaints(page.backgrounds ?? []);
+    const base = rawBase ?? (extra.length ? null : { type: "SOLID", color: { r: 0.96, g: 0.96, b: 0.96 }, opacity: 1 });
     if (!base || extra.length || !liveSolid(base) || (base.opacity ?? 1) !== 1) return null;
     const target = node.absoluteBoundingBox;
     if (!target || target.width <= 0 || target.height <= 0) return null;
@@ -7099,7 +7104,7 @@
       const parent = cur.parent;
       if (parent.type !== "PAGE") {
         const box = parent.absoluteBoundingBox;
-        if (!["FRAME", "GROUP"].includes(parent.type) || !box || !liveVisible(parent) || (parent.opacity ?? 1) !== 1
+        if (!["FRAME", "GROUP", "SECTION"].includes(parent.type) || !box || !liveVisible(parent) || (parent.opacity ?? 1) !== 1
           || !livePlain(parent) || !liveAxisAligned(parent) || !liveHasSquareCorners(parent) || parent.itemReverseZIndex
           || livePaints(parent.strokes ?? []).length) return null;
         const paints = livePaints(parent.fills ?? []);
@@ -7183,6 +7188,12 @@
     try { page.on("nodechange", onLiveChange); liveWatching = true; } catch {}
     try { figma.on("documentchange", onLiveChange); liveWatching = true; } catch {}
     try { figma.on("stylechange", invalidateLive); } catch {}
+    if (!liveWatching && typeof page.loadAsync === "function") {
+      page.loadAsync().then(() => {
+        if (livePage !== page || liveWatching) return;
+        try { page.on("nodechange", onLiveChange); liveWatching = true; } catch {}
+      }).catch(() => {});
+    }
   };
   const liveMeetsEditor = (target, current) => {
     if (!current || current.node.removed) return false;
@@ -7192,7 +7203,7 @@
   const liveDemand = (figma, player) => {
     const { node, overlay } = player;
     const page = figma.currentPage;
-    if (!liveWatching || page.id !== livePage?.id || !state.on || document.hidden || !overlay.layer.isConnected
+    if (page.id !== livePage?.id || !state.on || document.hidden || !overlay.layer.isConnected
       || !overlay.canvas.isConnected || node.removed || !liveVisible(node) || edit?.node.id === node.id || closing?.node.id === node.id
       || storedSettings(node) !== player.stored) return null;
     const { zoom, bounds } = figma.viewport;
@@ -7498,6 +7509,13 @@
           invalidateLivePlayer(existing);
           invalidateLiveOverlaps(existing);
           invalidateLiveOverlaps({ node, settings });
+        } else if (!liveWatching && existing.overlay?.ready) {
+          try {
+            const plan = liveStack(figma.currentPage, existing);
+            if (!plan || livePlanSignature(plan) !== existing.overlay.ready.signature) invalidateLivePlayer(existing);
+          } catch {
+            invalidateLivePlayer(existing);
+          }
         }
         existing.node = node;
         existing.settings = settings;

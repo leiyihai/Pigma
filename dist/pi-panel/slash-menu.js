@@ -72,12 +72,20 @@ export class SlashMenu {
 
   refresh() {
     const value = this.input.value;
-    const match = /^\/([^\s]*)$/.exec(value);
-    if (this.locked || !match || this.input.selectionStart !== value.length || this.input.selectionEnd !== value.length) {
+    const start = this.input.selectionStart;
+    const end = this.input.selectionEnd;
+    if (this.locked || start === null || end === null || start !== end) {
+      this.close();
+      return;
+    }
+    const beforeCursor = value.slice(0, start);
+    const match = /^\/([^\s]*)$/.exec(beforeCursor);
+    if (!match) {
       this.close();
       return;
     }
     this.query = match[1];
+    this.tokenEnd = start;
     this.list.hidden = false;
     if (!this.loaded && !this.requestId) this.requestId = this.onLoad();
     this.render(this.query);
@@ -130,8 +138,9 @@ export class SlashMenu {
 
   choose(index) {
     if (this.locked || this.list.hidden || !this.matches[index]) return;
+    const end = typeof this.tokenEnd === 'number' ? this.tokenEnd : this.input.value.length;
     this.close();
-    this.onSelect(this.matches[index]);
+    this.onSelect(this.matches[index], { start: 0, end });
   }
 
   keydown(event) {

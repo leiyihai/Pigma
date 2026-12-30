@@ -87,11 +87,16 @@ export class ThreadViewport {
       this.scrollToBottom(true);
     });
 
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('keydown', event => {
+    const keyTarget = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+      ? window
+      : (typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : null);
+    if (keyTarget) {
+      keyTarget.addEventListener('keydown', event => {
         if (this.lightbox.overlay.hidden) return;
         if (event.key === 'Escape') {
           event.preventDefault?.();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
           this.closeImagePreview();
           return;
         }
@@ -100,9 +105,12 @@ export class ThreadViewport {
           const selected = typeof window !== 'undefined' ? window.getSelection?.()?.toString?.() : '';
           if (selected) return;
           event.preventDefault?.();
+          event.stopPropagation?.();
           void this.copyLightboxImage();
         }
-      });
+      }, true);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('copy', event => {
         if (this.lightbox.overlay.hidden) return;
         const selected = typeof window !== 'undefined' ? window.getSelection?.()?.toString?.() : '';
@@ -117,6 +125,7 @@ export class ThreadViewport {
     const overlay = document.createElement('div');
     overlay.className = 'aui-image-lightbox';
     overlay.hidden = true;
+    overlay.tabIndex = -1;
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', '图片预览');
@@ -225,6 +234,10 @@ export class ThreadViewport {
     } catch {
       this.showLightboxToast('原图无法显示，仅有预览。', true);
     }
+  }
+
+  isImagePreviewOpen() {
+    return Boolean(this.lightbox?.overlay && !this.lightbox.overlay.hidden);
   }
 
   openImagePreview(src, alt = '图片放大预览', meta = null) {

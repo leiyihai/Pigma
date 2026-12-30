@@ -95,6 +95,7 @@ export function mountPiPanel({
   statusRoot = null,
   composerControls = null,
   slashRoot = null,
+  queueRoot = null,
   draftApi,
   host = null,
   doc = typeof document !== 'undefined' ? document : null,
@@ -111,6 +112,8 @@ export function mountPiPanel({
   let resetting = false;
   let nextRequestId = 0;
   let pendingSend = null;
+  let queueing = false;
+  const messageQueue = [];
   const pendingCopies = new Map();
   const pendingImageCopies = new Map();
   const pendingClipboardFiles = new Map();
@@ -309,6 +312,108 @@ export function mountPiPanel({
   let lastActionMode = null;
 
   const isLocked = () => busy || sending || stopping || resetting || switching || Boolean(pendingWorkspace || pendingSlash);
+  const canComposeSlash = () => !(resetting || switching || Boolean(pendingWorkspace || pendingSlash));
+  const canQueueWhileBusy = () => Boolean(host && !stopping && !resetting && !switching && !pendingWorkspace && !pendingSlash && !queueing);
+
+  const summarizeQueueItem = item => {
+    const text = String(item.text || '').replace(/\s+/g, ' ').trim();
+    const parts = [];
+    if (text) parts.push(text);
+    if (item.encodedImages?.length) parts.push(`[${item.encodedImages.length} 张图片]`);
+    if (item.displayFiles?.length) parts.push(`[${item.displayFiles.length} 个文件]`);
+    return parts.join(' ') || '[空消息]';
+  };
+
+  const renderQueue = () => {
+    if (!queueRoot || !doc) return;
+    if (messageQueue.length === 0) {
+      queueRoot.hidden = true;
+      queueRoot.replaceChildren();
+      return;
+    }
+    queueRoot.hidden = false;
+    const header = doc.createElement('div');
+    header.className = 'pi-queue-header';
+    const title = doc.createElement('span');
+    title.className = 'pi-queue-title';
+    title.textContent = `待发送（${messageQueue.length}）`;
+    const clearBtn = doc.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'pi-queue-clear';
+    clearBtn.textContent = '清空';
+    clearBtn.setAttribute('aria-label', '清空排队消息');
+    clearBtn.addEventListener('click', () => {
+      messageQueue.length = 0;
+      renderQueue();
+      draftApi.setStatus(busy ? 'Pi 正在回复…' : '就绪', false);
+      updateControls();
+    });
+    header.append(title, clearBtn);
+
+    const list = doc.createElement('div');
+    list.className = 'pi-queue-list';
+    for (let i = 0; i < messageQueue.length; i++) {
+      const entry = messageQueue[i];
+      const row = doc.createElement('div');
+      row.className = 'pi-queue-item';
+      const idx = doc.createElement('span');
+      idx.className = 'pi-queue-index';
+      idx.textContent = String(i + 1);
+      const preview = doc.createElement('span');
+      preview.className = 'pi-queue-text';
+      const summary = summarizeQueueItem(entry);
+      preview.textContent = summary;
+      preview.title = entry.text || summary;
+
+      const actions = doc.createElement('div');
+      actions.className = 'pi-queue-actions';
+
+      const editBtn = doc.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'pi-queue-btn';
+      editBtn.textContent = '编辑';
+      editBtn.setAttribute('aria-label', '编辑这条排队消息');
+      editBtn.addEventListener('click', () => {
+        const pos = messageQueue.indexOf(entry);
+        if (pos < 0) return;
+        messageQueue.splice(pos, 1);
+        renderQueue();
+        const existingText = draftApi.getDraftText();
+        const nextText = existingText.trim()
+          ? `${entry.text}\n${existingText}`
+          : entry.text;
+        replaceDraftText(nextText);
+        if (entry.encodedImages?.length || entry.encodedFiles?.length) {
+          const restoreItems = [
+            ...(entry.encodedImages || []).map(img => ({ kind: 'image', data: img.data, mimeType: img.mimeType })),
+            ...(entry.encodedFiles || []).map(f => ({ kind: 'file', name: f.name, size: f.size, mimeType: f.mimeType, data: f.data })),
+          ];
+          draftApi.addExternalAttachments?.(restoreItems);
+        }
+        draftInput.focus?.();
+        updateControls();
+      });
+
+      const removeBtn = doc.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'pi-queue-btn';
+      removeBtn.textContent = '移除';
+      removeBtn.setAttribute('aria-label', '移除这条排队消息');
+      removeBtn.addEventListener('click', () => {
+        const pos = messageQueue.indexOf(entry);
+        if (pos < 0) return;
+        messageQueue.splice(pos, 1);
+        renderQueue();
+        updateControls();
+      });
+
+      actions.append(editBtn, removeBtn);
+      row.append(idx, preview, actions);
+      list.append(row);
+    }
+    queueRoot.replaceChildren(header, list);
+  };
+
   const updateControls = () => {
     const active = busy || sending || stopping;
     const locked = isLocked();
@@ -319,13 +424,20 @@ export function mountPiPanel({
     const useSeparateStop = Boolean(stopButton && stopButton !== sendButton);
 
     if (useSeparateStop) {
-      sendButton.disabled = locked || !hasContent;
-      sendButton.dataset.mode = 'send';
-      sendButton.setAttribute('aria-label', '发送');
-      sendButton.setAttribute('title', '发送（Ctrl+Enter）');
-      if (lastActionMode !== 'send') {
+      const mode = active ? 'queue' : 'send';
+      sendButton.dataset.mode = mode;
+      if (active) {
+        sendButton.disabled = !hasContent || !canQueueWhileBusy();
+        sendButton.setAttribute('aria-label', '加入排队');
+        sendButton.setAttribute('title', '加入排队（Ctrl+Enter）');
+      } else {
+        sendButton.disabled = locked || !hasContent;
+        sendButton.setAttribute('aria-label', '发送');
+        sendButton.setAttribute('title', '发送（Ctrl+Enter）');
+      }
+      if (lastActionMode !== mode) {
         sendButton.replaceChildren(createSendIcon(doc));
-        lastActionMode = 'send';
+        lastActionMode = mode;
       }
       stopButton.hidden = !active;
       stopButton.disabled = !active || stopping;
@@ -355,7 +467,7 @@ export function mountPiPanel({
     statusBar?.setInteractionState({ busy: locked, sending, switching });
     sessionBar?.setDisabled(locked);
     workspaceBar?.setDisabled(locked || !host);
-    slashMenu?.setDisabled(locked);
+    slashMenu?.setDisabled(!canComposeSlash());
 
     if (newSessionButton) {
       newSessionButton.disabled = locked;
@@ -545,38 +657,59 @@ export function mountPiPanel({
   draftApi.onChange(updateControls);
   updateControls();
 
-  const replaceDraftText = text => {
+  const replaceDraftText = (text, caretPos = null) => {
     draftInput.value = text;
+    if (typeof caretPos === 'number' && typeof draftInput.setSelectionRange === 'function') {
+      draftInput.setSelectionRange(caretPos, caretPos);
+    }
     draftInput.dispatchEvent?.(new Event('input', { bubbles: true }));
     updateControls();
   };
 
   const finishSlash = data => {
     if (pendingSlash?.requestId !== data.requestId) return;
-    const { text } = pendingSlash;
+    const { text, fromQueue } = pendingSlash;
     pendingSlash = null;
-    if (data.ok && !data.cancelled && draftApi.getDraftText() === text) replaceDraftText('');
+    if (!fromQueue && data.ok && !data.cancelled && draftApi.getDraftText() === text) replaceDraftText('');
     updateControls();
+    if (data.ok && !data.cancelled && !isLocked() && messageQueue.length > 0) {
+      drainQueue();
+    }
   };
 
-  const submit = async () => {
-    if (isLocked()) return;
-    const text = draftApi.getDraftText();
-    const attachments = draftApi.getAttachments();
-    const fileAttachments = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments() : [];
-    if (!text.trim() && attachments.length === 0 && fileAttachments.length === 0) return;
-    if (!host) {
-      draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用。', true);
-      return;
+  const encodeDraftAttachments = async (attachments, fileAttachments) => {
+    const encodedImages = [];
+    for (const att of attachments) {
+      const data = att.dataBase64 || await fileToBase64(att.file);
+      encodedImages.push({ data, mimeType: att.mimeType || att.file?.type || 'image/png' });
     }
+    const encodedFiles = [];
+    for (const att of fileAttachments) {
+      const data = att.dataBase64 || await fileToBase64(att.file);
+      encodedFiles.push({
+        name: att.name || att.file?.name || '附件.txt',
+        mimeType: att.mimeType || att.file?.type || 'application/octet-stream',
+        size: att.size ?? att.file?.size ?? 0,
+        ext: att.ext || '',
+        data,
+      });
+    }
+    return {
+      encodedImages,
+      encodedFiles,
+      displayFiles: encodedFiles.map(({ name, size, ext }) => ({ name, size, ext })),
+    };
+  };
 
+  const dispatchPayload = (payload, { fromQueue = false } = {}) => {
+    const { text, encodedImages, encodedFiles, displayFiles } = payload;
     const builtin = readBuiltin(text);
     if (builtin) {
       if (builtin.name === 'new' || builtin.name === 'clear') {
         if (builtin.arg) {
           draftApi.setStatus('新建会话指令不需要参数。', true);
         } else {
-          requestNewSession(text);
+          requestNewSession(fromQueue ? null : text);
         }
         return;
       }
@@ -586,7 +719,7 @@ export function mountPiPanel({
       }
       const requestId = nextId(builtin.name);
       const compact = builtin.name === 'compact';
-      pendingSlash = { text, requestId };
+      pendingSlash = { text, requestId, fromQueue };
       updateControls();
       draftApi.setStatus(compact ? '正在压缩会话上下文…' : '正在重命名会话…', false);
       host.postMessage(JSON.stringify({
@@ -599,39 +732,14 @@ export function mountPiPanel({
     sending = true;
     updateControls();
     draftApi.setStatus('正在发送给 Pi…', false);
-
-    let encodedImages;
-    let encodedFiles;
-    try {
-      encodedImages = [];
-      for (const att of attachments) {
-        const data = att.dataBase64 || await fileToBase64(att.file);
-        encodedImages.push({ data, mimeType: att.mimeType || att.file?.type || 'image/png' });
-      }
-      encodedFiles = [];
-      for (const att of fileAttachments) {
-        const data = att.dataBase64 || await fileToBase64(att.file);
-        encodedFiles.push({
-          name: att.name || att.file?.name || '附件.txt',
-          mimeType: att.mimeType || att.file?.type || 'application/octet-stream',
-          size: att.size ?? att.file?.size ?? 0,
-          ext: att.ext || '',
-          data,
-        });
-      }
-    } catch (error) {
-      sending = false;
-      updateControls();
-      draftApi.setStatus(error?.message || '读取附件失败，草稿已保留。', true);
-      return;
-    }
-
     const requestId = nextId('req');
     pendingSend = {
       requestId,
       text,
       images: encodedImages,
-      files: encodedFiles.map(({ name, size, ext }) => ({ name, size, ext })),
+      files: displayFiles,
+      fromQueue,
+      queueEntry: fromQueue ? payload : null,
     };
     host.postMessage(JSON.stringify({
       channel: CHANNEL,
@@ -641,6 +749,80 @@ export function mountPiPanel({
       images: encodedImages,
       ...(encodedFiles.length > 0 ? { files: encodedFiles.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
     }));
+  };
+
+  const drainQueue = () => {
+    if (isLocked() || !host || messageQueue.length === 0) return;
+    const next = messageQueue.shift();
+    renderQueue();
+    dispatchPayload(next, { fromQueue: true });
+  };
+
+  const submit = async () => {
+    if (resetting || switching || pendingWorkspace || pendingSlash || stopping || queueing) return;
+    const text = draftApi.getDraftText();
+    const attachments = draftApi.getAttachments();
+    const fileAttachments = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments() : [];
+    if (!text.trim() && attachments.length === 0 && fileAttachments.length === 0) return;
+    if (!host) {
+      draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用。', true);
+      return;
+    }
+
+    const builtin = readBuiltin(text);
+    if (busy || sending) {
+      if (builtin && (builtin.name === 'new' || builtin.name === 'clear')) {
+        draftApi.setStatus('任务运行中，请先停止后再开启新会话', true);
+        return;
+      }
+      if (builtin && builtin.name === 'name' && !builtin.arg) {
+        draftApi.setStatus('请在 /name 后输入会话名称。', true);
+        return;
+      }
+      queueing = true;
+      updateControls();
+      let encoded;
+      try {
+        encoded = await encodeDraftAttachments(attachments, fileAttachments);
+      } catch (error) {
+        queueing = false;
+        updateControls();
+        draftApi.setStatus(error?.message || '读取附件失败，草稿已保留。', true);
+        return;
+      }
+      queueing = false;
+      messageQueue.push({
+        id: nextId('queue'),
+        text,
+        ...encoded,
+      });
+      draftApi.clearDraft();
+      renderQueue();
+      draftApi.setStatus(`已加入排队（共 ${messageQueue.length} 条）`, false);
+      updateControls();
+      return;
+    }
+
+    if (builtin) {
+      dispatchPayload({ text, encodedImages: [], encodedFiles: [], displayFiles: [] });
+      return;
+    }
+
+    sending = true;
+    updateControls();
+    draftApi.setStatus('正在发送给 Pi…', false);
+
+    let encoded;
+    try {
+      encoded = await encodeDraftAttachments(attachments, fileAttachments);
+    } catch (error) {
+      sending = false;
+      updateControls();
+      draftApi.setStatus(error?.message || '读取附件失败，草稿已保留。', true);
+      return;
+    }
+
+    dispatchPayload({ text, ...encoded });
   };
 
   const requestAbort = () => {
@@ -695,10 +877,24 @@ export function mountPiPanel({
         host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'list_commands', requestId }));
         return requestId;
       },
-      onSelect: item => {
-        if (isLocked()) return;
-        if (item.immediate) requestNewSession(draftApi.getDraftText());
-        else replaceDraftText(`/${item.name} `);
+      onSelect: (item, range) => {
+        if (!canComposeSlash()) return;
+        if (item.immediate) {
+          if (isLocked()) {
+            draftApi.setStatus('任务运行中，请先停止后再开启新会话', true);
+            return;
+          }
+          requestNewSession(draftApi.getDraftText());
+          return;
+        }
+        const value = draftApi.getDraftText();
+        const end = typeof range?.end === 'number' ? range.end : value.length;
+        const rest = value.slice(end);
+        const hasLeadingSpace = rest.length > 0 && /^\s/.test(rest);
+        const prefix = hasLeadingSpace ? `/${item.name}` : `/${item.name} `;
+        const caret = hasLeadingSpace ? prefix.length + 1 : prefix.length;
+        replaceDraftText(prefix + rest, caret);
+        draftInput.focus?.();
       },
     });
     updateControls();
@@ -712,6 +908,7 @@ export function mountPiPanel({
   if (doc && typeof doc.addEventListener === 'function') {
     doc.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
+        if (thread.isImagePreviewOpen?.()) return;
         statusBar?.closePicker();
         statusBar?.closeDetails();
         sessionBar?.closePopover();
@@ -813,6 +1010,8 @@ export function mountPiPanel({
           updateControls();
           break;
         case 'session_hydrated': {
+          messageQueue.length = 0;
+          renderQueue();
           clearConversationUi();
           const messages = Array.isArray(data.messages) ? data.messages : [];
           let firstUserPreview = null;
@@ -920,14 +1119,23 @@ export function mountPiPanel({
                 || (current.images?.length ? '[参考图]' : '');
               sessionBar?.setFallbackPreviewIfEmpty(fallback);
             }
-            draftApi.clearDraft();
+            if (!current?.fromQueue) draftApi.clearDraft();
             busy = data.disposition !== 'handled';
             draftApi.setStatus(busy ? 'Pi 正在回复…' : '已发送', false);
           } else {
-            // Preserve draft text and attachments on rejection or failure!
-            draftApi.setStatus(data.error || '发送失败，草稿和附件已保留。', true);
+            if (current?.fromQueue && current.queueEntry) {
+              messageQueue.unshift(current.queueEntry);
+              renderQueue();
+              draftApi.setStatus(data.error || '排队消息发送失败，已放回队列。', true);
+            } else {
+              // Preserve draft text and attachments on rejection or failure!
+              draftApi.setStatus(data.error || '发送失败，草稿和附件已保留。', true);
+            }
           }
           updateControls();
+          if (data.ok && !busy && !isLocked() && messageQueue.length > 0) {
+            drainQueue();
+          }
           break;
         }
         case 'abort_result':
@@ -945,6 +1153,8 @@ export function mountPiPanel({
           resetting = false;
           finishSlash(data);
           if (data.ok && !data.cancelled) {
+            messageQueue.length = 0;
+            renderQueue();
             clearConversationUi();
             sessionBar?.resetForNewSession();
             draftApi.setStatus('已开启新会话，可继续对话。', false);
@@ -1063,9 +1273,19 @@ export function mountPiPanel({
           stopping = false;
           thread.settleAll({ aborted: Boolean(data.aborted) });
           if (!data.terminalDialogCancelled) {
-            draftApi.setStatus(data.aborted ? '已停止当前任务，可继续对话。' : '就绪', false);
+            if (data.aborted) {
+              draftApi.setStatus(
+                messageQueue.length > 0 ? '已停止当前任务，排队消息已保留' : '已停止当前任务，可继续对话。',
+                false,
+              );
+            } else {
+              draftApi.setStatus('就绪', false);
+            }
           }
           updateControls();
+          if (!data.aborted && !isLocked() && messageQueue.length > 0) {
+            drainQueue();
+          }
           break;
         case 'status':
           draftApi.setStatus(data.text || '', Boolean(data.isError));
@@ -1113,6 +1333,7 @@ function init() {
     statusRoot: document.querySelector('.pi-status-bar'),
     composerControls: document.querySelector('[data-role="composer-controls"]'),
     slashRoot: document.querySelector('[data-role="slash-menu"]'),
+    queueRoot: document.querySelector('[data-role="queue"]'),
     draftApi: typeof window !== 'undefined' ? window.MyFigmaPiDraft : null,
     host: typeof window !== 'undefined' ? window.chrome?.webview : null,
     doc: document,
