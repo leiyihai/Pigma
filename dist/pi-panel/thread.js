@@ -11,6 +11,7 @@ import { renderSafeMarkdown } from './markdown.js';
 export { renderSafeMarkdown };
 
 const BOTTOM_THRESHOLD_PX = 24;
+const COPY_FEEDBACK_MS = 1500;
 const MAX_TOOL_ARGS_CHARS = 800;
 const MAX_TOOL_DETAIL_CHARS = 1800;
 const MAX_REASONING_CHARS = 6000;
@@ -203,9 +204,14 @@ export class ThreadViewport {
     this.onCopyImage = typeof options.onCopyImage === 'function' ? options.onCopyImage : null;
     this.onImageDragStart = typeof options.onImageDragStart === 'function' ? options.onImageDragStart : null;
     this.onImageContextMenu = typeof options.onImageContextMenu === 'function' ? options.onImageContextMenu : null;
+    this.onRegenerateMessage = typeof options.onRegenerateMessage === 'function' ? options.onRegenerateMessage : null;
+    this.onEditAndResend = typeof options.onEditAndResend === 'function' ? options.onEditAndResend : null;
     this.pinnedToBottom = true;
     this.disclosurePaused = false;
+    this.actionsDisabled = false;
     this.assistantEntries = new Map();
+    this.userEntries = new Set();
+    this.feedbackTimers = new Set();
     this.placeholders = new Map();
     this.pendingMarkdownEntries = new Set();
     this.markdownRafId = null;
@@ -591,9 +597,157 @@ export class ThreadViewport {
     entry.suppressToolToggle = false;
   }
 
-  appendUserMessage({ text, images = [], files = [] }) {
+  createActionButton(label, action, ariaLabel) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'aui-message-action-btn';
+    btn.setAttribute('data-action', action);
+    btn.setAttribute('aria-label', ariaLabel || label);
+    btn.textContent = label;
+    return btn;
+  }
+
+  bindCopyFeedback(btn, getText, idleLabel) {
+    let timer = null;
+    btn.addEventListener('click', () => {
+      if (!this.onCopy) return;
+      const text = String(getText() ?? '');
+      if (!text) return;
+      Promise.resolve(this.onCopy(text))
+        .then(ok => {
+          if (!ok) return;
+          if (timer !== null) {
+            clearTimeout(timer);
+            this.feedbackTimers.delete(timer);
+          }
+          btn.textContent = '已复制';
+          btn.dataset.copied = 'true';
+          timer = setTimeout(() => {
+            this.feedbackTimers.delete(timer);
+            timer = null;
+            btn.textContent = idleLabel;
+            btn.dataset.copied = 'false';
+          }, COPY_FEEDBACK_MS);
+          this.feedbackTimers.add(timer);
+        })
+        .catch(() => {});
+    });
+  }
+
+  hasForkTarget(userTurnIndex) {
+    return typeof userTurnIndex === 'number' && Number.isInteger(userTurnIndex) && userTurnIndex >= 0;
+  }
+
+  setActionsDisabled(disabled) {
+    this.actionsDisabled = Boolean(disabled);
+    for (const entry of this.assistantEntries.values()) {
+      if (entry.regenBtn) {
+        entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+      }
+    }
+    for (const rec of this.userEntries) {
+      if (rec.editBtn) {
+        rec.editBtn.disabled = this.actionsDisabled || !this.hasForkTarget(rec.userTurnIndex);
+      }
+      if (rec.editor) {
+        const hasText = Boolean(rec.editor.textarea.value.trim());
+        rec.editor.saveBtn.disabled = this.actionsDisabled || rec.editor.submitting || !hasText;
+      }
+    }
+  }
+
+  openUserEditor(record) {
+    if (this.actionsDisabled || !this.hasForkTarget(record.userTurnIndex) || record.editor) return;
+    record.article.dataset.editing = 'true';
+    if (record.bubble) record.bubble.hidden = true;
+    record.actionsBar.hidden = true;
+
+    const box = document.createElement('div');
+    box.className = 'aui-user-edit-box';
+
+    const textarea = document.createElement('textarea');
+    textarea.className = 'aui-user-edit-input';
+    textarea.value = record.text;
+    textarea.rows = 2;
+    textarea.setAttribute('aria-label', '编辑消息内容');
+
+    const controls = document.createElement('div');
+    controls.className = 'aui-user-edit-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'aui-user-edit-cancel';
+    cancelBtn.textContent = '取消';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'aui-user-edit-save';
+    saveBtn.textContent = '保存并重发';
+
+    const editor = { box, textarea, saveBtn, cancelBtn, submitting: false };
+    record.editor = editor;
+
+    const syncSaveState = () => {
+      saveBtn.disabled = this.actionsDisabled || editor.submitting || !textarea.value.trim();
+    };
+    const closeEditor = () => {
+      if (record.editor !== editor) return;
+      record.editor = null;
+      box.remove();
+      record.article.dataset.editing = 'false';
+      if (record.bubble) record.bubble.hidden = false;
+      record.actionsBar.hidden = false;
+    };
+    const setSubmitting = active => {
+      editor.submitting = Boolean(active);
+      textarea.disabled = editor.submitting;
+      cancelBtn.disabled = editor.submitting;
+      syncSaveState();
+    };
+    const submitEdit = () => {
+      const newText = textarea.value.trim();
+      if (!newText || this.actionsDisabled || editor.submitting) return;
+      setSubmitting(true);
+      if (this.onEditAndResend) {
+        this.onEditAndResend({
+          userTurnIndex: record.userTurnIndex,
+          originalText: record.text,
+          newText,
+          closeEditor,
+          setSubmitting,
+        });
+      }
+    };
+
+    textarea.addEventListener('input', syncSaveState);
+    textarea.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        closeEditor();
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+        event.preventDefault?.();
+        submitEdit();
+      }
+    });
+    cancelBtn.addEventListener('click', closeEditor);
+    saveBtn.addEventListener('click', submitEdit);
+
+    syncSaveState();
+    controls.append(cancelBtn, saveBtn);
+    box.append(textarea, controls);
+    record.article.append(box);
+    textarea.focus?.();
+    textarea.setSelectionRange?.(textarea.value.length, textarea.value.length);
+  }
+
+  appendUserMessage({ text = '', images = [], files = [], userTurnIndex = null }) {
+    const rawText = String(text ?? '');
     const article = document.createElement('article');
     article.className = 'aui-user-message';
+    article.dataset.editing = 'false';
     article.setAttribute('aria-label', '用户消息');
 
     if (images.length > 0) {
@@ -639,22 +793,55 @@ export class ThreadViewport {
       article.append(list);
     }
 
-    if (text && text.length > 0) {
-      const bubble = document.createElement('div');
+    let bubble = null;
+    if (rawText.length > 0) {
+      bubble = document.createElement('div');
       bubble.className = 'aui-user-message-content';
-      bubble.textContent = text;
+      bubble.textContent = rawText;
       article.append(bubble);
     }
+
+    const actionsBar = document.createElement('div');
+    actionsBar.className = 'aui-message-actions aui-user-actions';
+    actionsBar.setAttribute('aria-label', '用户消息操作');
+    const copyBtn = this.createActionButton('复制', 'copy-user', '复制这条消息');
+    copyBtn.disabled = !rawText;
+    const editBtn = this.createActionButton('编辑并重发', 'edit-user', '编辑并重新发送');
+    editBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
+    actionsBar.append(copyBtn, editBtn);
+    article.append(actionsBar);
+
+    const record = {
+      article,
+      bubble,
+      actionsBar,
+      copyBtn,
+      editBtn,
+      text: rawText,
+      userTurnIndex,
+      editor: null,
+    };
+    this.bindCopyFeedback(copyBtn, () => record.text, '复制');
+    editBtn.addEventListener('click', () => this.openUserEditor(record));
+    this.userEntries.add(record);
 
     this.viewport.append(article);
     this.scrollToBottom(true);
     return article;
   }
 
-  ensureAssistantMessage(messageId) {
+  ensureAssistantMessage(messageId, options = {}) {
     const key = String(messageId);
     const existing = this.assistantEntries.get(key);
-    if (existing) return existing;
+    if (existing) {
+      if (this.hasForkTarget(options.userTurnIndex)) {
+        existing.userTurnIndex = options.userTurnIndex;
+        if (existing.regenBtn) {
+          existing.regenBtn.disabled = this.actionsDisabled;
+        }
+      }
+      return existing;
+    }
 
     const article = document.createElement('article');
     article.className = 'aui-assistant-message';
@@ -728,7 +915,17 @@ export class ThreadViewport {
     abortedNote.textContent = '已停止';
     abortedNote.hidden = true;
 
-    article.append(focusLine, reasoningGroup, toolGroup, content, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox);
+    const actionsBar = document.createElement('div');
+    actionsBar.className = 'aui-message-actions aui-assistant-actions';
+    actionsBar.setAttribute('aria-label', '回复操作');
+    actionsBar.hidden = true;
+    const copyFullBtn = this.createActionButton('复制全文', 'copy-assistant', '复制回复全文');
+    const regenBtn = this.createActionButton('重新生成', 'regenerate', '从该轮分叉并重新生成');
+    const userTurnIndex = this.hasForkTarget(options.userTurnIndex) ? options.userTurnIndex : null;
+    regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
+    actionsBar.append(copyFullBtn, regenBtn);
+
+    article.append(focusLine, reasoningGroup, toolGroup, content, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox, actionsBar);
     this.viewport.append(article);
 
     const entry = {
@@ -753,10 +950,22 @@ export class ThreadViewport {
       streamingIndicator,
       abortedNote,
       errorBox,
+      actionsBar,
+      copyFullBtn,
+      regenBtn,
+      userTurnIndex,
       text: '',
       thinking: '',
       tools: new Map(),
     };
+    this.bindCopyFeedback(copyFullBtn, () => entry.text, '复制全文');
+    regenBtn.addEventListener('click', () => {
+      if (this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex)) return;
+      this.onRegenerateMessage?.({
+        userTurnIndex: entry.userTurnIndex,
+        messageId: entry.key,
+      });
+    });
     toolSummary.addEventListener('click', () => {
       entry.userOpenedTools = !toolDetails.open;
     });
@@ -1046,6 +1255,9 @@ export class ThreadViewport {
     entry.focusLine.hidden = true;
     entry.article.dataset.streaming = 'false';
     entry.streamingIndicator.hidden = true;
+    entry.copyFullBtn.disabled = !entry.text;
+    entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+    entry.actionsBar.hidden = false;
     this.scrollToBottom();
   }
 
@@ -1058,6 +1270,9 @@ export class ThreadViewport {
       this.stopFocusTimer(entry);
       entry.focusLine.hidden = true;
       this.collapseToolDetails(entry);
+      entry.copyFullBtn.disabled = !entry.text;
+      entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+      entry.actionsBar.hidden = false;
       if (aborted && wasStreaming) {
         entry.article.dataset.aborted = 'true';
         entry.abortedNote.hidden = false;
@@ -1086,11 +1301,16 @@ export class ThreadViewport {
       this.stopPlaceholderTimer(rec);
     }
     this.placeholders.clear();
+    for (const timer of this.feedbackTimers) {
+      clearTimeout(timer);
+    }
+    this.feedbackTimers.clear();
     for (const url of this.blobUrls) {
       URL.revokeObjectURL?.(url);
     }
     this.blobUrls.clear();
     this.assistantEntries.clear();
+    this.userEntries.clear();
     this.viewport.replaceChildren();
     this.pinnedToBottom = true;
     this.viewport.scrollTop = 0;

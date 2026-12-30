@@ -117,7 +117,11 @@ export function mountPiPanel({
   let resetting = false;
   let nextRequestId = 0;
   let pendingSend = null;
+  let pendingForkEditor = null;
   let queueing = false;
+  let nextUserTurnIndex = 0;
+  let currentUserTurnIndex = null;
+  const userTurnTexts = new Map();
   const messageQueue = [];
   const sentPrompts = [];
   const pendingCopies = new Map();
@@ -207,6 +211,40 @@ export function mountPiPanel({
   let imageCards = null;
   const thread = new ThreadViewport(threadRoot, {
     onCopy: copyText,
+    onRegenerateMessage: ({ userTurnIndex }) => {
+      if (isLocked() || !host || typeof userTurnIndex !== 'number') return;
+      const originalText = userTurnTexts.get(userTurnIndex) || '';
+      const requestId = nextId('regen');
+      switching = true;
+      updateControls();
+      draftApi.setStatus('正在分叉并重新生成…', false);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'regenerate_turn',
+        requestId,
+        userTurnIndex,
+        text: originalText,
+      }));
+    },
+    onEditAndResend: ({ userTurnIndex, originalText, newText, closeEditor, setSubmitting }) => {
+      if (isLocked() || !host || typeof userTurnIndex !== 'number') {
+        setSubmitting?.(false);
+        return;
+      }
+      const requestId = nextId('edit-resend');
+      pendingForkEditor = { closeEditor, setSubmitting };
+      switching = true;
+      updateControls();
+      draftApi.setStatus('正在分叉并重发消息…', false);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'edit_and_resend',
+        requestId,
+        userTurnIndex,
+        originalText,
+        newText,
+      }));
+    },
     onCopyImage: meta => {
       if (meta?.imageId !== undefined && meta?.imageId !== null && imageCards) {
         return imageCards.copyImage(meta.imageId);
@@ -334,6 +372,10 @@ export function mountPiPanel({
     imageCards.clear();
     turnResultContainers.clear();
     messageTurnIds.clear();
+    userTurnTexts.clear();
+    pendingForkEditor = null;
+    nextUserTurnIndex = 0;
+    currentUserTurnIndex = null;
     thread.clear();
     setHasMessages(false);
   };
@@ -513,6 +555,7 @@ export function mountPiPanel({
     }
 
     statusBar?.setInteractionState({ busy: locked, sending, switching });
+    thread.setActionsDisabled?.(locked);
     sessionBar?.setDisabled(locked);
     workspaceBar?.setDisabled(locked || !host);
     slashMenu?.setDisabled(!canComposeSlash());
@@ -1103,19 +1146,26 @@ export function mountPiPanel({
           clearConversationUi();
           const messages = Array.isArray(data.messages) ? data.messages : [];
           let firstUserPreview = null;
+          let userTurnCounter = 0;
+          let hydratedTurnIndex = null;
           for (const msg of messages) {
             if (!msg || typeof msg !== 'object') continue;
             if (msg.role === 'user') {
               const userText = typeof msg.text === 'string' ? msg.text : '';
               const userImages = Array.isArray(msg.images) ? msg.images : [];
+              const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : userTurnCounter;
+              userTurnCounter = Math.max(userTurnCounter, turnIdx + 1);
+              hydratedTurnIndex = turnIdx;
+              userTurnTexts.set(turnIdx, userText);
               if (userText.trim()) sentPrompts.push(userText);
               if (!firstUserPreview) {
                 firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
               }
-              thread.appendUserMessage({ text: userText, images: userImages });
+              thread.appendUserMessage({ text: userText, images: userImages, userTurnIndex: turnIdx });
             } else if (msg.role === 'assistant') {
               const msgId = msg.messageId;
-              thread.ensureAssistantMessage(msgId);
+              const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : hydratedTurnIndex;
+              thread.ensureAssistantMessage(msgId, { userTurnIndex: turnIdx });
               if (msg.turnId !== undefined && msg.turnId !== null) {
                 const key = turnKeyFor(msg.turnId, msgId);
                 const existingSlot = turnResultContainers.get(key);
@@ -1159,6 +1209,8 @@ export function mountPiPanel({
               }
             }
           }
+          nextUserTurnIndex = userTurnCounter;
+          currentUserTurnIndex = hydratedTurnIndex;
           sessionBar?.updateCurrentSession({
             sessionId: data.sessionId ?? null,
             sessionName: data.sessionName ?? null,
@@ -1166,6 +1218,41 @@ export function mountPiPanel({
           });
           setHasMessages(messages.length > 0);
           thread.scrollToBottom(true);
+          break;
+        }
+        case 'fork_action_result': {
+          const editor = pendingForkEditor;
+          pendingForkEditor = null;
+          switching = false;
+          if (data.ok) {
+            editor?.closeEditor?.();
+            sending = true;
+            pendingSend = {
+              requestId: data.requestId,
+              text: typeof data.text === 'string' ? data.text : '',
+              images: [],
+              files: [],
+              fromQueue: false,
+              preserveDraft: true,
+              queueEntry: null,
+            };
+            draftApi.setStatus(
+              data.action === 'edit_and_resend' ? '正在编辑并重发…' : '正在重新生成…',
+              false,
+            );
+          } else {
+            if (data.fallback) {
+              editor?.closeEditor?.();
+              if (typeof data.text === 'string' && data.text.length > 0) {
+                replaceDraftText(data.text, data.text.length);
+                draftInput.focus?.();
+              }
+            } else {
+              editor?.setSubmitting?.(false);
+            }
+            draftApi.setStatus(data.error || '分叉操作失败，请重试', true);
+          }
+          updateControls();
           break;
         }
         case 'switch_result':
@@ -1217,14 +1304,22 @@ export function mountPiPanel({
           if (data.ok) {
             if (current) {
               setHasMessages(true);
+              const turnIdx = nextUserTurnIndex++;
+              currentUserTurnIndex = turnIdx;
+              userTurnTexts.set(turnIdx, current.text || '');
               if (current.text?.trim()) sentPrompts.push(current.text);
-              thread.appendUserMessage({ text: current.text, images: current.images, files: current.files || [] });
+              thread.appendUserMessage({
+                text: current.text,
+                images: current.images,
+                files: current.files || [],
+                userTurnIndex: turnIdx,
+              });
               const fallback = current.text?.trim()
                 || (current.files?.length ? `[文件] ${current.files[0].name}` : '')
                 || (current.images?.length ? '[参考图]' : '');
               sessionBar?.setFallbackPreviewIfEmpty(fallback);
             }
-            if (!current?.fromQueue) draftApi.clearDraft();
+            if (!current?.fromQueue && !current?.preserveDraft) draftApi.clearDraft();
             busy = data.disposition !== 'handled';
             draftApi.setStatus(busy ? 'Pi 正在回复…' : '已发送', false);
           } else {
@@ -1272,7 +1367,8 @@ export function mountPiPanel({
         case 'assistant_start': {
           busy = true;
           setHasMessages(true);
-          thread.ensureAssistantMessage(data.messageId);
+          const turnIdx = typeof data.userTurnIndex === 'number' ? data.userTurnIndex : currentUserTurnIndex;
+          thread.ensureAssistantMessage(data.messageId, { userTurnIndex: turnIdx });
           if (data.turnId !== undefined && data.turnId !== null) {
             messageTurnIds.set(String(data.messageId), data.turnId);
             const key = turnKeyFor(data.turnId, data.messageId);
@@ -1461,6 +1557,7 @@ export function mountPiPanel({
           stopping = false;
           resetting = false;
           pendingSend = null;
+          pendingForkEditor = null;
           imageCards.resetInteractionState();
           thread.settleAll();
           draftApi.setStatus(data.error || 'Pi 进程已退出。', true);

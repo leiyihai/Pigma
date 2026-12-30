@@ -22,9 +22,9 @@ use windows_core::PWSTR;
 use crate::pi_rpc::{
     is_safe_session_file_name, list_sessions_in_dir, migrate_legacy_sessions,
     native_pi_session_dir, parse_usage_extension_record, read_git_branch, resolve_workspace_root,
-    save_last_session_in, ModelOption, NewSessionOutcome, PiEventHandler, PiLaunch, PiRpcClient,
-    PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot, SubscriptionUsage,
-    SwitchSessionOutcome,
+    save_last_session_in, ForkMessage, ModelOption, NewSessionOutcome, PiEventHandler, PiLaunch,
+    PiRpcClient, PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot,
+    SubscriptionUsage, SwitchSessionOutcome,
 };
 
 use super::insert::{self, GeneratedImagePayload, InsertOutcome, InsertProposal};
@@ -124,6 +124,12 @@ struct Envelope {
     data: Option<String>,
     name: Option<String>,
     key: Option<String>,
+    #[serde(rename = "userTurnIndex")]
+    user_turn_index: Option<usize>,
+    #[serde(rename = "originalText")]
+    original_text: Option<String>,
+    #[serde(rename = "newText")]
+    new_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1170,6 +1176,22 @@ impl PiChatSession {
                 let key = env.key.unwrap_or_default();
                 self.handle_switch_session_command(request_id, key);
             }
+            Some("regenerate_turn") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let text = env.text.unwrap_or_default();
+                self.handle_regenerate_turn_command(request_id, env.user_turn_index, text);
+            }
+            Some("edit_and_resend") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let original_text = env.original_text.unwrap_or_default();
+                let new_text = env.new_text.unwrap_or_default();
+                self.handle_edit_and_resend_command(
+                    request_id,
+                    env.user_turn_index,
+                    original_text,
+                    new_text,
+                );
+            }
             Some("copy_text") => {
                 let request_id = env.request_id.unwrap_or_default();
                 let text = env.text.unwrap_or_default();
@@ -1953,6 +1975,317 @@ impl PiChatSession {
         self.transport.post(payload);
     }
 
+    fn post_fork_action_result(
+        &self,
+        request_id: &str,
+        action: &str,
+        ok: bool,
+        fallback: bool,
+        text: &str,
+        error: Option<&str>,
+    ) {
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "fork_action_result",
+            "requestId": request_id,
+            "action": action,
+            "ok": ok,
+            "fallback": fallback,
+            "text": text,
+            "error": error,
+        }));
+    }
+
+    fn handle_regenerate_turn_command(
+        self: &Arc<Self>,
+        request_id: String,
+        user_turn_index: Option<usize>,
+        expected_text: String,
+    ) {
+        self.execute_fork_and_resend(
+            request_id,
+            "regenerate",
+            user_turn_index,
+            expected_text,
+            None,
+        );
+    }
+
+    fn handle_edit_and_resend_command(
+        self: &Arc<Self>,
+        request_id: String,
+        user_turn_index: Option<usize>,
+        original_text: String,
+        new_text: String,
+    ) {
+        if new_text.trim().is_empty() {
+            self.post_fork_action_result(
+                &request_id,
+                "edit_and_resend",
+                false,
+                false,
+                &new_text,
+                Some("编辑内容不能为空"),
+            );
+            return;
+        }
+        self.execute_fork_and_resend(
+            request_id,
+            "edit_and_resend",
+            user_turn_index,
+            original_text,
+            Some(new_text),
+        );
+    }
+
+    fn execute_fork_and_resend(
+        self: &Arc<Self>,
+        request_id: String,
+        action: &'static str,
+        user_turn_index: Option<usize>,
+        match_text: String,
+        override_text: Option<String>,
+    ) {
+        let fallback_text = override_text
+            .clone()
+            .unwrap_or_else(|| strip_staged_files_prefix(&match_text).to_string());
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() || state.shutting_down {
+                self.post_fork_action_result(
+                    &request_id,
+                    action,
+                    false,
+                    false,
+                    &fallback_text,
+                    Some("任务运行或切换会话中，暂时无法分叉消息"),
+                );
+                return;
+            }
+            state.switching = true;
+            self.transport.post(state.state_event());
+        }
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let workspace = {
+                let mut s = session.state.lock().unwrap();
+                current_workspace(&mut s)
+            };
+            let fail_with_fallback = |msg: String, fb_text: &str| {
+                let state_ev = {
+                    let mut state = session.state.lock().unwrap();
+                    state.switching = false;
+                    state.state_event()
+                };
+                session.post_fork_action_result(
+                    &request_id,
+                    action,
+                    false,
+                    true,
+                    fb_text,
+                    Some(&msg),
+                );
+                session.transport.post(state_ev);
+            };
+
+            let client = match session.ensure_client() {
+                Ok(client) => client,
+                Err(err) => {
+                    fail_with_fallback(format!("Pi 不可用，已回填草稿框：{err}"), &fallback_text);
+                    return;
+                }
+            };
+
+            let fork_messages = match client.get_fork_messages(STATUS_TIMEOUT) {
+                Ok(list) => list,
+                Err(err) => {
+                    fail_with_fallback(
+                        format!("无法读取可分叉条目，已回填草稿框：{err}"),
+                        &fallback_text,
+                    );
+                    return;
+                }
+            };
+
+            let Some(matched) = match_fork_message(&fork_messages, user_turn_index, &match_text)
+            else {
+                fail_with_fallback("未找到对应的可分叉条目，已回填草稿框".to_string(), &fallback_text);
+                return;
+            };
+
+            let (prompt_to_send, display_text, effective_fallback) = match &override_text {
+                Some(new_text) => (new_text.clone(), new_text.clone(), new_text.clone()),
+                None => {
+                    let prompt = if matched.text.trim().is_empty() {
+                        match_text.clone()
+                    } else {
+                        matched.text.clone()
+                    };
+                    let display = if match_text.trim().is_empty() {
+                        strip_staged_files_prefix(&prompt).to_string()
+                    } else {
+                        strip_staged_files_prefix(&match_text).to_string()
+                    };
+                    let fb = if display.trim().is_empty() {
+                        prompt.clone()
+                    } else {
+                        display.clone()
+                    };
+                    (prompt, fb.clone(), fb)
+                }
+            };
+
+            match client.fork(&matched.entry_id, NEW_SESSION_TIMEOUT) {
+                Ok(outcome) if outcome.cancelled => {
+                    fail_with_fallback("会话分叉已取消，已回填草稿框".to_string(), &effective_fallback);
+                    return;
+                }
+                Err(err) => {
+                    fail_with_fallback(
+                        format!("会话分叉失败，已回填草稿框：{err}"),
+                        &effective_fallback,
+                    );
+                    return;
+                }
+                Ok(_) => {}
+            }
+
+            session.figwright.reset();
+            {
+                let mut state = session.state.lock().unwrap();
+                state.current_assistant_id = None;
+                state.last_assistant_id = None;
+                state.buffering_turn = false;
+                state.buffered_events.clear();
+                state.pending_model_target = None;
+                state.reset_turn_image_state();
+                state.generated_images.clear();
+                state.hydrated_once = true;
+            }
+            session.transport.invalidate_insert();
+
+            let status = refresh_status_with_client(&session.state, &client, &workspace, false);
+            session.hydrate_switched_session(&client);
+            session.post_session_status(&status);
+
+            let current_turn_id = {
+                let mut state = session.state.lock().unwrap();
+                state.switching = false;
+                state.sending = true;
+                state.prompt_dispatched = false;
+                state.turn_user_aborted = false;
+                state.cancel_pending_send = false;
+                state.terminal_dialog_cancelled = false;
+                state.turn_id += 1;
+                state.buffering_turn = true;
+                state.buffered_events.clear();
+                state.reset_turn_image_state();
+                state.turn_started_at = Some(SystemTime::now());
+                state.turn_id
+            };
+            session.sync_indicator();
+            session.post_fork_action_result(
+                &request_id,
+                action,
+                true,
+                false,
+                &display_text,
+                None,
+            );
+            session.dispatch_prepared_prompt(
+                &client,
+                &request_id,
+                &prompt_to_send,
+                &[],
+                current_turn_id,
+            );
+        });
+    }
+
+    fn dispatch_prepared_prompt(
+        self: &Arc<Self>,
+        client: &PiRpcClient,
+        request_id: &str,
+        prompt_text: &str,
+        images: &[PromptImage],
+        current_turn_id: u64,
+    ) {
+        let cancelled_before_send = {
+            let mut state = self.state.lock().unwrap();
+            if state.cancel_pending_send || state.shutting_down {
+                state.cancel_pending_send = false;
+                state.sending = false;
+                state.prompt_dispatched = false;
+                state.stopping = false;
+                state.turn_user_aborted = false;
+                state.buffering_turn = false;
+                state.buffered_events.clear();
+                true
+            } else {
+                state.prompt_dispatched = true;
+                false
+            }
+        };
+        if cancelled_before_send {
+            self.sync_indicator();
+            self.settled_cv.notify_all();
+            self.post_send_error(request_id, "已停止发送。");
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "agent_settled",
+                "aborted": true,
+            }));
+            self.post_state();
+            return;
+        }
+
+        match client.send_prompt(prompt_text, images, PROMPT_TIMEOUT) {
+            Ok(disposition) => {
+                let disp_str = match disposition {
+                    PromptDisposition::Started => "started",
+                    PromptDisposition::Queued => "queued",
+                    PromptDisposition::Handled => "handled",
+                };
+                let buffered = {
+                    let mut state = self.state.lock().unwrap();
+                    let already_settled = state.settled_turn_id >= current_turn_id;
+                    state.sending = false;
+                    if disposition == PromptDisposition::Handled {
+                        state.prompt_dispatched = false;
+                        if !state.panel_open && !state.turn_user_aborted {
+                            state.unread_result = true;
+                        }
+                        state.turn_user_aborted = false;
+                    }
+                    state.busy = disposition != PromptDisposition::Handled && !already_settled;
+                    state.buffering_turn = false;
+                    std::mem::take(&mut state.buffered_events)
+                };
+                self.sync_indicator();
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "send_result",
+                    "requestId": request_id,
+                    "ok": true,
+                    "disposition": disp_str,
+                }));
+                for event in buffered {
+                    self.transport.post(event);
+                }
+                self.post_state();
+            }
+            Err(err) => {
+                let terminal_only = self.state.lock().unwrap().terminal_dialog_cancelled;
+                if terminal_only {
+                    self.finish_send_error(request_id, "此扩展指令需要在终端中使用。");
+                } else {
+                    self.finish_send_error(request_id, &format!("发送失败：{err}"));
+                }
+            }
+        }
+    }
+
     fn handle_set_model_command(
         self: &Arc<Self>,
         request_id: String,
@@ -2218,79 +2551,13 @@ impl PiChatSession {
                 }
             };
 
-            let cancelled_before_send = {
-                let mut state = session.state.lock().unwrap();
-                if state.cancel_pending_send || state.shutting_down {
-                    state.cancel_pending_send = false;
-                    state.sending = false;
-                    state.prompt_dispatched = false;
-                    state.stopping = false;
-                    state.turn_user_aborted = false;
-                    state.buffering_turn = false;
-                    state.buffered_events.clear();
-                    true
-                } else {
-                    state.prompt_dispatched = true;
-                    false
-                }
-            };
-            if cancelled_before_send {
-                session.sync_indicator();
-                session.settled_cv.notify_all();
-                session.post_send_error(&request_id, "已停止发送。");
-                session.transport.post(json!({
-                    "channel": CHANNEL,
-                    "event": "agent_settled",
-                    "aborted": true,
-                }));
-                session.post_state();
-                return;
-            }
-
-            match client.send_prompt(&prompt_text, &images, PROMPT_TIMEOUT) {
-                Ok(disposition) => {
-                    let disp_str = match disposition {
-                        PromptDisposition::Started => "started",
-                        PromptDisposition::Queued => "queued",
-                        PromptDisposition::Handled => "handled",
-                    };
-                    let buffered = {
-                        let mut state = session.state.lock().unwrap();
-                        let already_settled = state.settled_turn_id >= current_turn_id;
-                        state.sending = false;
-                        if disposition == PromptDisposition::Handled {
-                            state.prompt_dispatched = false;
-                            if !state.panel_open && !state.turn_user_aborted {
-                                state.unread_result = true;
-                            }
-                            state.turn_user_aborted = false;
-                        }
-                        state.busy = disposition != PromptDisposition::Handled && !already_settled;
-                        state.buffering_turn = false;
-                        std::mem::take(&mut state.buffered_events)
-                    };
-                    session.sync_indicator();
-                    session.transport.post(json!({
-                        "channel": CHANNEL,
-                        "event": "send_result",
-                        "requestId": request_id,
-                        "ok": true,
-                        "disposition": disp_str,
-                    }));
-                    for event in buffered {
-                        session.transport.post(event);
-                    }
-                    session.post_state();
-                }
-                Err(err) => {
-                    let terminal_only = session.state.lock().unwrap().terminal_dialog_cancelled;
-                    if terminal_only {
-                        session.finish_send_error(&request_id, "此扩展指令需要在终端中使用。");
-                    } else {
-                        session.finish_send_error(&request_id, &format!("发送失败：{err}"));
-                    }
-                }
-            }
+            session.dispatch_prepared_prompt(
+                &client,
+                &request_id,
+                &prompt_text,
+                &images,
+                current_turn_id,
+            );
         });
     }
 
@@ -4521,14 +4788,75 @@ struct HydratedImageCandidate {
     tool_name: Option<String>,
 }
 
+fn strip_staged_files_prefix(text: &str) -> &str {
+    const PREFIXES: &[&str] = &["[用户参考图原件]\n", "[用户附件文件]\n"];
+    let mut rest = text;
+    for prefix in PREFIXES {
+        if let Some(after_prefix) = rest.strip_prefix(prefix) {
+            if let Some(idx) = after_prefix.find("\n\n") {
+                rest = &after_prefix[idx + 2..];
+            } else {
+                return "";
+            }
+        }
+    }
+    rest
+}
+
+fn normalize_fork_text(text: &str) -> String {
+    let lf = text.replace("\r\n", "\n");
+    strip_staged_files_prefix(&lf).trim().to_string()
+}
+
+fn match_fork_message<'a>(
+    fork_messages: &'a [ForkMessage],
+    user_turn_index: Option<usize>,
+    expected_text: &str,
+) -> Option<&'a ForkMessage> {
+    if fork_messages.is_empty() {
+        return None;
+    }
+    let norm_expected = normalize_fork_text(expected_text);
+    let raw_expected = expected_text.replace("\r\n", "\n").trim().to_string();
+    if let Some(idx) = user_turn_index {
+        if let Some(candidate) = fork_messages.get(idx) {
+            if norm_expected.is_empty()
+                || normalize_fork_text(&candidate.text) == norm_expected
+                || candidate.text.replace("\r\n", "\n").trim() == raw_expected
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    if norm_expected.is_empty() {
+        return None;
+    }
+    let matches: Vec<&ForkMessage> = fork_messages
+        .iter()
+        .filter(|m| {
+            normalize_fork_text(&m.text) == norm_expected
+                || m.text.replace("\r\n", "\n").trim() == raw_expected
+        })
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else if user_turn_index.is_none() {
+        matches.last().copied()
+    } else {
+        None
+    }
+}
+
 enum HydratedEntry {
     User {
         turn_id: u64,
+        user_turn_index: usize,
         text: String,
         images: Vec<Value>,
     },
     Assistant {
         turn_id: u64,
+        user_turn_index: Option<usize>,
         message_id: u64,
         text: String,
         thinking: String,
@@ -4542,6 +4870,8 @@ enum HydratedEntry {
 fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value {
     let mut entries: Vec<HydratedEntry> = Vec::new();
     let mut turn_id = 0u64;
+    let mut next_user_turn_index = 0usize;
+    let mut current_user_turn_index: Option<usize> = None;
     let mut next_msg_id = state.next_assistant_id;
     let mut last_assistant_idx: Option<usize> = None;
 
@@ -4644,8 +4974,12 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                         }
                     }
                 }
+                let user_turn_index = next_user_turn_index;
+                next_user_turn_index += 1;
+                current_user_turn_index = Some(user_turn_index);
                 entries.push(HydratedEntry::User {
                     turn_id,
+                    user_turn_index,
                     text,
                     images: ui_images,
                 });
@@ -4706,6 +5040,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
 
                 entries.push(HydratedEntry::Assistant {
                     turn_id,
+                    user_turn_index: current_user_turn_index,
                     message_id,
                     text,
                     thinking,
@@ -4747,6 +5082,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                         next_msg_id += 1;
                         entries.push(HydratedEntry::Assistant {
                             turn_id,
+                            user_turn_index: current_user_turn_index,
                             message_id: next_msg_id,
                             text: String::new(),
                             thinking: String::new(),
@@ -4886,18 +5222,21 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
         match entry {
             HydratedEntry::User {
                 turn_id,
+                user_turn_index,
                 text,
                 images,
             } => {
                 out_messages.push(json!({
                     "role": "user",
                     "turnId": turn_id,
+                    "userTurnIndex": user_turn_index,
                     "text": text,
                     "images": images,
                 }));
             }
             HydratedEntry::Assistant {
                 turn_id,
+                user_turn_index,
                 message_id,
                 text,
                 thinking,
@@ -4953,6 +5292,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                 out_messages.push(json!({
                     "role": "assistant",
                     "turnId": turn_id,
+                    "userTurnIndex": user_turn_index,
                     "messageId": message_id,
                     "text": text,
                     "thinking": thinking,
@@ -8610,6 +8950,308 @@ async function handle(rec) {
             transport.events.lock().unwrap().iter().all(|e| e["event"] != "generated_image"),
             "Figwright get_screenshot must not create AI generated_image cards"
         );
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fork_regenerate_and_edit_resend_flow() {
+        const FAKE_PI_FORK: &str = r#"
+import readline from 'node:readline';
+
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\n');
+let seq = 0;
+let forkCount = 0;
+const archiveBranches = [];
+let active = [];
+let currentModel = { provider: 'openai', id: 'gpt-5.4' };
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const { id, type } = msg;
+  if (type === 'get_state') {
+    send({ type: 'response', id, command: type, success: true, data: { model: currentModel, thinkingLevel: 'medium', sessionId: 'sess-fork', sessionFile: 'sess-fork.jsonl', sessionName: '分叉测试' } });
+    return;
+  }
+  if (type === 'get_available_models') {
+    send({ type: 'response', id, command: type, success: true, data: { models: [currentModel] } });
+    return;
+  }
+  if (type === 'get_available_thinking_levels') {
+    send({ type: 'response', id, command: type, success: true, data: { levels: ['medium'] } });
+    return;
+  }
+  if (type === 'get_session_stats') {
+    send({ type: 'response', id, command: type, success: true, data: { tokens: 100 } });
+    return;
+  }
+  if (type === 'get_messages') {
+    send({ type: 'response', id, command: type, success: true, data: { messages: active.map(e => e.msg) } });
+    return;
+  }
+  if (type === 'get_fork_messages') {
+    const messages = active
+      .filter(e => e.msg.role === 'user')
+      .map(e => ({ entryId: e.entryId, text: e.rawText }));
+    send({ type: 'response', id, command: type, success: true, data: { messages } });
+    return;
+  }
+  if (type === 'fork') {
+    const targetIdx = active.findIndex(e => e.entryId === msg.entryId);
+    if (targetIdx < 0) {
+      send({ type: 'response', id, command: type, success: false, error: 'entry not found' });
+      return;
+    }
+    const target = active[targetIdx];
+    if (target.rawText.includes('[cancel-fork]')) {
+      send({ type: 'response', id, command: type, success: true, data: { text: target.rawText, cancelled: true } });
+      return;
+    }
+    forkCount += 1;
+    archiveBranches.push(active.slice(targetIdx));
+    active = active.slice(0, targetIdx);
+    send({ type: 'response', id, command: type, success: true, data: { text: target.rawText, cancelled: false } });
+    return;
+  }
+  if (type === 'prompt') {
+    const text = msg.message || '';
+    const entryId = 'entry-' + (++seq);
+    active.push({ entryId, rawText: text, msg: { role: 'user', content: [{ type: 'text', text }] } });
+    send({ type: 'response', id, command: type, success: true });
+    if (text.includes('[slow-turn]')) {
+      setTimeout(() => {
+        const reply = 'slow-reply-' + forkCount;
+        active.push({ entryId: 'entry-' + (++seq), rawText: reply, msg: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: reply }] } });
+        send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: reply }] } });
+        send({ type: 'agent_settled', aborted: false });
+      }, 250);
+      return;
+    }
+    const reply = `reply:${text}:forks=${forkCount}:archived=${archiveBranches.length}`;
+    active.push({ entryId: 'entry-' + (++seq), rawText: reply, msg: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: reply }] } });
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: reply }] } });
+    send({ type: 'agent_settled', aborted: false });
+    return;
+  }
+  send({ type: 'response', id, command: type, success: true, data: {} });
+});
+"#;
+
+        struct ForkTestTransport {
+            launch: PiLaunch,
+            events: Mutex<Vec<Value>>,
+        }
+        impl PanelTransport for ForkTestTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-fork-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-fork.mjs");
+        std::fs::write(&script, FAKE_PI_FORK).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let transport = Arc::new(ForkTestTransport {
+            launch,
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for event; seen={:?}", transport.events.lock().unwrap());
+        };
+
+        // Send turn 0 and turn 1 (turn 1 has staged file prefix)
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("s0".into()),
+            text: Some("第一轮问题".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("s1".into()),
+            text: Some("[用户附件文件]\n- spec.md（12 B）：C:\\tmp\\spec.md\n\n第二轮原问题".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        // 1. Regenerate turn 1 matches despite stripped staged file prefix
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("regenerate_turn".into()),
+            request_id: Some("regen-1".into()),
+            user_turn_index: Some(1),
+            text: Some("第二轮原问题".into()),
+            ..Envelope::default()
+        });
+        let hyd1 = wait_event(&|e| e["event"] == "session_hydrated");
+        let hyd1_msgs = hyd1["messages"].as_array().unwrap();
+        assert_eq!(hyd1_msgs.len(), 2, "only turn 0 user+assistant should remain after forking turn 1");
+        assert_eq!(hyd1_msgs[0]["userTurnIndex"], 0);
+        assert_eq!(hyd1_msgs[1]["userTurnIndex"], 0);
+        let fork_ok1 = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "regen-1");
+        assert_eq!(fork_ok1["ok"], true);
+        let end1 = wait_event(&|e| e["event"] == "assistant_end");
+        assert!(end1["text"].as_str().unwrap().contains("forks=1"));
+        assert!(end1["text"].as_str().unwrap().contains("archived=1"));
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        // 2. Edit and resend turn 1 with new text
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("edit_and_resend".into()),
+            request_id: Some("edit-1".into()),
+            user_turn_index: Some(1),
+            original_text: Some("第二轮原问题".into()),
+            new_text: Some("第二轮新问题".into()),
+            ..Envelope::default()
+        });
+        let fork_ok2 = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "edit-1");
+        assert_eq!(fork_ok2["ok"], true);
+        assert_eq!(fork_ok2["text"], "第二轮新问题");
+        let end2 = wait_event(&|e| e["event"] == "assistant_end");
+        assert!(end2["text"].as_str().unwrap().contains("reply:第二轮新问题:forks=2"));
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        // 3. Unmatchable entry degrades gracefully to fallback
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("regenerate_turn".into()),
+            request_id: Some("regen-miss".into()),
+            user_turn_index: Some(99),
+            text: Some("不存在的消息".into()),
+            ..Envelope::default()
+        });
+        let fork_miss = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "regen-miss");
+        assert_eq!(fork_miss["ok"], false);
+        assert_eq!(fork_miss["fallback"], true);
+        assert_eq!(fork_miss["text"], "不存在的消息");
+
+        // 4. Duplicate prompts with mismatched index must not fork wrong turn
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("dup-1".into()),
+            text: Some("继续".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("dup-2".into()),
+            text: Some("继续".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("regenerate_turn".into()),
+            request_id: Some("dup-wrong".into()),
+            user_turn_index: Some(0),
+            text: Some("继续".into()),
+            ..Envelope::default()
+        });
+        let fork_dup = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "dup-wrong");
+        assert_eq!(fork_dup["ok"], false);
+        assert_eq!(fork_dup["fallback"], true);
+
+        // 5. Cancelled fork returns fallback: true
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("cf-send".into()),
+            text: Some("[cancel-fork]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("regenerate_turn".into()),
+            request_id: Some("cf-regen".into()),
+            user_turn_index: Some(4),
+            text: Some("[cancel-fork]".into()),
+            ..Envelope::default()
+        });
+        let fork_cancel = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "cf-regen");
+        assert_eq!(fork_cancel["ok"], false);
+        assert_eq!(fork_cancel["fallback"], true);
+        assert_eq!(fork_cancel["text"], "[cancel-fork]");
+
+        // 6. Idle guard rejects fork while busy
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("slow-1".into()),
+            text: Some("[slow-turn]".into()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "send_result" && e["requestId"] == "slow-1");
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("regenerate_turn".into()),
+            request_id: Some("busy-regen".into()),
+            user_turn_index: Some(0),
+            text: Some("第一轮问题".into()),
+            ..Envelope::default()
+        });
+        let fork_busy = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "busy-regen");
+        assert_eq!(fork_busy["ok"], false);
+        assert_eq!(fork_busy["fallback"], false);
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        // 7. Empty new_text rejected cleanly
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("edit_and_resend".into()),
+            request_id: Some("edit-empty".into()),
+            user_turn_index: Some(0),
+            original_text: Some("第一轮问题".into()),
+            new_text: Some("   ".into()),
+            ..Envelope::default()
+        });
+        let fork_empty = wait_event(&|e| e["event"] == "fork_action_result" && e["requestId"] == "edit-empty");
+        assert_eq!(fork_empty["ok"], false);
+        assert_eq!(fork_empty["fallback"], false);
 
         session.shut_down();
         let _ = std::fs::remove_dir_all(&dir);

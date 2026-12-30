@@ -58,6 +58,18 @@ pub enum SwitchSessionOutcome {
     Cancelled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkMessage {
+    pub entry_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkOutcome {
+    pub text: String,
+    pub cancelled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionListItem {
     pub id: String,
@@ -1691,6 +1703,69 @@ impl PiRpcClient {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default())
+    }
+
+    pub fn get_fork_messages(&self, timeout: Duration) -> Result<Vec<ForkMessage>, String> {
+        let result = self.request("get_fork_messages", Map::new(), timeout)?;
+        if !result.success {
+            return Err(result
+                .error
+                .unwrap_or_else(|| "读取可分叉消息失败".to_string()));
+        }
+        let items = result
+            .data
+            .as_ref()
+            .and_then(|d| d.get("messages"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(items
+            .into_iter()
+            .filter_map(|item| {
+                let entry_id = item.get("entryId")?.as_str()?.trim();
+                if entry_id.is_empty() {
+                    return None;
+                }
+                let text = item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(ForkMessage {
+                    entry_id: entry_id.to_string(),
+                    text,
+                })
+            })
+            .collect())
+    }
+
+    pub fn fork(&self, entry_id: &str, timeout: Duration) -> Result<ForkOutcome, String> {
+        let trimmed = entry_id.trim();
+        if trimmed.is_empty() {
+            return Err("分叉条目 ID 不能为空".to_string());
+        }
+        let mut payload = Map::new();
+        payload.insert("entryId".to_string(), Value::String(trimmed.to_string()));
+        let result = self.request("fork", payload, timeout)?;
+        if !result.success {
+            return Err(result
+                .error
+                .unwrap_or_else(|| "会话分叉失败".to_string()));
+        }
+        let text = result
+            .data
+            .as_ref()
+            .and_then(|d| d.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let cancelled = result
+            .data
+            .as_ref()
+            .and_then(|d| d.get("cancelled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(ForkOutcome { text, cancelled })
     }
 
     pub fn shutdown(&self) {
