@@ -276,11 +276,35 @@ export function mountPiPanel({
   // Maps turnKey -> { container, messageId } so generated image cards in a turn
   // render immediately and relocate beneath the turn's latest assistant reply text.
   const turnResultContainers = new Map();
+  const messageTurnIds = new Map();
+
+  const isGenerateImageTool = name => String(name || '').trim() === 'generate_image';
+
+  const extractAspectRatio = data => {
+    if (typeof data?.aspectRatio === 'string' && data.aspectRatio.trim()) {
+      return data.aspectRatio.trim();
+    }
+    if (typeof data?.details?.aspectRatio === 'string' && data.details.aspectRatio.trim()) {
+      return data.details.aspectRatio.trim();
+    }
+    if (typeof data?.args === 'string' && data.args.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(data.args);
+        if (typeof parsed?.aspectRatio === 'string' && parsed.aspectRatio.trim()) {
+          return parsed.aspectRatio.trim();
+        }
+      } catch {
+        // Ignore truncated args JSON
+      }
+    }
+    return '';
+  };
 
   const clearConversationUi = () => {
     contextMenu.close();
     imageCards.clear();
     turnResultContainers.clear();
+    messageTurnIds.clear();
     thread.clear();
   };
 
@@ -1167,6 +1191,7 @@ export function mountPiPanel({
           busy = true;
           thread.ensureAssistantMessage(data.messageId);
           if (data.turnId !== undefined && data.turnId !== null) {
+            messageTurnIds.set(String(data.messageId), data.turnId);
             const key = turnKeyFor(data.turnId, data.messageId);
             const existingSlot = turnResultContainers.get(key);
             if (existingSlot && existingSlot.messageId !== data.messageId) {
@@ -1191,23 +1216,59 @@ export function mountPiPanel({
             args: data.arguments,
           });
           break;
-        case 'tool_start':
+        case 'tool_start': {
+          const stage = data.stage || data.details?.stage || 'connecting';
+          const stageStatus = data.status || data.details?.status || '';
           thread.upsertToolEvent(data.messageId, {
             id: data.id,
             name: data.name,
             status: '运行中',
             args: data.args,
+            stage,
+            stageStatus,
           });
+          if (isGenerateImageTool(data.name)) {
+            const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.id}`;
+            const turnId = messageTurnIds.get(String(targetMsgId)) ?? null;
+            const slot = getOrCreateTurnContainer(turnKeyFor(turnId, targetMsgId), targetMsgId);
+            thread.startImagePlaceholder(targetMsgId, {
+              id: data.id,
+              turnId,
+              aspectRatio: extractAspectRatio(data) || '1:1',
+              stage,
+              status: stageStatus,
+              container: slot.container,
+            });
+          }
           break;
-        case 'tool_update':
+        }
+        case 'tool_update': {
+          const stage = data.stage || data.details?.stage || '';
+          const stageStatus = data.status || data.details?.status || data.text || '';
           thread.upsertToolEvent(data.messageId, {
             id: data.id,
             name: data.name,
             status: '运行中',
             args: data.args,
             detail: data.text,
+            stage,
+            stageStatus,
           });
+          if (isGenerateImageTool(data.name)) {
+            const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.id}`;
+            const turnId = messageTurnIds.get(String(targetMsgId)) ?? null;
+            const slot = getOrCreateTurnContainer(turnKeyFor(turnId, targetMsgId), targetMsgId);
+            thread.updateImagePlaceholder(targetMsgId, {
+              id: data.id,
+              turnId,
+              aspectRatio: extractAspectRatio(data) || undefined,
+              stage: stage || undefined,
+              status: stageStatus || undefined,
+              container: slot.container,
+            });
+          }
           break;
+        }
         case 'tool_end':
           thread.upsertToolEvent(data.messageId, {
             id: data.id,
@@ -1218,6 +1279,17 @@ export function mountPiPanel({
             durationMs: data.durationMs,
             isError: Boolean(data.isError),
           });
+          if (isGenerateImageTool(data.name)) {
+            if (data.isError) {
+              thread.settleImagePlaceholder({ id: data.id, state: 'error', text: '生图失败' });
+            } else {
+              thread.updateImagePlaceholder(data.messageId, {
+                id: data.id,
+                stage: 'publishing',
+                status: '正在交付原图…',
+              });
+            }
+          }
           break;
         case 'tool_result':
           thread.upsertToolEvent(data.messageId, {
@@ -1227,6 +1299,9 @@ export function mountPiPanel({
             detail: data.text,
             isError: Boolean(data.isError),
           });
+          if (isGenerateImageTool(data.toolName) && data.isError) {
+            thread.settleImagePlaceholder({ id: data.toolCallId, state: 'error', text: '生图失败' });
+          }
           break;
         case 'assistant_end':
           thread.finishAssistantMessage(data.messageId, {
@@ -1242,8 +1317,10 @@ export function mountPiPanel({
           break;
         case 'generated_image': {
           const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.imageId}`;
-          const key = turnKeyFor(data.turnId, targetMsgId);
+          const turnId = data.turnId ?? messageTurnIds.get(String(targetMsgId)) ?? null;
+          const key = turnKeyFor(turnId, targetMsgId);
           const slot = getOrCreateTurnContainer(key, targetMsgId);
+          thread.resolveImagePlaceholder({ messageId: targetMsgId, turnId });
           imageCards.renderCard(slot.container, {
             imageId: data.imageId,
             width: data.width,

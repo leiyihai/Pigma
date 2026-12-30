@@ -398,6 +398,42 @@ fn format_tool_args(args: Option<&Value>) -> String {
     }
 }
 
+const MAX_TOOL_STAGE_CHARS: usize = 64;
+const MAX_TOOL_STATUS_CHARS: usize = 120;
+const MAX_TOOL_ASPECT_CHARS: usize = 32;
+const MAX_TOOL_DETAIL_FIELD_CHARS: usize = 240;
+const MAX_TOOL_DETAIL_KEYS: usize = 16;
+
+fn clean_opt_str(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let text = value.and_then(Value::as_str)?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(text, max_chars))
+}
+
+fn sanitize_tool_details(details: Option<&serde_json::Map<String, Value>>) -> Option<Value> {
+    let map = details?;
+    let mut out = serde_json::Map::new();
+    for (key, value) in map {
+        if out.len() >= MAX_TOOL_DETAIL_KEYS {
+            break;
+        }
+        let cleaned = match value {
+            Value::String(s) => Value::String(truncate_chars(s, MAX_TOOL_DETAIL_FIELD_CHARS)),
+            Value::Number(n) => Value::Number(n.clone()),
+            Value::Bool(b) => Value::Bool(*b),
+            _ => continue,
+        };
+        out.insert(key.clone(), cleaned);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(Value::Object(out))
+    }
+}
+
 fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &Value) -> Value {
     let id = record
         .get("toolCallId")
@@ -413,18 +449,37 @@ fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &
         .unwrap_or(false);
     let args = format_tool_args(record.get("args"));
     let duration_ms = record.get("durationMs").and_then(Value::as_u64);
-    let raw_text = match rec_type {
-        "tool_execution_update" => extract_result_text(record.get("partialResult")),
-        "tool_execution_end" => extract_result_text(record.get("result")),
-        _ => String::new(),
+    let raw_payload = match rec_type {
+        "tool_execution_update" => record.get("partialResult"),
+        "tool_execution_end" => record.get("result"),
+        _ => None,
     };
+    let raw_text = match raw_payload {
+        Some(p) => extract_result_text(Some(p)),
+        None => String::new(),
+    };
+    let raw_details = raw_payload
+        .and_then(|p| p.get("details"))
+        .and_then(Value::as_object);
+    let stage = clean_opt_str(raw_details.and_then(|d| d.get("stage")), MAX_TOOL_STAGE_CHARS);
+    let status = clean_opt_str(
+        raw_details.and_then(|d| d.get("status")),
+        MAX_TOOL_STATUS_CHARS,
+    );
+    let aspect_ratio = clean_opt_str(
+        raw_details
+            .and_then(|d| d.get("aspectRatio"))
+            .or_else(|| record.get("args").and_then(|a| a.get("aspectRatio"))),
+        MAX_TOOL_ASPECT_CHARS,
+    );
+    let details = sanitize_tool_details(raw_details);
     let text = truncate_chars(&raw_text, MAX_TOOL_TEXT_CHARS);
     let event_name = match rec_type {
         "tool_execution_start" => "tool_start",
         "tool_execution_update" => "tool_update",
         _ => "tool_end",
     };
-    json!({
+    let mut event = json!({
         "channel": CHANNEL,
         "event": event_name,
         "messageId": message_id,
@@ -434,7 +489,22 @@ fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &
         "args": args,
         "durationMs": duration_ms,
         "text": text,
-    })
+    });
+    if let Some(obj) = event.as_object_mut() {
+        if let Some(s) = stage {
+            obj.insert("stage".to_string(), Value::String(s));
+        }
+        if let Some(s) = status {
+            obj.insert("status".to_string(), Value::String(s));
+        }
+        if let Some(ar) = aspect_ratio {
+            obj.insert("aspectRatio".to_string(), Value::String(ar));
+        }
+        if let Some(d) = details {
+            obj.insert("details".to_string(), d);
+        }
+    }
+    event
 }
 
 
@@ -5657,6 +5727,80 @@ process.stdin.on('end', () => process.exit(0));
         assert_eq!(end_ev["event"], "tool_end");
         assert_eq!(end_ev["durationMs"], 245);
         assert_eq!(end_ev["text"], "ok");
+    }
+
+    #[test]
+    fn build_tool_execution_event_forwards_progress_details_and_aspect_ratio() {
+        let start_record = json!({
+            "type": "tool_execution_start",
+            "toolCallId": "img-1",
+            "toolName": "generate_image",
+            "args": {
+                "prompt": "赛博朋克城市夜景",
+                "aspectRatio": "16:9"
+            }
+        });
+        let start_ev = build_tool_execution_event("tool_execution_start", Some(12), &start_record);
+        assert_eq!(start_ev["channel"], CHANNEL);
+        assert_eq!(start_ev["event"], "tool_start");
+        assert_eq!(start_ev["messageId"], 12);
+        assert_eq!(start_ev["id"], "img-1");
+        assert_eq!(start_ev["name"], "generate_image");
+        assert_eq!(start_ev["aspectRatio"], "16:9");
+
+        let update_record = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "img-1",
+            "toolName": "generate_image",
+            "args": { "aspectRatio": "1:1" },
+            "partialResult": {
+                "content": [{ "type": "text", "text": "GPT Image 2 绘制中…" }],
+                "details": {
+                    "status": "GPT Image 2 绘制中…",
+                    "stage": "generating",
+                    "aspectRatio": "9:16",
+                    "effort": "high",
+                    "threadId": "thread-abc",
+                    "nested": { "skip": true },
+                    "note": "长".repeat(400)
+                }
+            }
+        });
+        let update_ev =
+            build_tool_execution_event("tool_execution_update", Some(12), &update_record);
+        assert_eq!(update_ev["event"], "tool_update");
+        assert_eq!(update_ev["text"], "GPT Image 2 绘制中…");
+        assert_eq!(update_ev["stage"], "generating");
+        assert_eq!(update_ev["status"], "GPT Image 2 绘制中…");
+        assert_eq!(update_ev["aspectRatio"], "9:16");
+        assert_eq!(update_ev["details"]["effort"], "high");
+        assert_eq!(update_ev["details"]["threadId"], "thread-abc");
+        assert!(update_ev["details"].get("nested").is_none());
+        assert!(update_ev["details"]["note"].as_str().unwrap().contains("已截断"));
+
+        let end_record = json!({
+            "type": "tool_execution_end",
+            "toolCallId": "img-1",
+            "toolName": "generate_image",
+            "isError": false,
+            "durationMs": 12345,
+            "result": {
+                "content": [{ "type": "text", "text": "done" }],
+                "details": {
+                    "width": 1024,
+                    "height": 1536,
+                    "format": "PNG",
+                    "elapsedMs": 12345
+                }
+            }
+        });
+        let end_ev = build_tool_execution_event("tool_execution_end", Some(12), &end_record);
+        assert_eq!(end_ev["event"], "tool_end");
+        assert_eq!(end_ev["durationMs"], 12345);
+        assert_eq!(end_ev["details"]["width"], 1024);
+        assert_eq!(end_ev["details"]["height"], 1536);
+        assert_eq!(end_ev["details"]["format"], "PNG");
+        assert_eq!(end_ev["details"]["elapsedMs"], 12345);
     }
 
     #[test]
