@@ -699,6 +699,134 @@ main {
   color: var(--text-secondary);
 }
 
+/* Message-level action bars (copy / regenerate / edit & resend) */
+.aui-message-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.aui-user-actions {
+  justify-content: flex-end;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.aui-user-message:hover .aui-user-actions,
+.aui-user-message:focus-within .aui-user-actions {
+  opacity: 1;
+}
+
+.aui-assistant-actions {
+  justify-content: flex-start;
+  opacity: 0.72;
+  transition: opacity 120ms ease;
+}
+
+.aui-assistant-message:hover .aui-assistant-actions,
+.aui-assistant-message:focus-within .aui-assistant-actions {
+  opacity: 1;
+}
+
+.aui-message-action-btn {
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.aui-message-action-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--border) 80%, transparent);
+  color: var(--text);
+}
+
+.aui-message-action-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.aui-message-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.aui-message-action-btn[data-copied="true"] {
+  color: var(--brand);
+}
+
+.aui-user-edit-box {
+  width: 100%;
+  max-width: 96%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--brand) 60%, var(--border));
+  background: var(--bg-secondary);
+}
+
+.aui-user-edit-input {
+  width: 100%;
+  min-height: 44px;
+  max-height: 160px;
+  resize: vertical;
+  border: none;
+  outline: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.aui-user-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.aui-user-edit-cancel,
+.aui-user-edit-save {
+  padding: 3px 9px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.aui-user-edit-cancel {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.aui-user-edit-cancel:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.aui-user-edit-save {
+  border: 1px solid var(--brand);
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.aui-user-edit-save:disabled,
+.aui-user-edit-cancel:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Collapsible reasoning & tool process (default closed, single-line summary) */
 .aui-reasoning-group,
 .aui-tool-group {
