@@ -195,6 +195,9 @@ trait PanelTransport: Send + Sync + 'static {
     fn read_clipboard_files(&self) -> Vec<PathBuf> {
         Vec::new()
     }
+    fn pick_attachments(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
     fn copy_png(&self, _png_bytes: &[u8]) -> bool {
         false
     }
@@ -305,6 +308,19 @@ impl PanelTransport for TauriPanelTransport {
         insert::read_clipboard_files()
     }
 
+    fn pick_attachments(&self) -> Option<Vec<PathBuf>> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("选择图片或常用文档")
+            .add_filter("图片与常用文档", &attachment_picker_extensions())
+            .add_filter("图片", &["png", "jpg", "jpeg", "webp"])
+            .add_filter("常用文档", ALLOWED_FILE_EXTENSIONS);
+        let window = self.app.get_webview(LABEL).map(|panel| panel.window());
+        if let Some(window) = &window {
+            dialog = dialog.set_parent(window);
+        }
+        dialog.pick_files()
+    }
+
     fn copy_png(&self, png_bytes: &[u8]) -> bool {
         insert::copy_png_bytes(&self.app, png_bytes)
     }
@@ -398,6 +414,42 @@ fn format_tool_args(args: Option<&Value>) -> String {
     }
 }
 
+const MAX_TOOL_STAGE_CHARS: usize = 64;
+const MAX_TOOL_STATUS_CHARS: usize = 120;
+const MAX_TOOL_ASPECT_CHARS: usize = 32;
+const MAX_TOOL_DETAIL_FIELD_CHARS: usize = 240;
+const MAX_TOOL_DETAIL_KEYS: usize = 16;
+
+fn clean_opt_str(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let text = value.and_then(Value::as_str)?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(text, max_chars))
+}
+
+fn sanitize_tool_details(details: Option<&serde_json::Map<String, Value>>) -> Option<Value> {
+    let map = details?;
+    let mut out = serde_json::Map::new();
+    for (key, value) in map {
+        if out.len() >= MAX_TOOL_DETAIL_KEYS {
+            break;
+        }
+        let cleaned = match value {
+            Value::String(s) => Value::String(truncate_chars(s, MAX_TOOL_DETAIL_FIELD_CHARS)),
+            Value::Number(n) => Value::Number(n.clone()),
+            Value::Bool(b) => Value::Bool(*b),
+            _ => continue,
+        };
+        out.insert(key.clone(), cleaned);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(Value::Object(out))
+    }
+}
+
 fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &Value) -> Value {
     let id = record
         .get("toolCallId")
@@ -413,18 +465,37 @@ fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &
         .unwrap_or(false);
     let args = format_tool_args(record.get("args"));
     let duration_ms = record.get("durationMs").and_then(Value::as_u64);
-    let raw_text = match rec_type {
-        "tool_execution_update" => extract_result_text(record.get("partialResult")),
-        "tool_execution_end" => extract_result_text(record.get("result")),
-        _ => String::new(),
+    let raw_payload = match rec_type {
+        "tool_execution_update" => record.get("partialResult"),
+        "tool_execution_end" => record.get("result"),
+        _ => None,
     };
+    let raw_text = match raw_payload {
+        Some(p) => extract_result_text(Some(p)),
+        None => String::new(),
+    };
+    let raw_details = raw_payload
+        .and_then(|p| p.get("details"))
+        .and_then(Value::as_object);
+    let stage = clean_opt_str(raw_details.and_then(|d| d.get("stage")), MAX_TOOL_STAGE_CHARS);
+    let status = clean_opt_str(
+        raw_details.and_then(|d| d.get("status")),
+        MAX_TOOL_STATUS_CHARS,
+    );
+    let aspect_ratio = clean_opt_str(
+        raw_details
+            .and_then(|d| d.get("aspectRatio"))
+            .or_else(|| record.get("args").and_then(|a| a.get("aspectRatio"))),
+        MAX_TOOL_ASPECT_CHARS,
+    );
+    let details = sanitize_tool_details(raw_details);
     let text = truncate_chars(&raw_text, MAX_TOOL_TEXT_CHARS);
     let event_name = match rec_type {
         "tool_execution_start" => "tool_start",
         "tool_execution_update" => "tool_update",
         _ => "tool_end",
     };
-    json!({
+    let mut event = json!({
         "channel": CHANNEL,
         "event": event_name,
         "messageId": message_id,
@@ -434,7 +505,22 @@ fn build_tool_execution_event(rec_type: &str, message_id: Option<u64>, record: &
         "args": args,
         "durationMs": duration_ms,
         "text": text,
-    })
+    });
+    if let Some(obj) = event.as_object_mut() {
+        if let Some(s) = stage {
+            obj.insert("stage".to_string(), Value::String(s));
+        }
+        if let Some(s) = status {
+            obj.insert("status".to_string(), Value::String(s));
+        }
+        if let Some(ar) = aspect_ratio {
+            obj.insert("aspectRatio".to_string(), Value::String(ar));
+        }
+        if let Some(d) = details {
+            obj.insert("details".to_string(), d);
+        }
+    }
+    event
 }
 
 
@@ -1057,6 +1143,10 @@ impl PiChatSession {
             Some("read_clipboard_files") => {
                 let request_id = env.request_id.unwrap_or_default();
                 self.handle_read_clipboard_files_command(request_id);
+            }
+            Some("pick_attachments") => {
+                let request_id = env.request_id.unwrap_or_default();
+                self.handle_pick_attachments_command(request_id);
             }
             Some("abort") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -2000,13 +2090,39 @@ impl PiChatSession {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
             let paths = session.transport.read_clipboard_files();
-            let (items, error) = load_clipboard_attachment_items(&paths);
+            let (items, error) = load_attachment_items_from_paths(&paths);
             session.transport.post(json!({
                 "channel": CHANNEL,
                 "event": "clipboard_files_result",
                 "requestId": request_id,
                 "items": items,
                 "error": error,
+            }));
+        });
+    }
+
+    fn handle_pick_attachments_command(self: &Arc<Self>, request_id: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(paths) = session.transport.pick_attachments() else {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "pick_attachments_result",
+                    "requestId": request_id,
+                    "items": [],
+                    "error": Value::Null,
+                    "cancelled": true,
+                }));
+                return;
+            };
+            let (items, error) = load_attachment_items_from_paths(&paths);
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "pick_attachments_result",
+                "requestId": request_id,
+                "items": items,
+                "error": error,
+                "cancelled": false,
             }));
         });
     }
@@ -4233,7 +4349,18 @@ fn format_prompt_with_attachments(
     out
 }
 
+fn attachment_picker_extensions() -> Vec<&'static str> {
+    let mut exts = Vec::with_capacity(4 + ALLOWED_FILE_EXTENSIONS.len());
+    exts.extend_from_slice(&["png", "jpg", "jpeg", "webp"]);
+    exts.extend_from_slice(ALLOWED_FILE_EXTENSIONS);
+    exts
+}
+
 fn load_clipboard_attachment_items(paths: &[PathBuf]) -> (Vec<Value>, Option<String>) {
+    load_attachment_items_from_paths(paths)
+}
+
+fn load_attachment_items_from_paths(paths: &[PathBuf]) -> (Vec<Value>, Option<String>) {
     let mut items = Vec::new();
     let mut image_count = 0usize;
     let mut file_count = 0usize;
@@ -5092,6 +5219,120 @@ mod tests {
 
         let text_only = format_prompt_with_attachments("你好", &[], &[]);
         assert_eq!(text_only, "你好");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pick_attachments_command_reuses_limits_and_handles_cancel() {
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-pick-attachments-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md_path = dir.join("spec.md");
+        let jpg_path = dir.join("ref.jpg");
+        let exe_path = dir.join("blocked.exe");
+        std::fs::write(&md_path, b"# spec").unwrap();
+        std::fs::write(&jpg_path, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let mut many_docs = Vec::new();
+        for i in 0..7 {
+            let path = dir.join(format!("doc-{i}.txt"));
+            std::fs::write(&path, b"ok").unwrap();
+            many_docs.push(path);
+        }
+        let (limited_items, limited_err) = load_attachment_items_from_paths(&many_docs);
+        assert_eq!(limited_items.len(), MAX_FILE_ATTACHMENTS);
+        assert!(limited_err.is_some());
+
+        let mut many_imgs = Vec::new();
+        for i in 0..5 {
+            let path = dir.join(format!("img-{i}.jpg"));
+            std::fs::write(&path, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+            many_imgs.push(path);
+        }
+        let (limited_imgs, limited_img_err) = load_attachment_items_from_paths(&many_imgs);
+        assert_eq!(limited_imgs.len(), MAX_IMAGES);
+        assert!(limited_img_err.is_some());
+
+        struct PickerTransport {
+            result: Mutex<Option<Vec<PathBuf>>>,
+            events: Mutex<Vec<Value>>,
+        }
+
+        impl PanelTransport for PickerTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+            fn pick_attachments(&self) -> Option<Vec<PathBuf>> {
+                self.result.lock().unwrap().take()
+            }
+        }
+
+        let wait_event = |transport: &PickerTransport, req_id: &str| -> Value {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(ev) = transport
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|ev| {
+                        ev["event"] == "pick_attachments_result"
+                            && ev["requestId"] == req_id
+                    })
+                    .cloned()
+                {
+                    return ev;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for pick_attachments_result ({req_id})"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        let transport = Arc::new(PickerTransport {
+            result: Mutex::new(None),
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("pick_attachments".to_string()),
+            request_id: Some("pick-cancel".to_string()),
+            ..Default::default()
+        });
+        let cancelled = wait_event(&transport, "pick-cancel");
+        assert_eq!(cancelled["cancelled"], true);
+        assert_eq!(cancelled["items"].as_array().unwrap().len(), 0);
+        assert!(cancelled["error"].is_null());
+
+        *transport.result.lock().unwrap() = Some(vec![md_path, jpg_path, exe_path]);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("pick_attachments".to_string()),
+            request_id: Some("pick-ok".to_string()),
+            ..Default::default()
+        });
+        let picked = wait_event(&transport, "pick-ok");
+        assert_eq!(picked["cancelled"], false);
+        let items = picked["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["kind"], "file");
+        assert_eq!(items[0]["name"], "spec.md");
+        assert_eq!(items[1]["kind"], "image");
+        assert_eq!(items[1]["mimeType"], "image/jpeg");
+        assert!(picked["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("blocked.exe")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6047,6 +6288,80 @@ process.stdin.on('end', () => process.exit(0));
         assert_eq!(end_ev["event"], "tool_end");
         assert_eq!(end_ev["durationMs"], 245);
         assert_eq!(end_ev["text"], "ok");
+    }
+
+    #[test]
+    fn build_tool_execution_event_forwards_progress_details_and_aspect_ratio() {
+        let start_record = json!({
+            "type": "tool_execution_start",
+            "toolCallId": "img-1",
+            "toolName": "generate_image",
+            "args": {
+                "prompt": "赛博朋克城市夜景",
+                "aspectRatio": "16:9"
+            }
+        });
+        let start_ev = build_tool_execution_event("tool_execution_start", Some(12), &start_record);
+        assert_eq!(start_ev["channel"], CHANNEL);
+        assert_eq!(start_ev["event"], "tool_start");
+        assert_eq!(start_ev["messageId"], 12);
+        assert_eq!(start_ev["id"], "img-1");
+        assert_eq!(start_ev["name"], "generate_image");
+        assert_eq!(start_ev["aspectRatio"], "16:9");
+
+        let update_record = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "img-1",
+            "toolName": "generate_image",
+            "args": { "aspectRatio": "1:1" },
+            "partialResult": {
+                "content": [{ "type": "text", "text": "GPT Image 2 绘制中…" }],
+                "details": {
+                    "status": "GPT Image 2 绘制中…",
+                    "stage": "generating",
+                    "aspectRatio": "9:16",
+                    "effort": "high",
+                    "threadId": "thread-abc",
+                    "nested": { "skip": true },
+                    "note": "长".repeat(400)
+                }
+            }
+        });
+        let update_ev =
+            build_tool_execution_event("tool_execution_update", Some(12), &update_record);
+        assert_eq!(update_ev["event"], "tool_update");
+        assert_eq!(update_ev["text"], "GPT Image 2 绘制中…");
+        assert_eq!(update_ev["stage"], "generating");
+        assert_eq!(update_ev["status"], "GPT Image 2 绘制中…");
+        assert_eq!(update_ev["aspectRatio"], "9:16");
+        assert_eq!(update_ev["details"]["effort"], "high");
+        assert_eq!(update_ev["details"]["threadId"], "thread-abc");
+        assert!(update_ev["details"].get("nested").is_none());
+        assert!(update_ev["details"]["note"].as_str().unwrap().contains("已截断"));
+
+        let end_record = json!({
+            "type": "tool_execution_end",
+            "toolCallId": "img-1",
+            "toolName": "generate_image",
+            "isError": false,
+            "durationMs": 12345,
+            "result": {
+                "content": [{ "type": "text", "text": "done" }],
+                "details": {
+                    "width": 1024,
+                    "height": 1536,
+                    "format": "PNG",
+                    "elapsedMs": 12345
+                }
+            }
+        });
+        let end_ev = build_tool_execution_event("tool_execution_end", Some(12), &end_record);
+        assert_eq!(end_ev["event"], "tool_end");
+        assert_eq!(end_ev["durationMs"], 12345);
+        assert_eq!(end_ev["details"]["width"], 1024);
+        assert_eq!(end_ev["details"]["height"], 1536);
+        assert_eq!(end_ev["details"]["format"], "PNG");
+        assert_eq!(end_ev["details"]["elapsedMs"], 12345);
     }
 
     #[test]

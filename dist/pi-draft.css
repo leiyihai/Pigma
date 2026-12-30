@@ -420,6 +420,119 @@ main {
   background: var(--bg-tertiary, var(--hover));
 }
 
+/* Restrained empty-session welcome overlay */
+.pi-welcome {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 20px 14px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.pi-welcome-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  max-width: 100%;
+}
+
+.pi-welcome-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--bg-secondary);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pi-welcome-icon {
+  display: block;
+}
+
+.pi-welcome-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.pi-welcome-workspace {
+  margin: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pi-welcome-cards {
+  width: 100%;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pi-welcome-card {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.pi-welcome-card:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--brand) 55%, var(--border));
+}
+
+.pi-welcome-card:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.pi-welcome-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi-welcome-card-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
 /* User message: right-aligned low-contrast rounded bubble */
 .aui-user-message {
   display: flex;
@@ -520,6 +633,55 @@ main {
   font-size: 10px;
   color: var(--text-secondary);
   line-height: 1;
+}
+
+/* Real-time streaming focus line above active assistant reply */
+.aui-focus-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.aui-focus-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--brand);
+  animation: aui-focus-pulse 1.5s ease-in-out infinite;
+}
+
+.aui-focus-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.aui-focus-timer {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+@keyframes aui-focus-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
 }
 
 .aui-message-error {
@@ -1195,8 +1357,9 @@ main {
 .pi-composer textarea {
   min-width: 0;
   width: 100%;
-  min-height: 48px;
-  max-height: 140px;
+  min-height: 28px;
+  max-height: 168px;
+  overflow-y: hidden;
   resize: none;
   font: inherit;
   font-size: 12.5px;
@@ -1222,6 +1385,38 @@ main {
   gap: 6px;
   min-width: 0;
   padding-top: 2px;
+}
+
+.pi-attach-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.pi-attach-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: var(--border);
+}
+.pi-attach-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.pi-attach-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .pi-composer-controls {
@@ -1464,6 +1659,111 @@ button {
   max-width: 100%;
 }
 
+/* Adaptive shimmer placeholder card for generate_image */
+.pi-gen-placeholder {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-height: 116px;
+  max-height: min(360px, 56vh);
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.pi-gen-placeholder-shimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    color-mix(in srgb, var(--text) 7%, transparent) 45%,
+    color-mix(in srgb, var(--brand) 12%, transparent) 52%,
+    transparent 75%
+  );
+  background-size: 220% 100%;
+  animation: pi-gen-shimmer 1.8s ease-in-out infinite;
+}
+
+.pi-gen-placeholder-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  max-width: 100%;
+}
+
+.pi-gen-placeholder-stage {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.pi-gen-placeholder-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pi-gen-placeholder-ratio {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+}
+
+.pi-gen-placeholder[data-state="aborted"] .pi-gen-placeholder-shimmer,
+.pi-gen-placeholder[data-state="error"] .pi-gen-placeholder-shimmer {
+  animation: none;
+  opacity: 0;
+}
+
+.pi-gen-placeholder[data-state="aborted"] {
+  background: color-mix(in srgb, var(--bg-secondary) 80%, var(--bg));
+}
+
+.pi-gen-placeholder[data-state="aborted"] .pi-gen-placeholder-stage {
+  color: var(--text-secondary);
+}
+
+.pi-gen-placeholder[data-state="error"] {
+  border-color: color-mix(in srgb, var(--error) 65%, var(--border));
+  background: var(--error-bg);
+}
+
+.pi-gen-placeholder[data-state="error"] .pi-gen-placeholder-stage {
+  color: var(--error);
+}
+
+@keyframes pi-gen-shimmer {
+  0% { background-position: 140% 0; }
+  100% { background-position: -80% 0; }
+}
+
+@keyframes pi-card-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .pi-image-card {
   width: 100%;
   min-width: 0;
@@ -1475,6 +1775,15 @@ button {
   border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   border-radius: 10px;
   background: var(--bg-secondary);
+  animation: pi-card-fade-in 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aui-focus-dot,
+  .pi-gen-placeholder-shimmer,
+  .pi-image-card {
+    animation: none;
+  }
 }
 
 .pi-image-card-preview-btn {

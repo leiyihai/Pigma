@@ -14,6 +14,163 @@ const BOTTOM_THRESHOLD_PX = 24;
 const MAX_TOOL_ARGS_CHARS = 800;
 const MAX_TOOL_DETAIL_CHARS = 1800;
 const MAX_REASONING_CHARS = 6000;
+const MIN_PLACEHOLDER_RATIO = 0.5;
+const MAX_PLACEHOLDER_RATIO = 2.5;
+
+const TOOL_LABELS = new Map([
+  ['generate_image', '原生生图'],
+  ['publish_generated_image', '交付原图'],
+  ['read', '查看文件'],
+  ['write', '写入文件'],
+  ['edit', '编辑文件'],
+  ['bash', '执行命令'],
+  ['grep', '搜索内容'],
+  ['find', '查找文件'],
+  ['ls', '浏览目录'],
+  ['ping', '检测画布连接'],
+  ['list_files', '查看已打开文件'],
+  ['use_file', '切换目标文件'],
+  ['get_selection', '读取当前选区'],
+  ['get_document', '读取文档结构'],
+  ['get_node', '读取节点信息'],
+  ['get_nodes_info', '读取节点信息'],
+  ['get_pages', '读取页面列表'],
+  ['get_metadata', '读取画布元数据'],
+  ['get_styles', '读取样式'],
+  ['get_variable_defs', '读取变量定义'],
+  ['get_local_components', '读取组件信息'],
+  ['get_component_api', '读取组件信息'],
+  ['scan_components', '扫描组件'],
+  ['get_design_context', '读取设计上下文'],
+  ['get_screenshot', '画布截图'],
+  ['save_screenshots', '导出截图'],
+  ['save_image_fills', '导出图片填充'],
+  ['export_pdf', '导出 PDF'],
+  ['export_video', '导出视频'],
+  ['search_nodes', '查找画布节点'],
+  ['scan_text_nodes', '查找文本节点'],
+  ['scan_nodes_by_types', '按类型查找节点'],
+  ['create_frame', '创建画框'],
+  ['create_text', '创建文本'],
+  ['create_rectangle', '创建矩形'],
+  ['create_ellipse', '创建椭圆'],
+  ['create_shape', '创建形状'],
+  ['create_vector', '创建矢量图形'],
+  ['create_component', '创建组件'],
+  ['create_instance', '创建实例'],
+  ['create_section', '创建分区'],
+  ['set_text', '编辑文本'],
+  ['set_text_properties', '编辑文本属性'],
+  ['set_text_range', '编辑文本选区'],
+  ['set_fills', '设置填充'],
+  ['set_strokes', '设置描边'],
+  ['set_effects', '设置效果'],
+  ['set_opacity', '设置透明度'],
+  ['set_visible', '切换显示'],
+  ['set_corner_radius', '设置圆角'],
+  ['set_auto_layout', '调整自动布局'],
+  ['set_layout_props', '调整布局属性'],
+  ['set_layout_grids', '调整网格布局'],
+  ['set_position', '调整位置'],
+  ['move_nodes', '移动节点'],
+  ['align_nodes', '对齐节点'],
+  ['resize_nodes', '调整尺寸'],
+  ['rename_node', '重命名节点'],
+  ['batch_rename_nodes', '批量重命名'],
+  ['delete_nodes', '删除节点'],
+  ['clone_node', '复制节点'],
+  ['group_nodes', '编组节点'],
+  ['ungroup_nodes', '取消编组'],
+  ['import_image', '导入图片'],
+  ['set_image_fill', '设置图片填充'],
+  ['import_svg', '导入 SVG'],
+  ['batch', '批量画布操作'],
+  ['design_diff', '对比设计差异'],
+]);
+
+const IMAGE_STAGE_LABELS = new Map([
+  ['connecting', '连接 Codex…'],
+  ['generating', 'GPT Image 2 绘制中…'],
+  ['saving', '保存原图…'],
+  ['inspecting', '视觉自检…'],
+  ['publishing', '正在交付原图…'],
+]);
+
+function stripTrailingPeriod(text) {
+  return String(text ?? '').trim().replace(/[。]+$/, '');
+}
+
+function normalizeToolKey(name) {
+  return String(name ?? '')
+    .trim()
+    .replace(/^(?:mcp__figwright__|figwright[:_])/i, '');
+}
+
+export function formatToolLabel(name) {
+  const key = normalizeToolKey(name);
+  if (!key) return '工具';
+  return TOOL_LABELS.get(key) || key;
+}
+
+export function parseAspectRatio(raw) {
+  const text = String(raw ?? '').trim().toLowerCase();
+  const match = text.match(/^(\d+(?:\.\d+)?)\s*[:x×*\/]\s*(\d+(?:\.\d+)?)$/);
+  if (!match) {
+    return { width: 1, height: 1, ratio: 1, label: '1:1', cssAspectRatio: '1 / 1' };
+  }
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: 1, height: 1, ratio: 1, label: '1:1', cssAspectRatio: '1 / 1' };
+  }
+  const rawRatio = width / height;
+  let ratio = rawRatio;
+  let cssAspectRatio = `${width} / ${height}`;
+  if (rawRatio < MIN_PLACEHOLDER_RATIO) {
+    ratio = MIN_PLACEHOLDER_RATIO;
+    cssAspectRatio = '1 / 2';
+  } else if (rawRatio > MAX_PLACEHOLDER_RATIO) {
+    ratio = MAX_PLACEHOLDER_RATIO;
+    cssAspectRatio = '5 / 2';
+  }
+  const sep = text.includes('x') || text.includes('×') || text.includes('*') ? '×' : ':';
+  return { width, height, ratio, label: `${width}${sep}${height}`, cssAspectRatio };
+}
+
+function formatImageStageText(stage, status) {
+  const explicit = stripTrailingPeriod(status);
+  if (explicit) return explicit;
+  const key = String(stage ?? '').trim().toLowerCase();
+  return IMAGE_STAGE_LABELS.get(key) || '连接 Codex…';
+}
+
+function formatToolFocusAction(name, stageStatus, stage) {
+  const key = normalizeToolKey(name);
+  if (key === 'generate_image') {
+    const explicit = stripTrailingPeriod(stageStatus);
+    if (explicit) return explicit;
+    if (stage) return formatImageStageText(stage, '');
+    return '正在使用 GPT Image 2 绘制图片…';
+  }
+  if (key === 'publish_generated_image') return '正在交付生成图原件…';
+  if (key === 'read') return '正在查看文件…';
+  if (key === 'write') return '正在写入文件…';
+  if (key === 'edit') return '正在编辑文件…';
+  if (key === 'bash') return '正在执行命令…';
+  if (key === 'get_screenshot') return '正在截取画布预览…';
+  if (key === 'batch') return '正在批量操作 Figma 画布…';
+  const label = formatToolLabel(name);
+  return `正在${label}…`;
+}
+
+function formatElapsed(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '0s';
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = String(totalSec % 60).padStart(2, '0');
+  return `${min}m ${sec}s`;
+}
 
 function base64ToBlobUrl(base64, mimeType = 'image/png') {
   const binary = atob(base64);
@@ -49,6 +206,9 @@ export class ThreadViewport {
     this.pinnedToBottom = true;
     this.disclosurePaused = false;
     this.assistantEntries = new Map();
+    this.placeholders = new Map();
+    this.pendingMarkdownEntries = new Set();
+    this.markdownRafId = null;
     this.blobUrls = new Set();
     this.lastLightboxCopyAt = 0;
     this.lightbox = this.createLightbox();
@@ -365,6 +525,72 @@ export class ThreadViewport {
     renderSafeMarkdown(container, text, this.onCopy ? { onCopy: this.onCopy } : {});
   }
 
+  scheduleMarkdownRender(entry) {
+    if (!entry) return;
+    this.pendingMarkdownEntries.add(entry);
+    if (typeof requestAnimationFrame !== 'function') {
+      this.flushMarkdown();
+      return;
+    }
+    if (this.markdownRafId !== null) return;
+    this.markdownRafId = requestAnimationFrame(() => {
+      this.markdownRafId = null;
+      this.flushMarkdown();
+    });
+  }
+
+  flushMarkdown() {
+    if (this.markdownRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.markdownRafId);
+      }
+      this.markdownRafId = null;
+    }
+    if (this.pendingMarkdownEntries.size === 0) return;
+    const entries = [...this.pendingMarkdownEntries];
+    this.pendingMarkdownEntries.clear();
+    for (const entry of entries) {
+      if (!this.assistantEntries.has(entry.key)) continue;
+      this.renderMarkdownInto(entry.content, entry.text);
+    }
+    this.scrollToBottom();
+  }
+
+  startFocusTimer(entry) {
+    this.stopFocusTimer(entry);
+    entry.focusTimerEl.textContent = formatElapsed(Date.now() - entry.startedAt);
+    entry.focusTimer = setInterval(() => {
+      entry.focusTimerEl.textContent = formatElapsed(Date.now() - entry.startedAt);
+    }, 1000);
+  }
+
+  stopFocusTimer(entry) {
+    if (entry?.focusTimer !== null && entry?.focusTimer !== undefined) {
+      clearInterval(entry.focusTimer);
+      entry.focusTimer = null;
+    }
+  }
+
+  setFocusText(entry, text) {
+    if (!entry || entry.article.dataset.streaming !== 'true') return;
+    const next = stripTrailingPeriod(text);
+    if (next) entry.focusTextEl.textContent = next;
+  }
+
+  hasRunningTools(entry) {
+    for (const tool of entry.tools.values()) {
+      if (tool.status === '准备执行' || tool.status === '运行中') return true;
+    }
+    return false;
+  }
+
+  collapseToolDetails(entry) {
+    if (!entry?.toolDetails || entry.userOpenedTools) return;
+    entry.suppressToolToggle = true;
+    entry.toolDetails.open = false;
+    entry.suppressToolToggle = false;
+  }
+
   appendUserMessage({ text, images = [], files = [] }) {
     const article = document.createElement('article');
     article.className = 'aui-user-message';
@@ -436,6 +662,21 @@ export class ThreadViewport {
     article.dataset.streaming = 'true';
     article.setAttribute('aria-label', 'Pi 回复');
 
+    const focusLine = document.createElement('div');
+    focusLine.className = 'aui-focus-line';
+    focusLine.setAttribute('role', 'status');
+    focusLine.setAttribute('aria-live', 'polite');
+    const focusDot = document.createElement('span');
+    focusDot.className = 'aui-focus-dot';
+    focusDot.setAttribute('aria-hidden', 'true');
+    const focusTextEl = document.createElement('span');
+    focusTextEl.className = 'aui-focus-text';
+    focusTextEl.textContent = '正在思考…';
+    const focusTimerEl = document.createElement('span');
+    focusTimerEl.className = 'aui-focus-timer';
+    focusTimerEl.textContent = '0s';
+    focusLine.append(focusDot, focusTextEl, focusTimerEl);
+
     const reasoningGroup = document.createElement('div');
     reasoningGroup.className = 'aui-reasoning-group';
     reasoningGroup.hidden = true;
@@ -487,16 +728,25 @@ export class ThreadViewport {
     abortedNote.textContent = '已停止';
     abortedNote.hidden = true;
 
-    article.append(reasoningGroup, toolGroup, content, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox);
+    article.append(focusLine, reasoningGroup, toolGroup, content, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox);
     this.viewport.append(article);
 
     const entry = {
+      key,
       article,
+      focusLine,
+      focusTextEl,
+      focusTimerEl,
+      focusTimer: null,
+      startedAt: Date.now(),
       reasoningGroup,
       reasoningBody,
       toolGroup,
+      toolDetails,
       toolSummary,
       toolList,
+      userOpenedTools: false,
+      suppressToolToggle: false,
       content,
       imagesWrap,
       resultsSlot,
@@ -507,6 +757,14 @@ export class ThreadViewport {
       thinking: '',
       tools: new Map(),
     };
+    toolSummary.addEventListener('click', () => {
+      entry.userOpenedTools = !toolDetails.open;
+    });
+    toolDetails.addEventListener('toggle', () => {
+      if (entry.suppressToolToggle) return;
+      entry.userOpenedTools = Boolean(toolDetails.open);
+    });
+    this.startFocusTimer(entry);
     this.assistantEntries.set(key, entry);
     this.scrollToBottom();
     return entry;
@@ -515,8 +773,10 @@ export class ThreadViewport {
   appendAssistantTextDelta(messageId, delta) {
     const entry = this.ensureAssistantMessage(messageId);
     entry.text += delta;
-    this.renderMarkdownInto(entry.content, entry.text);
-    this.scrollToBottom();
+    if (!this.hasRunningTools(entry)) {
+      this.setFocusText(entry, '正在输出回复…');
+    }
+    this.scheduleMarkdownRender(entry);
   }
 
   appendAssistantThinkingDelta(messageId, delta) {
@@ -524,10 +784,13 @@ export class ThreadViewport {
     entry.thinking += delta;
     entry.reasoningBody.textContent = truncateSafeText(entry.thinking, MAX_REASONING_CHARS);
     entry.reasoningGroup.hidden = !entry.thinking.trim();
+    if (!this.hasRunningTools(entry)) {
+      this.setFocusText(entry, '正在思考…');
+    }
     this.scrollToBottom();
   }
 
-  upsertToolEvent(messageId, { id, name, status, args, detail, durationMs, isError }) {
+  upsertToolEvent(messageId, { id, name, status, args, detail, durationMs, isError, stage, stageStatus }) {
     const entry = this.ensureAssistantMessage(messageId ?? this.lastAssistantId() ?? 'tool');
     const toolKey = id || name || `tool-${entry.tools.size + 1}`;
     let tool = entry.tools.get(toolKey);
@@ -569,9 +832,10 @@ export class ThreadViewport {
       if (elapsed > 0) tool.durationMs = elapsed;
     }
 
+    const label = formatToolLabel(tool.name);
     const dur = formatDuration(tool.durationMs);
     const statusLabel = dur ? `${tool.status} · ${dur}` : tool.status;
-    tool.title.textContent = `${tool.name} · ${statusLabel}`;
+    tool.title.textContent = `${label} · ${statusLabel}`;
     tool.li.dataset.error = tool.isError ? 'true' : 'false';
 
     if (typeof args === 'string' && args.trim()) {
@@ -586,17 +850,175 @@ export class ThreadViewport {
     entry.toolGroup.hidden = false;
     const count = entry.tools.size;
     entry.toolSummary.textContent = count > 1
-      ? `${tool.name} · ${statusLabel}（共 ${count} 项）`
-      : `${tool.name} · ${statusLabel}`;
+      ? `${label} · ${statusLabel}（共 ${count} 项）`
+      : `${label} · ${statusLabel}`;
+
+    if (tool.status === '准备执行' || tool.status === '运行中') {
+      this.setFocusText(entry, formatToolFocusAction(tool.name, stageStatus, stage));
+    } else if (!this.hasRunningTools(entry)) {
+      this.setFocusText(entry, '正在整理回复…');
+    }
     this.scrollToBottom();
+  }
+
+  startImagePlaceholder(messageId, { id, turnId = null, aspectRatio = '1:1', stage = 'connecting', status = '', container = null } = {}) {
+    const entry = this.ensureAssistantMessage(messageId ?? this.lastAssistantId() ?? 'gen');
+    const phId = String(id || `gen-${entry.key}-${this.placeholders.size + 1}`);
+    const existing = this.placeholders.get(phId);
+    if (existing) {
+      this.updateImagePlaceholder(messageId, { id: phId, aspectRatio, stage, status });
+      return existing;
+    }
+
+    const ratio = parseAspectRatio(aspectRatio);
+    const card = document.createElement('div');
+    card.className = 'pi-gen-placeholder';
+    card.dataset.state = 'generating';
+    card.dataset.toolCallId = phId;
+    card.dataset.aspectRatio = ratio.label;
+    card.style.aspectRatio = ratio.cssAspectRatio;
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-live', 'polite');
+
+    const shimmer = document.createElement('div');
+    shimmer.className = 'pi-gen-placeholder-shimmer';
+    shimmer.setAttribute('aria-hidden', 'true');
+
+    const body = document.createElement('div');
+    body.className = 'pi-gen-placeholder-body';
+
+    const stageEl = document.createElement('div');
+    stageEl.className = 'pi-gen-placeholder-stage';
+    stageEl.textContent = formatImageStageText(stage, status);
+
+    const meta = document.createElement('div');
+    meta.className = 'pi-gen-placeholder-meta';
+
+    const ratioEl = document.createElement('span');
+    ratioEl.className = 'pi-gen-placeholder-ratio';
+    ratioEl.textContent = ratio.label;
+
+    const timerEl = document.createElement('span');
+    timerEl.className = 'pi-gen-placeholder-timer';
+    timerEl.textContent = '0s';
+
+    meta.append(ratioEl, timerEl);
+    body.append(stageEl, meta);
+    card.append(shimmer, body);
+
+    const target = container || entry.resultsSlot;
+    target.append(card);
+    entry.resultsSlot.hidden = false;
+
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      timerEl.textContent = formatElapsed(Date.now() - startedAt);
+    }, 1000);
+
+    const record = {
+      id: phId,
+      el: card,
+      stageEl,
+      ratioEl,
+      timerEl,
+      startedAt,
+      timer,
+      state: 'generating',
+      messageId: entry.key,
+      turnId,
+    };
+    this.placeholders.set(phId, record);
+    this.scrollToBottom();
+    return record;
+  }
+
+  updateImagePlaceholder(messageId, { id, turnId = null, aspectRatio, stage, status, container = null } = {}) {
+    const phId = id ? String(id) : null;
+    let record = phId ? this.placeholders.get(phId) : null;
+    if (!record) {
+      return this.startImagePlaceholder(messageId, { id: phId, turnId, aspectRatio, stage, status, container });
+    }
+    if (record.state !== 'generating') return record;
+    if (aspectRatio) {
+      const ratio = parseAspectRatio(aspectRatio);
+      record.el.dataset.aspectRatio = ratio.label;
+      record.el.style.aspectRatio = ratio.cssAspectRatio;
+      record.ratioEl.textContent = ratio.label;
+    }
+    if (stage || status) {
+      record.stageEl.textContent = formatImageStageText(stage, status);
+    }
+    return record;
+  }
+
+  stopPlaceholderTimer(record) {
+    if (record?.timer !== null && record?.timer !== undefined) {
+      clearInterval(record.timer);
+      record.timer = null;
+    }
+  }
+
+  resolveImagePlaceholder({ messageId = null, turnId = null, id = null } = {}) {
+    let target = null;
+    if (id && this.placeholders.has(String(id))) {
+      target = this.placeholders.get(String(id));
+    } else {
+      for (const rec of this.placeholders.values()) {
+        if (rec.state !== 'generating') continue;
+        if (turnId !== null && turnId !== undefined && rec.turnId === turnId) {
+          target = rec;
+          break;
+        }
+        if (messageId !== null && messageId !== undefined && rec.messageId === String(messageId)) {
+          target = rec;
+          break;
+        }
+      }
+      if (!target) {
+        for (const rec of this.placeholders.values()) {
+          if (rec.state === 'generating') {
+            target = rec;
+            break;
+          }
+        }
+      }
+    }
+    if (!target) return false;
+    this.stopPlaceholderTimer(target);
+    target.state = 'resolved';
+    target.el.remove?.();
+    this.placeholders.delete(target.id);
+    return true;
+  }
+
+  settleImagePlaceholder({ id = null, state = 'error', text = '' } = {}) {
+    const records = id
+      ? (this.placeholders.has(String(id)) ? [this.placeholders.get(String(id))] : [])
+      : [...this.placeholders.values()];
+    let changed = false;
+    for (const rec of records) {
+      if (rec.state !== 'generating') continue;
+      this.stopPlaceholderTimer(rec);
+      rec.state = state;
+      rec.el.dataset.state = state;
+      rec.timerEl.textContent = formatElapsed(Date.now() - rec.startedAt);
+      const fallback = state === 'aborted' ? '已取消生图' : '生图失败';
+      rec.stageEl.textContent = stripTrailingPeriod(text) || fallback;
+      changed = true;
+    }
+    return changed;
   }
 
   finishAssistantMessage(messageId, { text, thinking, stopReason, errorMessage, images = [] }) {
     const entry = this.ensureAssistantMessage(messageId);
+    this.pendingMarkdownEntries.delete(entry);
     if (typeof text === 'string' && text.length > 0) {
       entry.text = text;
       this.renderMarkdownInto(entry.content, entry.text);
+    } else if (entry.text.length > 0) {
+      this.renderMarkdownInto(entry.content, entry.text);
     }
+    this.flushMarkdown();
     if (typeof thinking === 'string' && thinking.length > 0) {
       entry.thinking = thinking;
       entry.reasoningBody.textContent = truncateSafeText(entry.thinking, MAX_REASONING_CHARS);
@@ -614,30 +1036,56 @@ export class ThreadViewport {
     if (stopReason === 'aborted') {
       entry.article.dataset.aborted = 'true';
       entry.abortedNote.hidden = false;
+      this.settleImagePlaceholder({ state: 'aborted', text: '已取消生图' });
     } else if (stopReason === 'error' || errorMessage) {
-      entry.errorBox.textContent = errorMessage || '模型返回错误。';
+      entry.errorBox.textContent = stripTrailingPeriod(errorMessage) || '模型返回错误';
       entry.errorBox.hidden = false;
     }
+    this.collapseToolDetails(entry);
+    this.stopFocusTimer(entry);
+    entry.focusLine.hidden = true;
     entry.article.dataset.streaming = 'false';
     entry.streamingIndicator.hidden = true;
     this.scrollToBottom();
   }
 
   settleAll({ aborted = false } = {}) {
+    this.flushMarkdown();
     for (const entry of this.assistantEntries.values()) {
       const wasStreaming = entry.article.dataset.streaming === 'true';
       entry.article.dataset.streaming = 'false';
       entry.streamingIndicator.hidden = true;
+      this.stopFocusTimer(entry);
+      entry.focusLine.hidden = true;
+      this.collapseToolDetails(entry);
       if (aborted && wasStreaming) {
         entry.article.dataset.aborted = 'true';
         entry.abortedNote.hidden = false;
       }
     }
+    this.settleImagePlaceholder({
+      state: aborted ? 'aborted' : 'error',
+      text: aborted ? '已取消生图' : '生图未完成',
+    });
     this.updateScrollButton();
   }
 
   clear() {
     this.closeImagePreview();
+    if (this.markdownRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.markdownRafId);
+      }
+      this.markdownRafId = null;
+    }
+    this.pendingMarkdownEntries.clear();
+    for (const entry of this.assistantEntries.values()) {
+      this.stopFocusTimer(entry);
+    }
+    for (const rec of this.placeholders.values()) {
+      this.stopPlaceholderTimer(rec);
+    }
+    this.placeholders.clear();
     for (const url of this.blobUrls) {
       URL.revokeObjectURL?.(url);
     }
