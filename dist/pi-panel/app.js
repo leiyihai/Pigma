@@ -7,6 +7,7 @@ import { readBuiltin, SlashMenu } from './slash-menu.js';
 import { WorkspaceBar } from './workspace-bar.js';
 import { StatusBar } from './status-bar.js';
 import { ThreadViewport } from './thread.js';
+import { WelcomeView } from './welcome.js';
 import { applyTheme } from './theme.js';
 
 const CHANNEL = 'pi-chat';
@@ -88,9 +89,11 @@ function fileToBase64(file) {
 export function mountPiPanel({
   headerRoot = null,
   threadRoot,
+  welcomeRoot = null,
   sendButton,
   stopButton = null,
   newSessionButton = null,
+  attachButton = null,
   draftInput,
   statusRoot = null,
   composerControls = null,
@@ -108,12 +111,15 @@ export function mountPiPanel({
   let pendingSwitch = null;
   let pendingWorkspace = null;
   let pendingSlash = null;
+  let pendingPick = null;
+  let hasMessages = false;
   let stopping = false;
   let resetting = false;
   let nextRequestId = 0;
   let pendingSend = null;
   let queueing = false;
   const messageQueue = [];
+  const sentPrompts = [];
   const pendingCopies = new Map();
   const pendingImageCopies = new Map();
   const pendingClipboardFiles = new Map();
@@ -300,12 +306,36 @@ export function mountPiPanel({
     return '';
   };
 
+  let sessionBar = null;
+  let workspaceBar = null;
+  let slashMenu = null;
+  let statusBar = null;
+  let welcomeView = null;
+  let lastActionMode = null;
+
+  const setHasMessages = value => {
+    hasMessages = Boolean(value);
+    welcomeView?.setVisible(!hasMessages);
+  };
+
+  if (welcomeRoot && doc) {
+    welcomeView = new WelcomeView(welcomeRoot, {
+      doc,
+      onSelectPrompt: template => {
+        replaceDraftText(template, template.length);
+        draftInput.focus?.();
+      },
+    });
+    welcomeView.setVisible(!hasMessages);
+  }
+
   const clearConversationUi = () => {
     contextMenu.close();
     imageCards.clear();
     turnResultContainers.clear();
     messageTurnIds.clear();
     thread.clear();
+    setHasMessages(false);
   };
 
   const turnKeyFor = (turnId, messageId) => {
@@ -328,12 +358,6 @@ export function mountPiPanel({
   };
 
   const nextId = prefix => `${prefix}-${++nextRequestId}`;
-
-  let sessionBar = null;
-  let workspaceBar = null;
-  let slashMenu = null;
-  let statusBar = null;
-  let lastActionMode = null;
 
   const isLocked = () => busy || sending || stopping || resetting || switching || Boolean(pendingWorkspace || pendingSlash);
   const canComposeSlash = () => !(resetting || switching || Boolean(pendingWorkspace || pendingSlash));
@@ -453,11 +477,11 @@ export function mountPiPanel({
       if (active) {
         sendButton.disabled = !hasContent || !canQueueWhileBusy();
         sendButton.setAttribute('aria-label', '加入排队');
-        sendButton.setAttribute('title', '加入排队（Ctrl+Enter）');
+        sendButton.setAttribute('title', '加入排队（Enter）');
       } else {
         sendButton.disabled = locked || !hasContent;
         sendButton.setAttribute('aria-label', '发送');
-        sendButton.setAttribute('title', '发送（Ctrl+Enter）');
+        sendButton.setAttribute('title', '发送（Enter）');
       }
       if (lastActionMode !== mode) {
         sendButton.replaceChildren(createSendIcon(doc));
@@ -480,7 +504,7 @@ export function mountPiPanel({
     } else {
       sendButton.dataset.mode = 'send';
       sendButton.setAttribute('aria-label', '发送');
-      sendButton.setAttribute('title', '发送（Ctrl+Enter）');
+      sendButton.setAttribute('title', '发送（Enter）');
       sendButton.disabled = locked || !hasContent;
       if (lastActionMode !== 'send') {
         sendButton.replaceChildren(createSendIcon(doc));
@@ -492,6 +516,9 @@ export function mountPiPanel({
     sessionBar?.setDisabled(locked);
     workspaceBar?.setDisabled(locked || !host);
     slashMenu?.setDisabled(!canComposeSlash());
+    if (attachButton) {
+      attachButton.disabled = !host || !canComposeSlash() || stopping || Boolean(pendingPick);
+    }
 
     if (newSessionButton) {
       newSessionButton.disabled = locked;
@@ -687,6 +714,7 @@ export function mountPiPanel({
       draftInput.setSelectionRange(caretPos, caretPos);
     }
     draftInput.dispatchEvent?.(new Event('input', { bubbles: true }));
+    draftApi.syncHeight?.();
     updateControls();
   };
 
@@ -893,6 +921,17 @@ export function mountPiPanel({
     stopButton.addEventListener('click', requestAbort);
   }
   newSessionButton?.addEventListener('click', () => requestNewSession());
+  attachButton?.addEventListener('click', () => {
+    if (!host || !canComposeSlash() || stopping || pendingPick) return;
+    const requestId = nextId('pick');
+    pendingPick = requestId;
+    updateControls();
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'pick_attachments',
+      requestId,
+    }));
+  });
   if (slashRoot && host) {
     slashMenu = new SlashMenu(draftInput, slashRoot, {
       doc,
@@ -924,7 +963,23 @@ export function mountPiPanel({
     updateControls();
   }
   draftInput.addEventListener('keydown', event => {
-    if (!event.isComposing && event.keyCode !== 229 && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (slashMenu?.isOpen?.()) return;
+    if (event.key === 'ArrowUp' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (draftApi.getDraftText() === '' && sentPrompts.length > 0) {
+        event.preventDefault();
+        const prev = sentPrompts[sentPrompts.length - 1];
+        replaceDraftText(prev, prev.length);
+      }
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      void submit();
+      return;
+    }
+    if (!event.shiftKey && !event.altKey) {
       event.preventDefault();
       void submit();
     }
@@ -979,13 +1034,20 @@ export function mountPiPanel({
           }
           updateControls();
           break;
-        case 'workspaces':
-          workspaceBar?.update(data.entries || []);
+        case 'workspaces': {
+          const entries = data.entries || [];
+          workspaceBar?.update(entries);
+          const current = entries.find(entry => entry.current);
+          if (current?.name) welcomeView?.setWorkspaceName(current.name);
           break;
+        }
         case 'workspace_result':
           if (data.requestId !== pendingWorkspace) break;
           pendingWorkspace = null;
-          if (data.ok && !data.cancelled) slashMenu?.invalidate();
+          if (data.ok && !data.cancelled) {
+            slashMenu?.invalidate();
+            sentPrompts.length = 0;
+          }
           draftApi.setStatus(data.ok
             ? (data.cancelled ? '已取消选择工作区' : '项目工作区已就绪')
             : (data.error || '无法切换工作区，当前工作区已保留'), !data.ok);
@@ -1007,6 +1069,7 @@ export function mountPiPanel({
             sessionId: data.status?.sessionId,
             sessionName: data.status?.sessionName,
           });
+          if (data.status?.workspace) welcomeView?.setWorkspaceName(data.status.workspace);
           break;
         case 'sessions_list':
           if (data.ok) {
@@ -1035,6 +1098,7 @@ export function mountPiPanel({
           break;
         case 'session_hydrated': {
           messageQueue.length = 0;
+          sentPrompts.length = 0;
           renderQueue();
           clearConversationUi();
           const messages = Array.isArray(data.messages) ? data.messages : [];
@@ -1044,6 +1108,7 @@ export function mountPiPanel({
             if (msg.role === 'user') {
               const userText = typeof msg.text === 'string' ? msg.text : '';
               const userImages = Array.isArray(msg.images) ? msg.images : [];
+              if (userText.trim()) sentPrompts.push(userText);
               if (!firstUserPreview) {
                 firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
               }
@@ -1099,6 +1164,7 @@ export function mountPiPanel({
             sessionName: data.sessionName ?? null,
             fallbackPreview: firstUserPreview,
           });
+          setHasMessages(messages.length > 0);
           thread.scrollToBottom(true);
           break;
         }
@@ -1131,12 +1197,27 @@ export function mountPiPanel({
           if (resolve) resolve({ items: data.items || [], error: data.error || '' });
           break;
         }
+        case 'pick_attachments_result': {
+          if (data.requestId !== pendingPick) break;
+          pendingPick = null;
+          updateControls();
+          if (data.cancelled) break;
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            draftApi.addExternalAttachments?.(data.items);
+          }
+          if (data.error) {
+            draftApi.setStatus(data.error, true);
+          }
+          break;
+        }
         case 'send_result': {
           sending = false;
           const current = pendingSend && pendingSend.requestId === data.requestId ? pendingSend : null;
           pendingSend = null;
           if (data.ok) {
             if (current) {
+              setHasMessages(true);
+              if (current.text?.trim()) sentPrompts.push(current.text);
               thread.appendUserMessage({ text: current.text, images: current.images, files: current.files || [] });
               const fallback = current.text?.trim()
                 || (current.files?.length ? `[文件] ${current.files[0].name}` : '')
@@ -1178,6 +1259,7 @@ export function mountPiPanel({
           finishSlash(data);
           if (data.ok && !data.cancelled) {
             messageQueue.length = 0;
+            sentPrompts.length = 0;
             renderQueue();
             clearConversationUi();
             sessionBar?.resetForNewSession();
@@ -1189,6 +1271,7 @@ export function mountPiPanel({
           break;
         case 'assistant_start': {
           busy = true;
+          setHasMessages(true);
           thread.ensureAssistantMessage(data.messageId);
           if (data.turnId !== undefined && data.turnId !== null) {
             messageTurnIds.set(String(data.messageId), data.turnId);
@@ -1316,6 +1399,7 @@ export function mountPiPanel({
           }
           break;
         case 'generated_image': {
+          setHasMessages(true);
           const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.imageId}`;
           const turnId = data.turnId ?? messageTurnIds.get(String(targetMsgId)) ?? null;
           const key = turnKeyFor(turnId, targetMsgId);
@@ -1403,9 +1487,11 @@ function init() {
   mountPiPanel({
     headerRoot: document.querySelector('[data-role="session-bar"]') || document.querySelector('.pi-header'),
     threadRoot: document.querySelector('.aui-thread-root'),
+    welcomeRoot: document.querySelector('[data-role="welcome"]'),
     sendButton: document.querySelector('.pi-send') || document.querySelector('button[aria-label="发送"]'),
     stopButton: document.querySelector('.pi-stop'),
     newSessionButton: document.querySelector('button[aria-label="新建会话"]'),
+    attachButton: document.querySelector('[data-role="attach-btn"]'),
     draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),
     statusRoot: document.querySelector('.pi-status-bar'),
     composerControls: document.querySelector('[data-role="composer-controls"]'),

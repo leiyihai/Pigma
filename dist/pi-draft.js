@@ -1,9 +1,11 @@
 const draft = document.querySelector('textarea');
 const composerBox = document.querySelector('.pi-composer-box');
-const attachments = document.querySelector('ul');
+const attachments = document.querySelector('.pi-composer-box ul');
 const status = document.querySelector('.pi-composer [role="status"]') || document.querySelector('[role="status"]');
 const hint = status.textContent;
 const IDLE_MESSAGES = new Set(['', hint, '就绪']);
+const MIN_DRAFT_HEIGHT = 28;
+const MAX_DRAFT_HEIGHT = 168;
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 6;
@@ -251,7 +253,21 @@ const addExternalAttachments = items => {
   return added;
 };
 
-draft.addEventListener('input', notifyChange);
+const syncDraftHeight = () => {
+  if (!draft?.style) return;
+  draft.style.height = 'auto';
+  const rawHeight = Number(draft.scrollHeight);
+  const measured = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : MIN_DRAFT_HEIGHT;
+  const clamped = Math.min(Math.max(measured, MIN_DRAFT_HEIGHT), MAX_DRAFT_HEIGHT);
+  draft.style.height = `${clamped}px`;
+  draft.style.overflowY = measured > MAX_DRAFT_HEIGHT ? 'auto' : 'hidden';
+};
+syncDraftHeight();
+
+draft.addEventListener('input', () => {
+  syncDraftHeight();
+  notifyChange();
+});
 
 draft.addEventListener('paste', event => {
   const files = Array.from(event.clipboardData?.files ?? []);
@@ -333,8 +349,10 @@ window.MyFigmaPiDraft = {
       const entry = fileEntries.pop();
       entry.item.remove();
     }
+    syncDraftHeight();
     notifyChange();
   },
+  syncHeight: syncDraftHeight,
   setStatus,
   onChange: cb => {
     listeners.add(cb);

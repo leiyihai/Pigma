@@ -1,0 +1,882 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const piDraftJsPath = path.join(repoRoot, 'dist', 'pi-draft.js');
+
+class FakeClassList {
+  constructor(el) {
+    this.el = el;
+  }
+  _set() {
+    return new Set((this.el.className || '').split(/\s+/).filter(Boolean));
+  }
+  _write(set) {
+    this.el.className = [...set].join(' ');
+  }
+  add(...names) {
+    const s = this._set();
+    for (const n of names) if (n) s.add(n);
+    this._write(s);
+  }
+  remove(...names) {
+    const s = this._set();
+    for (const n of names) s.delete(n);
+    this._write(s);
+  }
+  toggle(name, force) {
+    const s = this._set();
+    const shouldAdd = force === undefined ? !s.has(name) : Boolean(force);
+    if (shouldAdd) s.add(name);
+    else s.delete(name);
+    this._write(s);
+    return shouldAdd;
+  }
+  contains(name) {
+    return this._set().has(name);
+  }
+}
+
+class FakeElement {
+  constructor(tagName, doc = null) {
+    this.tagName = String(tagName || 'div').toUpperCase();
+    this.ownerDocument = doc;
+    this.className = '';
+    this.classList = new FakeClassList(this);
+    this.id = '';
+    this.textContent = '';
+    this.title = '';
+    this.value = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.type = '';
+    this.tabIndex = 0;
+    this.dataset = {};
+    this.attributes = new Map();
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = new Map();
+    this.style = {
+      height: '',
+      overflowY: '',
+      setProperty(k, v) { this[k] = v; },
+      removeProperty(k) { delete this[k]; },
+    };
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.scrollHeight = 24;
+    this.scrollTop = 0;
+    this.clientHeight = 200;
+    this.focused = false;
+  }
+
+  get firstChild() { return this.children[0] ?? null; }
+  get lastChild() { return this.children[this.children.length - 1] ?? null; }
+
+  setAttribute(name, value) {
+    const str = String(value);
+    this.attributes.set(name, str);
+    if (name === 'id') this.id = str;
+    if (name === 'class') this.className = str;
+    if (name === 'hidden') this.hidden = true;
+    if (name === 'disabled') this.disabled = true;
+    if (name.startsWith('data-')) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      this.dataset[key] = str;
+    }
+  }
+  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name === 'hidden') this.hidden = false;
+    if (name === 'disabled') this.disabled = false;
+  }
+  hasAttribute(name) { return this.attributes.has(name); }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node === null || node === undefined) continue;
+      if (typeof node === 'string') {
+        const textNode = new FakeElement('#text', this.ownerDocument);
+        textNode.textContent = node;
+        textNode.parentElement = this;
+        this.children.push(textNode);
+      } else {
+        if (node.parentElement) node.remove();
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+  }
+  appendChild(node) { this.append(node); return node; }
+  prepend(...nodes) {
+    for (const node of [...nodes].reverse()) {
+      if (node.parentElement) node.remove();
+      node.parentElement = this;
+      this.children.unshift(node);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const child of this.children) child.parentElement = null;
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (!this.parentElement) return;
+    const idx = this.parentElement.children.indexOf(this);
+    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+    this.parentElement = null;
+  }
+  contains(target) {
+    let cur = target;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  matches(selector) {
+    const parts = selector.trim().split(/\s+/);
+    if (parts.length > 1) {
+      const last = parts.pop();
+      if (!this._matchesSimple(last)) return false;
+      let cur = this.parentElement;
+      for (let i = parts.length - 1; i >= 0; i--) {
+        while (cur && !cur._matchesSimple(parts[i])) cur = cur.parentElement;
+        if (!cur) return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+    return this._matchesSimple(selector);
+  }
+  _matchesSimple(raw) {
+    let sel = raw.trim();
+    if (!sel) return false;
+    const attrRe = /\[([^=\]]+)(?:="([^"]*)")?\]/g;
+    let m;
+    while ((m = attrRe.exec(sel)) !== null) {
+      const [, attr, expected] = m;
+      if (expected === undefined) {
+        if (!this.hasAttribute(attr)) return false;
+      } else if (this.getAttribute(attr) !== expected) {
+        return false;
+      }
+    }
+    sel = sel.replace(attrRe, '');
+    const classes = [...sel.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map(x => x[1]);
+    for (const cls of classes) {
+      if (!this.classList.contains(cls)) return false;
+    }
+    sel = sel.replace(/\.[a-zA-Z0-9_-]+/g, '');
+    const ids = [...sel.matchAll(/#([a-zA-Z0-9_-]+)/g)].map(x => x[1]);
+    for (const id of ids) {
+      if (this.id !== id) return false;
+    }
+    sel = sel.replace(/#[a-zA-Z0-9_-]+/g, '');
+    if (sel && this.tagName !== sel.toUpperCase()) return false;
+    return true;
+  }
+  querySelector(selector) {
+    const list = selector.split(',').map(s => s.trim()).filter(Boolean);
+    const visit = node => {
+      for (const child of node.children) {
+        if (child.tagName === '#TEXT') continue;
+        if (list.some(sel => child.matches(sel))) return child;
+        const found = visit(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    return visit(this);
+  }
+  querySelectorAll(selector) {
+    const list = selector.split(',').map(s => s.trim()).filter(Boolean);
+    const out = [];
+    const visit = node => {
+      for (const child of node.children) {
+        if (child.tagName === '#TEXT') continue;
+        if (list.some(sel => child.matches(sel))) out.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  dispatchEvent(event) {
+    const ev = event || { type: '' };
+    ev.target ??= this;
+    ev.currentTarget = this;
+    ev.defaultPrevented ??= false;
+    ev.propagationStopped ??= false;
+    ev.preventDefault ??= () => { ev.defaultPrevented = true; };
+    ev.stopPropagation ??= () => { ev.propagationStopped = true; };
+    ev.isTrusted ??= true;
+    const list = [...(this.listeners.get(ev.type) || [])];
+    for (const fn of list) {
+      fn.call(this, ev);
+      if (ev.propagationStopped) break;
+    }
+    if (ev.bubbles && !ev.propagationStopped && this.parentElement) {
+      this.parentElement.dispatchEvent(ev);
+    }
+    return !ev.defaultPrevented;
+  }
+  focus() {
+    this.focused = true;
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+  scrollIntoView() {}
+  closest(selector) {
+    let cur = this;
+    while (cur && cur.tagName !== '#TEXT') {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  get textContentAll() {
+    if (this.tagName === '#TEXT') return this.textContent;
+    if (this.children.length === 0) return this.textContent;
+    return this.children.map(c => c.textContentAll).join('');
+  }
+}
+
+class FakeDocument {
+  constructor() {
+    this.documentElement = new FakeElement('html', this);
+    this.body = new FakeElement('body', this);
+    this.documentElement.append(this.body);
+    this.hidden = false;
+    this.activeElement = null;
+    this.listeners = new Map();
+  }
+  createElement(tag) { return new FakeElement(tag, this); }
+  createElementNS(_ns, tag) { return new FakeElement(tag, this); }
+  createTextNode(text) {
+    const node = new FakeElement('#text', this);
+    node.textContent = String(text ?? '');
+    return node;
+  }
+  querySelector(sel) { return this.body.querySelector(sel); }
+  querySelectorAll(sel) { return this.body.querySelectorAll(sel); }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  dispatchEvent(ev) {
+    ev.target ??= this;
+    ev.preventDefault ??= () => { ev.defaultPrevented = true; };
+    for (const fn of [...(this.listeners.get(ev.type) || [])]) fn(ev);
+  }
+}
+
+class FakeEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.bubbles = Boolean(init.bubbles);
+    this.cancelable = Boolean(init.cancelable);
+    this.defaultPrevented = false;
+    this.propagationStopped = false;
+    this.isTrusted = init.isTrusted ?? true;
+    this.isComposing = Boolean(init.isComposing);
+    this.key = init.key ?? '';
+    this.keyCode = init.keyCode ?? 0;
+    this.shiftKey = Boolean(init.shiftKey);
+    this.ctrlKey = Boolean(init.ctrlKey);
+    this.metaKey = Boolean(init.metaKey);
+    this.altKey = Boolean(init.altKey);
+    this.clipboardData = init.clipboardData;
+    this.dataTransfer = init.dataTransfer;
+  }
+  preventDefault() { this.defaultPrevented = true; }
+  stopPropagation() { this.propagationStopped = true; }
+}
+
+function createFakeHost() {
+  const sent = [];
+  const listeners = new Map();
+  return {
+    sent,
+    postMessage(raw) { sent.push(JSON.parse(raw)); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    emit(data) {
+      for (const fn of [...(listeners.get('message') || [])]) fn({ data });
+    },
+  };
+}
+
+function loadDraftScript({ withDecoyUl = false } = {}) {
+  const doc = new FakeDocument();
+  if (withDecoyUl) {
+    const decoy = doc.createElement('ul');
+    decoy.className = 'decoy-list';
+    doc.body.append(decoy);
+  }
+  const composer = doc.createElement('section');
+  composer.className = 'pi-composer';
+  const status = doc.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = '支持粘贴或拖入图片、Excel、Markdown、TXT 等文件';
+  const box = doc.createElement('div');
+  box.className = 'pi-composer-box';
+  const attachmentList = doc.createElement('ul');
+  attachmentList.setAttribute('aria-label', '参考图附件');
+  const textarea = doc.createElement('textarea');
+  textarea.setAttribute('aria-label', 'Pi 草稿');
+  box.append(attachmentList, textarea);
+  composer.append(status, box);
+  doc.body.append(composer);
+
+  let blobSeq = 0;
+  const revoked = [];
+  const sandbox = {
+    document: doc,
+    window: null,
+    Event: FakeEvent,
+    URL: {
+      createObjectURL: () => `blob:fake-${++blobSeq}`,
+      revokeObjectURL: url => revoked.push(url),
+    },
+    atob: str => Buffer.from(str, 'base64').toString('binary'),
+    btoa: str => Buffer.from(str, 'binary').toString('base64'),
+    Blob: class FakeBlob {
+      constructor(parts, opts = {}) {
+        this.parts = parts;
+        this.type = opts.type || '';
+        this.size = parts.reduce((acc, p) => acc + (p?.byteLength ?? p?.length ?? 0), 0);
+      }
+    },
+    Uint8Array,
+    ArrayBuffer,
+    console,
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.window = sandbox;
+  const code = fs.readFileSync(piDraftJsPath, 'utf8');
+  vm.runInNewContext(code, sandbox, { filename: 'pi-draft.js' });
+  return { doc, textarea, attachmentList, decoyUl: doc.querySelector('.decoy-list'), status, draftApi: sandbox.window.MyFigmaPiDraft, revoked };
+}
+
+function setupPanelDom() {
+  const doc = new FakeDocument();
+  const header = doc.createElement('header');
+  header.className = 'pi-header';
+  header.setAttribute('data-role', 'session-bar');
+  const titleBtn = doc.createElement('button');
+  titleBtn.setAttribute('data-role', 'session-title');
+  const titleText = doc.createElement('span');
+  titleText.setAttribute('data-role', 'session-title-text');
+  titleText.textContent = '新会话';
+  titleBtn.append(titleText);
+  const renameInput = doc.createElement('input');
+  renameInput.setAttribute('data-role', 'session-rename-input');
+  renameInput.hidden = true;
+  const popover = doc.createElement('div');
+  popover.setAttribute('data-role', 'session-popover');
+  popover.hidden = true;
+  const newSessionBtn = doc.createElement('button');
+  newSessionBtn.className = 'pi-icon-btn pi-new-session';
+  newSessionBtn.setAttribute('aria-label', '新建会话');
+  header.append(titleBtn, renameInput, newSessionBtn, popover);
+
+  const threadRoot = doc.createElement('section');
+  threadRoot.className = 'aui-thread-root';
+  const viewport = doc.createElement('div');
+  viewport.className = 'aui-thread-viewport';
+  const welcomeRoot = doc.createElement('div');
+  welcomeRoot.className = 'pi-welcome';
+  welcomeRoot.setAttribute('data-role', 'welcome');
+  const scrollBtn = doc.createElement('button');
+  scrollBtn.className = 'aui-thread-scroll-to-bottom';
+  scrollBtn.hidden = true;
+  threadRoot.append(viewport, welcomeRoot, scrollBtn);
+
+  const slashRoot = doc.createElement('div');
+  slashRoot.id = 'pi-slash-commands';
+  slashRoot.className = 'pi-slash-menu';
+  slashRoot.setAttribute('data-role', 'slash-menu');
+  slashRoot.hidden = true;
+
+  const queueRoot = doc.createElement('section');
+  queueRoot.className = 'pi-queue';
+  queueRoot.setAttribute('data-role', 'queue');
+  queueRoot.hidden = true;
+
+  const composerControls = doc.createElement('div');
+  composerControls.className = 'pi-composer-controls';
+  composerControls.setAttribute('data-role', 'composer-controls');
+
+  const attachBtn = doc.createElement('button');
+  attachBtn.type = 'button';
+  attachBtn.className = 'pi-attach-btn';
+  attachBtn.setAttribute('data-role', 'attach-btn');
+  attachBtn.setAttribute('aria-label', '添加附件');
+
+  const draftInput = doc.createElement('textarea');
+  draftInput.setAttribute('aria-label', 'Pi 草稿');
+
+  const sendBtn = doc.createElement('button');
+  sendBtn.className = 'pi-send';
+  sendBtn.dataset.mode = 'send';
+
+  const stopBtn = doc.createElement('button');
+  stopBtn.className = 'pi-stop';
+  stopBtn.hidden = true;
+
+  const statusRoot = doc.createElement('section');
+  statusRoot.className = 'pi-status-bar';
+  const wsPopover = doc.createElement('div');
+  wsPopover.setAttribute('data-role', 'workspace-popover');
+  wsPopover.hidden = true;
+  const wsBtn = doc.createElement('button');
+  wsBtn.setAttribute('data-role', 'workspace-btn');
+  const wsLabel = doc.createElement('span');
+  wsLabel.setAttribute('data-role', 'workspace-label');
+  wsLabel.textContent = '工作区';
+  wsBtn.append(wsLabel);
+  statusRoot.append(wsPopover, wsBtn);
+
+  doc.body.append(header, threadRoot, slashRoot, queueRoot, attachBtn, composerControls, draftInput, sendBtn, stopBtn, statusRoot);
+
+  const listeners = new Set();
+  const statusHistory = [];
+  const externalAdded = [];
+  const draftApi = {
+    getDraftText: () => draftInput.value,
+    getAttachments: () => [],
+    getFileAttachments: () => [],
+    addExternalAttachments: items => {
+      externalAdded.push(...items);
+      return items.length;
+    },
+    _setClipboardFilesRequester: () => {},
+    clearDraft: () => {
+      draftInput.value = '';
+      for (const cb of listeners) cb();
+    },
+    setStatus: (text, isError = false) => {
+      statusHistory.push({ text, isError });
+    },
+    onChange: cb => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+  };
+  draftInput.addEventListener('input', () => {
+    for (const cb of listeners) cb();
+  });
+
+  const host = createFakeHost();
+  return {
+    doc,
+    header,
+    threadRoot,
+    viewport,
+    welcomeRoot,
+    slashRoot,
+    queueRoot,
+    composerControls,
+    attachBtn,
+    draftInput,
+    sendBtn,
+    stopBtn,
+    newSessionBtn,
+    statusRoot,
+    draftApi,
+    host,
+    statusHistory,
+    externalAdded,
+  };
+}
+
+function installGlobalShim(doc) {
+  const prevDoc = globalThis.document;
+  const prevEvent = globalThis.Event;
+  const prevUrl = globalThis.URL;
+  globalThis.document = doc;
+  globalThis.Event = FakeEvent;
+  return () => {
+    globalThis.document = prevDoc;
+    globalThis.Event = prevEvent;
+    globalThis.URL = prevUrl;
+  };
+}
+
+test('pi-draft.js binds attachments to .pi-composer-box ul even with an earlier <ul>', () => {
+  const { attachmentList, decoyUl, draftApi } = loadDraftScript({ withDecoyUl: true });
+  assert.ok(decoyUl);
+  const count = draftApi.addExternalAttachments([
+    { kind: 'file', name: 'spec.md', size: 12, data: Buffer.from('# hi').toString('base64') },
+  ]);
+  assert.equal(count, 1);
+  assert.equal(decoyUl.children.length, 0);
+  assert.equal(attachmentList.children.length, 1);
+});
+
+test('pi-draft.js auto-grows textarea up to max height and shrinks back on clearDraft', () => {
+  const { textarea, draftApi } = loadDraftScript();
+  // Initial single-row compact height
+  const initialHeight = parseInt(textarea.style.height, 10);
+  assert.ok(initialHeight > 0 && initialHeight <= 40, `expected compact initial height, got ${textarea.style.height}`);
+
+  textarea.value = 'line1\nline2\nline3';
+  textarea.scrollHeight = 96;
+  textarea.dispatchEvent(new FakeEvent('input'));
+  assert.equal(textarea.style.height, '96px');
+  assert.equal(textarea.style.overflowY, 'hidden');
+
+  textarea.value = 'line\n'.repeat(20);
+  textarea.scrollHeight = 320;
+  textarea.dispatchEvent(new FakeEvent('input'));
+  assert.equal(textarea.style.height, '168px');
+  assert.equal(textarea.style.overflowY, 'auto');
+
+  textarea.scrollHeight = 24;
+  draftApi.clearDraft();
+  assert.equal(parseInt(textarea.style.height, 10), initialHeight);
+  assert.equal(textarea.style.overflowY, 'hidden');
+});
+
+test('SlashMenu exposes isOpen() reflecting menu visibility', async () => {
+  const { SlashMenu } = await import('../dist/pi-panel/slash-menu.js');
+  const doc = new FakeDocument();
+  const input = doc.createElement('textarea');
+  const list = doc.createElement('div');
+  list.id = 'slash-test';
+  list.hidden = true;
+  const menu = new SlashMenu(input, list, { doc, onLoad: () => 'r1', onSelect: () => {} });
+  assert.equal(menu.isOpen(), false);
+  input.value = '/';
+  input.setSelectionRange(1, 1);
+  menu.refresh();
+  assert.equal(menu.isOpen(), true);
+  menu.close();
+  assert.equal(menu.isOpen(), false);
+});
+
+test('Enter sends, Shift+Enter inserts newline, Ctrl/Meta+Enter sends, IME and slash guards block send', async () => {
+  const env = setupPanelDom();
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const sends = () => env.host.sent.filter(m => m.cmd === 'send');
+
+    // Shift+Enter does NOT send or preventDefault
+    env.draftInput.value = '第一行';
+    const shiftEnter = new FakeEvent('keydown', { key: 'Enter', shiftKey: true, cancelable: true });
+    env.draftInput.dispatchEvent(shiftEnter);
+    assert.equal(shiftEnter.defaultPrevented, false);
+    assert.equal(sends().length, 0);
+
+    // IME composing Enter (isComposing or keyCode 229) NEVER sends
+    const ime1 = new FakeEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true });
+    env.draftInput.dispatchEvent(ime1);
+    assert.equal(sends().length, 0);
+    const ime2 = new FakeEvent('keydown', { key: 'Enter', keyCode: 229, cancelable: true });
+    env.draftInput.dispatchEvent(ime2);
+    assert.equal(sends().length, 0);
+
+    // Slash menu open with zero matches still NEVER sends on Enter
+    env.draftInput.value = '/zzzz-no-match';
+    env.draftInput.setSelectionRange(14, 14);
+    env.draftInput.dispatchEvent(new FakeEvent('input'));
+    assert.equal(env.slashRoot.hidden, false);
+    env.draftInput.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', cancelable: true }));
+    await flush();
+    assert.equal(sends().length, 0);
+
+    // Slash menu open: Enter selects slash item instead of sending
+    env.draftInput.value = '/com';
+    env.draftInput.setSelectionRange(4, 4);
+    env.draftInput.dispatchEvent(new FakeEvent('input'));
+    assert.equal(env.slashRoot.hidden, false);
+    const slashEnter = new FakeEvent('keydown', { key: 'Enter', cancelable: true });
+    env.draftInput.dispatchEvent(slashEnter);
+    assert.equal(sends().length, 0);
+    assert.equal(env.slashRoot.hidden, true);
+    assert.equal(env.draftInput.value, '/compact ');
+
+    // Plain Enter sends
+    env.draftInput.value = '你好 Pi';
+    const plainEnter = new FakeEvent('keydown', { key: 'Enter', cancelable: true });
+    env.draftInput.dispatchEvent(plainEnter);
+    assert.equal(plainEnter.defaultPrevented, true);
+    await flush();
+    assert.equal(sends().length, 1);
+    assert.equal(sends()[0].text, '你好 Pi');
+    env.host.emit({ channel: 'pi-chat', event: 'send_result', requestId: sends()[0].requestId, ok: true, disposition: 'handled' });
+
+    // Ctrl+Enter still sends
+    env.draftInput.value = '继续';
+    const ctrlEnter = new FakeEvent('keydown', { key: 'Enter', ctrlKey: true, cancelable: true });
+    env.draftInput.dispatchEvent(ctrlEnter);
+    assert.equal(ctrlEnter.defaultPrevented, true);
+    await flush();
+    assert.equal(sends().length, 2);
+    assert.equal(sends()[1].text, '继续');
+    env.host.emit({ channel: 'pi-chat', event: 'send_result', requestId: sends()[1].requestId, ok: true, disposition: 'handled' });
+
+    // Meta+Enter also sends
+    env.draftInput.value = '再继续';
+    const metaEnter = new FakeEvent('keydown', { key: 'Enter', metaKey: true, cancelable: true });
+    env.draftInput.dispatchEvent(metaEnter);
+    assert.equal(metaEnter.defaultPrevented, true);
+    await flush();
+    assert.equal(sends().length, 3);
+    assert.equal(sends()[2].text, '再继续');
+  } finally {
+    restore();
+  }
+});
+
+test('ArrowUp recalls last sent prompt only when draft is empty and resets on new session/workspace', async () => {
+  const env = setupPanelDom();
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    // Empty history does nothing
+    const emptyUp = new FakeEvent('keydown', { key: 'ArrowUp', cancelable: true });
+    env.draftInput.dispatchEvent(emptyUp);
+    assert.equal(emptyUp.defaultPrevented, false);
+    assert.equal(env.draftInput.value, '');
+
+    // Send a prompt
+    env.draftInput.value = '生成一张水墨山河图';
+    env.draftInput.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    const req = env.host.sent.find(m => m.cmd === 'send');
+    env.host.emit({ channel: 'pi-chat', event: 'send_result', requestId: req.requestId, ok: true, disposition: 'handled' });
+    assert.equal(env.draftInput.value, '');
+
+    // Empty draft + ArrowUp recalls it
+    const recall = new FakeEvent('keydown', { key: 'ArrowUp', cancelable: true });
+    env.draftInput.dispatchEvent(recall);
+    assert.equal(recall.defaultPrevented, true);
+    assert.equal(env.draftInput.value, '生成一张水墨山河图');
+
+    // Non-empty draft lets ArrowUp move cursor normally
+    const moveCursor = new FakeEvent('keydown', { key: 'ArrowUp', cancelable: true });
+    env.draftInput.dispatchEvent(moveCursor);
+    assert.equal(moveCursor.defaultPrevented, false);
+
+    // New session clears history
+    env.draftInput.value = '';
+    env.host.emit({ channel: 'pi-chat', event: 'new_session_result', requestId: 'n1', ok: true, cancelled: false });
+    const afterNew = new FakeEvent('keydown', { key: 'ArrowUp', cancelable: true });
+    env.draftInput.dispatchEvent(afterNew);
+    assert.equal(afterNew.defaultPrevented, false);
+    assert.equal(env.draftInput.value, '');
+
+    // Hydrated session seeds history from user messages
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'session_hydrated',
+      sessionId: 's1',
+      messages: [
+        { role: 'user', turnId: 1, text: '历史问题一', images: [] },
+        { role: 'assistant', turnId: 1, messageId: 1, text: '回答一' },
+        { role: 'user', turnId: 2, text: '历史问题二', images: [] },
+      ],
+    });
+    const hydratedRecall = new FakeEvent('keydown', { key: 'ArrowUp', cancelable: true });
+    env.draftInput.dispatchEvent(hydratedRecall);
+    assert.equal(env.draftInput.value, '历史问题二');
+
+    // Workspace switch clears history
+    env.draftInput.value = '';
+    env.host.emit({ channel: 'pi-chat', event: 'workspace_result', requestId: null, ok: true, cancelled: false });
+    const afterWorkspace = new FakeEvent('keydown', { key: 'ArrowUp', cancelable: true });
+    env.draftInput.dispatchEvent(afterWorkspace);
+    assert.equal(afterWorkspace.defaultPrevented, false);
+    assert.equal(env.draftInput.value, '');
+  } finally {
+    restore();
+  }
+});
+
+test('attach button triggers pick_attachments, appends items, handles cancel silently and surfaces errors', async () => {
+  const env = setupPanelDom();
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    const picks = () => env.host.sent.filter(m => m.cmd === 'pick_attachments');
+
+    // Click -> cancelled silently (no error status)
+    env.attachBtn.dispatchEvent(new FakeEvent('click'));
+    assert.equal(picks().length, 1);
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'pick_attachments_result',
+      requestId: picks()[0].requestId,
+      items: [],
+      error: null,
+      cancelled: true,
+    });
+    assert.equal(env.externalAdded.length, 0);
+    assert.equal(env.statusHistory.some(s => s.isError), false);
+
+    // Click -> returns items + partial error
+    env.attachBtn.dispatchEvent(new FakeEvent('click'));
+    assert.equal(picks().length, 2);
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'pick_attachments_result',
+      requestId: picks()[1].requestId,
+      items: [{ kind: 'file', name: 'plan.xlsx', size: 128, data: 'UEs=' }],
+      error: '不支持的文件格式：bad.exe',
+      cancelled: false,
+    });
+    assert.equal(env.externalAdded.length, 1);
+    assert.equal(env.externalAdded[0].name, 'plan.xlsx');
+    assert.ok(env.statusHistory.some(s => s.isError && s.text.includes('bad.exe')));
+  } finally {
+    restore();
+  }
+});
+
+test('welcome state displays workspace name and 3 fill-only cards, hiding once messages exist', async () => {
+  const env = setupPanelDom();
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    assert.equal(env.welcomeRoot.hidden, false);
+    const cards = env.welcomeRoot.querySelectorAll('.pi-welcome-card');
+    assert.equal(cards.length, 3);
+    assert.match(cards[0].textContentAll, /原生生图/);
+    assert.match(cards[1].textContentAll, /Figma 选区/);
+    assert.match(cards[2].textContentAll, /附件文档/);
+
+    // Workspace sync updates label
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'workspaces',
+      entries: [{ key: 'w1', name: '星海项目', path: 'E:\\Projects\\StarSea', current: true }],
+    });
+    assert.match(env.welcomeRoot.textContentAll, /星海项目/);
+
+    // Clicking a card ONLY fills draft and focuses, never sends
+    cards[1].dispatchEvent(new FakeEvent('click'));
+    assert.ok(env.draftInput.value.length > 0);
+    assert.equal(env.draftInput.focused, true);
+    assert.equal(env.host.sent.filter(m => m.cmd === 'send').length, 0);
+
+    // Sending hides welcome
+    env.draftInput.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    const req = env.host.sent.find(m => m.cmd === 'send');
+    env.host.emit({ channel: 'pi-chat', event: 'send_result', requestId: req.requestId, ok: true, disposition: 'handled' });
+    assert.equal(env.welcomeRoot.hidden, true);
+
+    // New session shows welcome again
+    env.host.emit({ channel: 'pi-chat', event: 'new_session_result', requestId: 'ns1', ok: true, cancelled: false });
+    assert.equal(env.welcomeRoot.hidden, false);
+
+    // Hydrated non-empty session hides welcome
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'session_hydrated',
+      sessionId: 's2',
+      messages: [{ role: 'user', turnId: 1, text: 'hi', images: [] }],
+    });
+    assert.equal(env.welcomeRoot.hidden, true);
+  } finally {
+    restore();
+  }
+});

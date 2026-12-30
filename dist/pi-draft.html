@@ -26,6 +26,7 @@
   <main>
     <section class="aui-thread-root" aria-label="Pi 对话">
       <div class="aui-thread-viewport" role="log" aria-live="polite"></div>
+      <div class="pi-welcome" data-role="welcome" aria-label="欢迎引导"></div>
       <button type="button" class="aui-thread-scroll-to-bottom" aria-label="回到最新" hidden>回到最新</button>
     </section>
     <section class="pi-composer" aria-label="输入区">
@@ -34,12 +35,13 @@
       <p role="status" data-idle="true">支持粘贴或拖入图片、Excel、Markdown、TXT 等文件</p>
       <div class="pi-composer-box">
         <ul aria-label="参考图附件"></ul>
-        <textarea aria-label="Pi 草稿" placeholder="输入内容，或粘贴/拖入图片与文档（Ctrl+Enter 发送）" autocomplete="off" spellcheck="false"></textarea>
+        <textarea aria-label="Pi 草稿" placeholder="输入内容，或粘贴/拖入图片与文档（Enter 发送，Shift+Enter 换行）" autocomplete="off" spellcheck="false"></textarea>
         <div class="pi-composer-toolbar">
+          <button type="button" class="pi-attach-btn" data-role="attach-btn" aria-label="添加附件" title="添加图片或常用文档">+</button>
           <div class="pi-composer-controls" data-role="composer-controls"></div>
           <div class="pi-composer-actions">
             <button type="button" class="pi-stop" aria-label="停止" title="停止当前任务" hidden></button>
-            <button type="button" class="pi-send" data-mode="send" aria-label="发送" title="发送（Ctrl+Enter）"></button>
+            <button type="button" class="pi-send" data-mode="send" aria-label="发送" title="发送（Enter）"></button>
           </div>
         </div>
       </div>

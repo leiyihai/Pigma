@@ -420,6 +420,119 @@ main {
   background: var(--bg-tertiary, var(--hover));
 }
 
+/* Restrained empty-session welcome overlay */
+.pi-welcome {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 20px 14px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.pi-welcome-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  max-width: 100%;
+}
+
+.pi-welcome-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--bg-secondary);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pi-welcome-icon {
+  display: block;
+}
+
+.pi-welcome-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.pi-welcome-workspace {
+  margin: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pi-welcome-cards {
+  width: 100%;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pi-welcome-card {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.pi-welcome-card:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--brand) 55%, var(--border));
+}
+
+.pi-welcome-card:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.pi-welcome-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi-welcome-card-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
 /* User message: right-aligned low-contrast rounded bubble */
 .aui-user-message {
   display: flex;
@@ -1244,8 +1357,9 @@ main {
 .pi-composer textarea {
   min-width: 0;
   width: 100%;
-  min-height: 48px;
-  max-height: 140px;
+  min-height: 28px;
+  max-height: 168px;
+  overflow-y: hidden;
   resize: none;
   font: inherit;
   font-size: 12.5px;
@@ -1271,6 +1385,38 @@ main {
   gap: 6px;
   min-width: 0;
   padding-top: 2px;
+}
+
+.pi-attach-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.pi-attach-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: var(--border);
+}
+.pi-attach-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.pi-attach-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .pi-composer-controls {
