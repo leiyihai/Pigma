@@ -291,7 +291,7 @@ export default function (pi) {
     ],
     parameters: Type.Object(
       {
-        path: Type.String({ description: '本轮原图片文件的项目相对路径。' }),
+        path: Type.String({ description: '本轮原图片文件的项目相对路径' }),
         threadId: Type.Optional(Type.String({ description: '可选，来源生图线程标识' })),
       },
       { additionalProperties: false },

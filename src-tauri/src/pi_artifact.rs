@@ -100,9 +100,13 @@ fn format(bytes: &[u8]) -> Option<(&'static str, ImageFormat)> {
     }
 }
 
-fn sanitize_thread_id(raw: Option<&str>) -> Option<String> {
+pub(crate) const MAX_THREAD_ID_LEN: usize = 256;
+
+pub(crate) fn sanitize_thread_id(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .filter(|s| {
+            !s.is_empty() && s.len() <= MAX_THREAD_ID_LEN && !s.chars().any(char::is_control)
+        })
         .map(str::to_string)
 }
 
@@ -445,6 +449,13 @@ mod tests {
         assert_eq!(legacy_info["path"], "artwork/hero.png");
         assert!(legacy_info.get("threadId").is_none());
         assert!(legacy_info.get("threadTurn").is_none());
+
+        assert!(sanitize_thread_id(Some("bad\nid")).is_none());
+        assert!(sanitize_thread_id(Some("bad\x07id")).is_none());
+        assert_eq!(
+            sanitize_thread_id(Some("  valid-thread  ")).as_deref(),
+            Some("valid-thread")
+        );
 
         fs::remove_dir_all(temp).unwrap();
     }

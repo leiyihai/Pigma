@@ -679,6 +679,7 @@ struct ChatState {
     turn_had_production_tool: bool,
     turn_had_generate_image: bool,
     turn_generated_image_meta: HashMap<String, GeneratedImageMeta>,
+    turn_generated_image_paths: HashSet<String>,
     latest_generate_image_meta: Option<GeneratedImageMeta>,
     turn_started_at: Option<SystemTime>,
     tool_call_paths: HashMap<String, String>,
@@ -715,6 +716,7 @@ impl ChatState {
         self.turn_had_production_tool = false;
         self.turn_had_generate_image = false;
         self.turn_generated_image_meta.clear();
+        self.turn_generated_image_paths.clear();
         self.latest_generate_image_meta = None;
         self.turn_started_at = None;
         self.tool_call_paths.clear();
@@ -726,13 +728,8 @@ impl ChatState {
         if !meta.relative_path.is_empty() {
             let rel_key = normalize_rel_key(&meta.relative_path);
             if !rel_key.is_empty() {
-                let base_key = rel_key.rsplit('/').next().unwrap_or("").to_string();
-                self.turn_generated_image_meta
-                    .insert(rel_key.clone(), meta.clone());
-                if !base_key.is_empty() && base_key != rel_key {
-                    self.turn_generated_image_meta
-                        .insert(base_key, meta.clone());
-                }
+                self.turn_generated_image_paths.insert(rel_key.clone());
+                self.turn_generated_image_meta.insert(rel_key, meta.clone());
             }
         }
         self.latest_generate_image_meta = Some(meta);
@@ -745,12 +742,29 @@ impl ChatState {
                 return Some(meta);
             }
             if let Some(base_key) = rel_key.rsplit('/').next().filter(|s| !s.is_empty()) {
-                if let Some(meta) = self.turn_generated_image_meta.get(base_key) {
-                    return Some(meta);
+                let mut matched: Option<&GeneratedImageMeta> = None;
+                let mut unique = true;
+                for (key, meta) in &self.turn_generated_image_meta {
+                    if key.rsplit('/').next() == Some(base_key) {
+                        if matched.is_some() {
+                            unique = false;
+                            break;
+                        }
+                        matched = Some(meta);
+                    }
+                }
+                if unique {
+                    if let Some(meta) = matched {
+                        return Some(meta);
+                    }
                 }
             }
         }
-        self.latest_generate_image_meta.as_ref()
+        if self.turn_generated_image_paths.len() <= 1 {
+            self.latest_generate_image_meta.as_ref()
+        } else {
+            None
+        }
     }
 
     fn is_image_hash_excluded(&self, hash: &[u8; 32], check_excluded: bool) -> bool {
@@ -848,12 +862,7 @@ fn parse_publish_request(raw: &str) -> Option<(String, Option<String>, Option<u3
             .map(str::trim)
             .filter(|s| !s.is_empty())?
             .to_string();
-        let thread_id = obj
-            .get("threadId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-            .map(str::to_string);
+        let thread_id = artifact::sanitize_thread_id(obj.get("threadId").and_then(Value::as_str));
         let thread_turn = obj
             .get("threadTurn")
             .and_then(Value::as_u64)
@@ -2247,7 +2256,7 @@ impl PiChatSession {
         if cancelled_before_send {
             self.sync_indicator();
             self.settled_cv.notify_all();
-            self.post_send_error(request_id, "已停止发送。");
+            self.post_send_error(request_id, "已停止发送");
             self.transport.post(json!({
                 "channel": CHANNEL,
                 "event": "agent_settled",
@@ -2295,7 +2304,7 @@ impl PiChatSession {
             Err(err) => {
                 let terminal_only = self.state.lock().unwrap().terminal_dialog_cancelled;
                 if terminal_only {
-                    self.finish_send_error(request_id, "此扩展指令需要在终端中使用。");
+                    self.finish_send_error(request_id, "此扩展指令需要在终端中使用");
                 } else {
                     self.finish_send_error(request_id, &format!("发送失败：{err}"));
                 }
@@ -4685,7 +4694,7 @@ fn format_prompt_with_files(text: &str, staged: &[StagedAttachment]) -> String {
     out
 }
 
-const MAX_IMAGE_THREAD_ID_LEN: usize = 256;
+const MAX_IMAGE_THREAD_ID_LEN: usize = artifact::MAX_THREAD_ID_LEN;
 const MAX_IMAGE_THREAD_PATH_LEN: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4709,7 +4718,7 @@ impl ImageThreadContext {
         source_path: Option<&str>,
         thread_turn: Option<u32>,
     ) -> Option<Self> {
-        let thread_id = sanitize_image_thread_field(thread_id, MAX_IMAGE_THREAD_ID_LEN)?;
+        let thread_id = artifact::sanitize_thread_id(thread_id)?;
         let source_path = sanitize_image_thread_field(source_path, MAX_IMAGE_THREAD_PATH_LEN);
         Some(Self {
             thread_id,
@@ -5142,7 +5151,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                 entries.push(HydratedEntry::User {
                     turn_id,
                     user_turn_index,
-                    text,
+                    text: strip_staged_files_prefix(&text).to_string(),
                     images: ui_images,
                 });
             }
@@ -7652,6 +7661,85 @@ process.stdin.on('end', () => process.exit(0));
         assert_eq!(strip_staged_files_prefix(ref_then_thread), "再亮一点");
         let only_thread = format_prompt_with_image_thread("", Some(&ctx));
         assert_eq!(strip_staged_files_prefix(&only_thread), "");
+
+        let mut hydrate_state = ChatState::default();
+        let hydrated = build_hydrated_event(
+            &mut hydrate_state,
+            &[
+                json!({ "role": "user", "content": combined }),
+                json!({ "role": "user", "content": [{ "type": "text", "text": ref_then_thread }] }),
+                json!({ "role": "user", "content": only_thread }),
+            ],
+        );
+        let msgs = hydrated["messages"].as_array().expect("hydrated messages");
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0]["text"], "把背景换成暖橙色");
+        assert_eq!(msgs[1]["text"], "再亮一点");
+        assert_eq!(msgs[2]["text"], "");
+    }
+
+    #[test]
+    fn lookup_generate_image_meta_avoids_misbinding_on_multi_image_turns() {
+        let mut state = ChatState::default();
+        state.record_generate_image_meta(GeneratedImageMeta {
+            relative_path: "artwork/a.png".to_string(),
+            thread_id: Some("thread-a".to_string()),
+            thread_turn: Some(1),
+        });
+        state.record_generate_image_meta(GeneratedImageMeta {
+            relative_path: "artwork/b.png".to_string(),
+            thread_id: Some("thread-b".to_string()),
+            thread_turn: Some(2),
+        });
+
+        assert_eq!(
+            state
+                .lookup_generate_image_meta("./artwork/a.png")
+                .and_then(|m| m.thread_id.as_deref()),
+            Some("thread-a")
+        );
+        assert_eq!(
+            state
+                .lookup_generate_image_meta("b.png")
+                .and_then(|m| m.thread_id.as_deref()),
+            Some("thread-b")
+        );
+        assert!(
+            state.lookup_generate_image_meta("other/unmatched.png").is_none(),
+            "multi-image turn must not fall back to latest meta for an unmatched path"
+        );
+
+        state.reset_turn_image_state();
+        state.record_generate_image_meta(GeneratedImageMeta {
+            relative_path: "dir1/hero.png".to_string(),
+            thread_id: Some("thread-1".to_string()),
+            thread_turn: Some(1),
+        });
+        state.record_generate_image_meta(GeneratedImageMeta {
+            relative_path: "dir2/hero.png".to_string(),
+            thread_id: Some("thread-2".to_string()),
+            thread_turn: Some(1),
+        });
+        assert_eq!(
+            state
+                .lookup_generate_image_meta("dir1/hero.png")
+                .and_then(|m| m.thread_id.as_deref()),
+            Some("thread-1")
+        );
+        assert_eq!(
+            state
+                .lookup_generate_image_meta("dir2/hero.png")
+                .and_then(|m| m.thread_id.as_deref()),
+            Some("thread-2")
+        );
+        assert!(
+            state.lookup_generate_image_meta("hero.png").is_none(),
+            "ambiguous basename across distinct paths must not misbind"
+        );
+
+        let (_, tid, _) = parse_publish_request(r#"{"path":"artwork/a.png","threadId":"bad\nid"}"#)
+            .expect("publish request parses path even with invalid threadId");
+        assert!(tid.is_none(), "parse_publish_request must reject control chars in threadId");
     }
 
     #[test]

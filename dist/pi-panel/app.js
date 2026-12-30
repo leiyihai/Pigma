@@ -418,6 +418,14 @@ export function mountPiPanel({
   const messageTurnIds = new Map();
 
   const isGenerateImageTool = name => String(name || '').trim() === 'generate_image';
+  const isReadTool = name => String(name || '').trim().split(/[/:]/).pop().toLowerCase() === 'read';
+
+  const resolveToolTarget = data => {
+    const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.id}`;
+    const turnId = messageTurnIds.get(String(targetMsgId)) ?? null;
+    const slot = getOrCreateTurnContainer(turnKeyFor(turnId, targetMsgId), targetMsgId);
+    return { targetMsgId, turnId, slot };
+  };
 
   const extractAspectRatio = data => {
     if (typeof data?.aspectRatio === 'string' && data.aspectRatio.trim()) {
@@ -1547,9 +1555,7 @@ export function mountPiPanel({
             stageStatus,
           });
           if (isGenerateImageTool(data.name)) {
-            const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.id}`;
-            const turnId = messageTurnIds.get(String(targetMsgId)) ?? null;
-            const slot = getOrCreateTurnContainer(turnKeyFor(turnId, targetMsgId), targetMsgId);
+            const { targetMsgId, turnId, slot } = resolveToolTarget(data);
             thread.startImagePlaceholder(targetMsgId, {
               id: data.id,
               turnId,
@@ -1558,6 +1564,19 @@ export function mountPiPanel({
               status: stageStatus,
               container: slot.container,
             });
+          } else if (isReadTool(data.name)) {
+            const targetMsgId = data.messageId ?? thread.lastAssistantId();
+            const turnId = targetMsgId !== null && targetMsgId !== undefined
+              ? (messageTurnIds.get(String(targetMsgId)) ?? null)
+              : null;
+            const active = thread.findActiveImagePlaceholder({ messageId: targetMsgId, turnId });
+            if (active) {
+              thread.updateImagePlaceholder(active.messageId, {
+                id: active.id,
+                stage: 'inspecting',
+                status: '视觉自检中…',
+              });
+            }
           }
           break;
         }
@@ -1574,9 +1593,7 @@ export function mountPiPanel({
             stageStatus,
           });
           if (isGenerateImageTool(data.name)) {
-            const targetMsgId = data.messageId ?? thread.lastAssistantId() ?? `gen-${data.id}`;
-            const turnId = messageTurnIds.get(String(targetMsgId)) ?? null;
-            const slot = getOrCreateTurnContainer(turnKeyFor(turnId, targetMsgId), targetMsgId);
+            const { targetMsgId, turnId, slot } = resolveToolTarget(data);
             thread.updateImagePlaceholder(targetMsgId, {
               id: data.id,
               turnId,
@@ -1600,7 +1617,11 @@ export function mountPiPanel({
           });
           if (isGenerateImageTool(data.name)) {
             if (data.isError) {
-              thread.settleImagePlaceholder({ id: data.id, state: 'error', text: '生图失败' });
+              thread.settleImagePlaceholder({
+                id: data.id,
+                state: stopping ? 'aborted' : 'error',
+                text: stopping ? '已取消生图' : '生图失败',
+              });
             } else {
               thread.updateImagePlaceholder(data.messageId, {
                 id: data.id,
@@ -1619,7 +1640,11 @@ export function mountPiPanel({
             isError: Boolean(data.isError),
           });
           if (isGenerateImageTool(data.toolName) && data.isError) {
-            thread.settleImagePlaceholder({ id: data.toolCallId, state: 'error', text: '生图失败' });
+            thread.settleImagePlaceholder({
+              id: data.toolCallId,
+              state: stopping ? 'aborted' : 'error',
+              text: stopping ? '已取消生图' : '生图失败',
+            });
           }
           break;
         case 'assistant_end':

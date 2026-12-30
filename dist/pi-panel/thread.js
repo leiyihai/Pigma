@@ -1133,6 +1133,7 @@ export class ThreadViewport {
       startedAt,
       timer,
       state: 'generating',
+      turnSettled: false,
       messageId: entry.key,
       turnId,
     };
@@ -1167,22 +1168,21 @@ export class ThreadViewport {
     }
   }
 
+  findActiveImagePlaceholder({ messageId = null, turnId = null } = {}) {
+    for (const rec of this.placeholders.values()) {
+      if (rec.state !== 'generating') continue;
+      if (turnId !== null && turnId !== undefined && rec.turnId === turnId) return rec;
+      if (messageId !== null && messageId !== undefined && rec.messageId === String(messageId)) return rec;
+    }
+    return null;
+  }
+
   resolveImagePlaceholder({ messageId = null, turnId = null, id = null } = {}) {
     let target = null;
     if (id && this.placeholders.has(String(id))) {
       target = this.placeholders.get(String(id));
     } else {
-      for (const rec of this.placeholders.values()) {
-        if (rec.state !== 'generating') continue;
-        if (turnId !== null && turnId !== undefined && rec.turnId === turnId) {
-          target = rec;
-          break;
-        }
-        if (messageId !== null && messageId !== undefined && rec.messageId === String(messageId)) {
-          target = rec;
-          break;
-        }
-      }
+      target = this.findActiveImagePlaceholder({ messageId, turnId });
       if (!target) {
         for (const rec of this.placeholders.values()) {
           if (rec.state === 'generating') {
@@ -1206,7 +1206,9 @@ export class ThreadViewport {
       : [...this.placeholders.values()];
     let changed = false;
     for (const rec of records) {
-      if (rec.state !== 'generating') continue;
+      if (rec.state === 'resolved') continue;
+      const canSupersedeError = state === 'aborted' && rec.state === 'error' && !rec.turnSettled;
+      if (rec.state !== 'generating' && !canSupersedeError) continue;
       this.stopPlaceholderTimer(rec);
       rec.state = state;
       rec.el.dataset.state = state;
@@ -1282,6 +1284,9 @@ export class ThreadViewport {
       state: aborted ? 'aborted' : 'error',
       text: aborted ? '已取消生图' : '生图未完成',
     });
+    for (const rec of this.placeholders.values()) {
+      rec.turnSettled = true;
+    }
     this.updateScrollButton();
   }
 

@@ -547,6 +547,104 @@ test('placeholder settles to cancelled on abort and error on tool failure withou
   }
 });
 
+test('stop mid-generate_image settles error placeholder to cancelled within the same turn without altering prior settled errors', async () => {
+  const env = installDomEnv();
+  try {
+    const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-abort-order`);
+    const panel = env.createPanelEnv();
+    mountPiPanel(panel);
+
+    // Turn 1: genuine failure that settles non-aborted
+    panel.emitHost({ event: 'assistant_start', turnId: 1, messageId: 1 });
+    panel.emitHost({ event: 'tool_start', messageId: 1, id: 'g-fail', name: 'generate_image', aspectRatio: '1:1' });
+    panel.emitHost({ event: 'tool_end', messageId: 1, id: 'g-fail', name: 'generate_image', isError: true, text: 'upstream error' });
+    panel.emitHost({ event: 'agent_settled', aborted: false });
+
+    // Turn 2: tool_end(isError:true) arrives before assistant_end(stopReason:'aborted')
+    panel.emitHost({ event: 'assistant_start', turnId: 2, messageId: 2 });
+    panel.emitHost({ event: 'tool_start', messageId: 2, id: 'g-abort-1', name: 'generate_image', aspectRatio: '1:1' });
+    panel.emitHost({ event: 'tool_end', messageId: 2, id: 'g-abort-1', name: 'generate_image', isError: true, text: 'aborted' });
+    panel.emitHost({ event: 'assistant_end', messageId: 2, stopReason: 'aborted', text: '' });
+    panel.emitHost({ event: 'agent_settled', aborted: true });
+
+    // Turn 3: tool_end(isError:true) arrives before agent_settled(aborted:true)
+    panel.emitHost({ event: 'assistant_start', turnId: 3, messageId: 3 });
+    panel.emitHost({ event: 'tool_start', messageId: 3, id: 'g-abort-2', name: 'generate_image', aspectRatio: '1:1' });
+    panel.emitHost({ event: 'tool_end', messageId: 3, id: 'g-abort-2', name: 'generate_image', isError: true, text: 'cancelled' });
+    panel.emitHost({ event: 'agent_settled', aborted: true });
+
+    // Turn 4: user clicks stop before tool_end(isError:true)
+    panel.emitHost({ event: 'assistant_start', turnId: 4, messageId: 4 });
+    panel.emitHost({ event: 'tool_start', messageId: 4, id: 'g-abort-3', name: 'generate_image', aspectRatio: '1:1' });
+    panel.stopButton.dispatchEvent({ type: 'click' });
+    panel.emitHost({ event: 'tool_end', messageId: 4, id: 'g-abort-3', name: 'generate_image', isError: true, text: 'cancelled' });
+
+    const allPh = panel.viewport.querySelectorAll('.pi-gen-placeholder');
+    assert.equal(allPh.length, 4);
+    assert.equal(allPh[0].dataset.state, 'error', 'prior settled failure must remain error');
+    assert.match(collectText(allPh[0]), /生图失败/);
+    assert.equal(allPh[1].dataset.state, 'aborted', 'assistant_end aborted should supersede same-turn error');
+    assert.match(collectText(allPh[1]), /已取消生图/);
+    assert.equal(allPh[2].dataset.state, 'aborted', 'agent_settled aborted should supersede same-turn error');
+    assert.match(collectText(allPh[2]), /已取消生图/);
+    assert.equal(allPh[3].dataset.state, 'aborted', 'stopping=true should settle tool_end error directly as aborted');
+    assert.match(collectText(allPh[3]), /已取消生图/);
+
+    panel.emitHost({ event: 'agent_settled', aborted: true });
+    assert.equal(env.intervals.size, 0);
+  } finally {
+    env.restore();
+  }
+});
+
+test('read tool updates active generating placeholder to inspecting and generated_image replaces it', async () => {
+  const env = installDomEnv();
+  try {
+    const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-inspecting`);
+    const panel = env.createPanelEnv();
+    mountPiPanel(panel);
+
+    // Turn 1: standalone read must not invent a placeholder
+    panel.emitHost({ event: 'assistant_start', turnId: 1, messageId: 1 });
+    panel.emitHost({ event: 'tool_start', messageId: 1, id: 'r0', name: 'read' });
+    assert.equal(panel.viewport.querySelectorAll('.pi-gen-placeholder').length, 0);
+    panel.emitHost({ event: 'agent_settled', aborted: false });
+
+    // Turn 2: generate_image -> tool_end(ok) -> read (next messageId, same turnId) -> generated_image
+    panel.emitHost({ event: 'assistant_start', turnId: 2, messageId: 20 });
+    panel.emitHost({ event: 'tool_start', messageId: 20, id: 'g1', name: 'generate_image', aspectRatio: '4:3' });
+    panel.emitHost({ event: 'tool_end', messageId: 20, id: 'g1', name: 'generate_image', isError: false });
+
+    panel.emitHost({ event: 'assistant_start', turnId: 2, messageId: 21 });
+    panel.emitHost({ event: 'tool_start', messageId: 21, id: 'r1', name: 'read' });
+
+    const ph = panel.viewport.querySelector('.pi-gen-placeholder');
+    assert.ok(ph, 'active placeholder should remain visible during read inspection');
+    assert.equal(ph.dataset.state, 'generating');
+    assert.match(collectText(ph), /视觉自检中…/);
+
+    panel.emitHost({
+      event: 'generated_image',
+      turnId: 2,
+      messageId: 21,
+      imageId: 42,
+      width: 1024,
+      height: 768,
+      mimeType: 'image/png',
+      data: SAMPLE_PNG_B64,
+      original: { available: true, width: 1024, height: 768 },
+    });
+
+    assert.equal(panel.viewport.querySelectorAll('.pi-gen-placeholder').length, 0);
+    assert.equal(panel.viewport.querySelectorAll('.pi-image-card').length, 1);
+
+    panel.emitHost({ event: 'agent_settled', aborted: false });
+    assert.equal(env.intervals.size, 0);
+  } finally {
+    env.restore();
+  }
+});
+
 test('streaming markdown deltas batch inside requestAnimationFrame, flush on finish, and preserve scroll-up lock', async () => {
   const env = installDomEnv();
   try {
