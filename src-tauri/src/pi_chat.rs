@@ -195,6 +195,9 @@ trait PanelTransport: Send + Sync + 'static {
     fn read_clipboard_files(&self) -> Vec<PathBuf> {
         Vec::new()
     }
+    fn pick_attachments(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
     fn copy_png(&self, _png_bytes: &[u8]) -> bool {
         false
     }
@@ -303,6 +306,19 @@ impl PanelTransport for TauriPanelTransport {
 
     fn read_clipboard_files(&self) -> Vec<PathBuf> {
         insert::read_clipboard_files()
+    }
+
+    fn pick_attachments(&self) -> Option<Vec<PathBuf>> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("选择图片或常用文档")
+            .add_filter("图片与常用文档", &attachment_picker_extensions())
+            .add_filter("图片", &["png", "jpg", "jpeg", "webp"])
+            .add_filter("常用文档", ALLOWED_FILE_EXTENSIONS);
+        let window = self.app.get_webview(LABEL).map(|panel| panel.window());
+        if let Some(window) = &window {
+            dialog = dialog.set_parent(window);
+        }
+        dialog.pick_files()
     }
 
     fn copy_png(&self, png_bytes: &[u8]) -> bool {
@@ -964,6 +980,10 @@ impl PiChatSession {
             Some("read_clipboard_files") => {
                 let request_id = env.request_id.unwrap_or_default();
                 self.handle_read_clipboard_files_command(request_id);
+            }
+            Some("pick_attachments") => {
+                let request_id = env.request_id.unwrap_or_default();
+                self.handle_pick_attachments_command(request_id);
             }
             Some("abort") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -1907,13 +1927,39 @@ impl PiChatSession {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
             let paths = session.transport.read_clipboard_files();
-            let (items, error) = load_clipboard_attachment_items(&paths);
+            let (items, error) = load_attachment_items_from_paths(&paths);
             session.transport.post(json!({
                 "channel": CHANNEL,
                 "event": "clipboard_files_result",
                 "requestId": request_id,
                 "items": items,
                 "error": error,
+            }));
+        });
+    }
+
+    fn handle_pick_attachments_command(self: &Arc<Self>, request_id: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(paths) = session.transport.pick_attachments() else {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "pick_attachments_result",
+                    "requestId": request_id,
+                    "items": [],
+                    "error": Value::Null,
+                    "cancelled": true,
+                }));
+                return;
+            };
+            let (items, error) = load_attachment_items_from_paths(&paths);
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "pick_attachments_result",
+                "requestId": request_id,
+                "items": items,
+                "error": error,
+                "cancelled": false,
             }));
         });
     }
@@ -3957,7 +4003,18 @@ fn format_prompt_with_files(text: &str, staged: &[StagedAttachment]) -> String {
     out
 }
 
+fn attachment_picker_extensions() -> Vec<&'static str> {
+    let mut exts = Vec::with_capacity(4 + ALLOWED_FILE_EXTENSIONS.len());
+    exts.extend_from_slice(&["png", "jpg", "jpeg", "webp"]);
+    exts.extend_from_slice(ALLOWED_FILE_EXTENSIONS);
+    exts
+}
+
 fn load_clipboard_attachment_items(paths: &[PathBuf]) -> (Vec<Value>, Option<String>) {
+    load_attachment_items_from_paths(paths)
+}
+
+fn load_attachment_items_from_paths(paths: &[PathBuf]) -> (Vec<Value>, Option<String>) {
     let mut items = Vec::new();
     let mut image_count = 0usize;
     let mut file_count = 0usize;
@@ -4702,6 +4759,120 @@ mod tests {
         assert_eq!(items[1]["kind"], "image");
         assert_eq!(items[1]["mimeType"], "image/jpeg");
         assert!(err.as_deref().is_some_and(|e| e.contains("bad.exe")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pick_attachments_command_reuses_limits_and_handles_cancel() {
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-pick-attachments-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md_path = dir.join("spec.md");
+        let jpg_path = dir.join("ref.jpg");
+        let exe_path = dir.join("blocked.exe");
+        std::fs::write(&md_path, b"# spec").unwrap();
+        std::fs::write(&jpg_path, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let mut many_docs = Vec::new();
+        for i in 0..7 {
+            let path = dir.join(format!("doc-{i}.txt"));
+            std::fs::write(&path, b"ok").unwrap();
+            many_docs.push(path);
+        }
+        let (limited_items, limited_err) = load_attachment_items_from_paths(&many_docs);
+        assert_eq!(limited_items.len(), MAX_FILE_ATTACHMENTS);
+        assert!(limited_err.is_some());
+
+        let mut many_imgs = Vec::new();
+        for i in 0..5 {
+            let path = dir.join(format!("img-{i}.jpg"));
+            std::fs::write(&path, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+            many_imgs.push(path);
+        }
+        let (limited_imgs, limited_img_err) = load_attachment_items_from_paths(&many_imgs);
+        assert_eq!(limited_imgs.len(), MAX_IMAGES);
+        assert!(limited_img_err.is_some());
+
+        struct PickerTransport {
+            result: Mutex<Option<Vec<PathBuf>>>,
+            events: Mutex<Vec<Value>>,
+        }
+
+        impl PanelTransport for PickerTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+            fn pick_attachments(&self) -> Option<Vec<PathBuf>> {
+                self.result.lock().unwrap().take()
+            }
+        }
+
+        let wait_event = |transport: &PickerTransport, req_id: &str| -> Value {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(ev) = transport
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|ev| {
+                        ev["event"] == "pick_attachments_result"
+                            && ev["requestId"] == req_id
+                    })
+                    .cloned()
+                {
+                    return ev;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for pick_attachments_result ({req_id})"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        let transport = Arc::new(PickerTransport {
+            result: Mutex::new(None),
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("pick_attachments".to_string()),
+            request_id: Some("pick-cancel".to_string()),
+            ..Default::default()
+        });
+        let cancelled = wait_event(&transport, "pick-cancel");
+        assert_eq!(cancelled["cancelled"], true);
+        assert_eq!(cancelled["items"].as_array().unwrap().len(), 0);
+        assert!(cancelled["error"].is_null());
+
+        *transport.result.lock().unwrap() = Some(vec![md_path, jpg_path, exe_path]);
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("pick_attachments".to_string()),
+            request_id: Some("pick-ok".to_string()),
+            ..Default::default()
+        });
+        let picked = wait_event(&transport, "pick-ok");
+        assert_eq!(picked["cancelled"], false);
+        let items = picked["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["kind"], "file");
+        assert_eq!(items[0]["name"], "spec.md");
+        assert_eq!(items[1]["kind"], "image");
+        assert_eq!(items[1]["mimeType"], "image/jpeg");
+        assert!(picked["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("blocked.exe")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

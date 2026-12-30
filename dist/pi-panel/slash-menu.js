@@ -91,6 +91,10 @@ export class SlashMenu {
     this.render(this.query);
   }
 
+  isOpen() {
+    return Boolean(this.list && !this.list.hidden);
+  }
+
   close() {
     this.list.hidden = true;
     this.input.removeAttribute('aria-activedescendant');
