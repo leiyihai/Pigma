@@ -443,6 +443,7 @@ enum ImageSource {
     Assistant,
     Tool,
     CodeRender,
+    Published,
 }
 
 impl ImageSource {
@@ -451,12 +452,13 @@ impl ImageSource {
             ImageSource::Assistant => "assistant",
             ImageSource::Tool => "tool",
             ImageSource::CodeRender => "code-render",
+            ImageSource::Published => "published",
         }
     }
 
     fn checks_excluded_hashes(self) -> bool {
         match self {
-            ImageSource::Assistant => false,
+            ImageSource::Assistant | ImageSource::Published => false,
             ImageSource::Tool | ImageSource::CodeRender => true,
         }
     }
@@ -527,6 +529,13 @@ impl GeneratedImageStore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GeneratedImageMeta {
+    relative_path: String,
+    thread_id: Option<String>,
+    thread_turn: Option<u32>,
+}
+
 #[derive(Default)]
 struct ChatState {
     client: Option<Arc<PiRpcClient>>,
@@ -570,6 +579,9 @@ struct ChatState {
     turn_excluded_image_hashes: HashSet<[u8; 32]>,
     turn_emitted_image_hashes: HashSet<[u8; 32]>,
     turn_had_production_tool: bool,
+    turn_had_generate_image: bool,
+    turn_generated_image_meta: HashMap<String, GeneratedImageMeta>,
+    latest_generate_image_meta: Option<GeneratedImageMeta>,
     turn_started_at: Option<SystemTime>,
     tool_call_paths: HashMap<String, String>,
     turn_written_hints: Vec<String>,
@@ -603,9 +615,44 @@ impl ChatState {
         self.turn_excluded_image_hashes.clear();
         self.turn_emitted_image_hashes.clear();
         self.turn_had_production_tool = false;
+        self.turn_had_generate_image = false;
+        self.turn_generated_image_meta.clear();
+        self.latest_generate_image_meta = None;
         self.turn_started_at = None;
         self.tool_call_paths.clear();
         self.turn_written_hints.clear();
+    }
+
+    fn record_generate_image_meta(&mut self, meta: GeneratedImageMeta) {
+        self.turn_had_generate_image = true;
+        if !meta.relative_path.is_empty() {
+            let rel_key = normalize_rel_key(&meta.relative_path);
+            if !rel_key.is_empty() {
+                let base_key = rel_key.rsplit('/').next().unwrap_or("").to_string();
+                self.turn_generated_image_meta
+                    .insert(rel_key.clone(), meta.clone());
+                if !base_key.is_empty() && base_key != rel_key {
+                    self.turn_generated_image_meta
+                        .insert(base_key, meta.clone());
+                }
+            }
+        }
+        self.latest_generate_image_meta = Some(meta);
+    }
+
+    fn lookup_generate_image_meta(&self, path: &str) -> Option<&GeneratedImageMeta> {
+        let rel_key = normalize_rel_key(path);
+        if !rel_key.is_empty() {
+            if let Some(meta) = self.turn_generated_image_meta.get(&rel_key) {
+                return Some(meta);
+            }
+            if let Some(base_key) = rel_key.rsplit('/').next().filter(|s| !s.is_empty()) {
+                if let Some(meta) = self.turn_generated_image_meta.get(base_key) {
+                    return Some(meta);
+                }
+            }
+        }
+        self.latest_generate_image_meta.as_ref()
     }
 
     fn is_image_hash_excluded(&self, hash: &[u8; 32], check_excluded: bool) -> bool {
@@ -690,12 +737,39 @@ struct SessionEventSink {
     startup_usage: Mutex<Option<SubscriptionUsage>>,
 }
 
+fn parse_publish_request(raw: &str) -> Option<(String, Option<String>, Option<u32>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return None;
+    }
+    if trimmed.starts_with('{') {
+        let obj: Value = serde_json::from_str(trimmed).ok()?;
+        let path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let thread_id = obj
+            .get("threadId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .map(str::to_string);
+        let thread_turn = obj
+            .get("threadTurn")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        return Some((path, thread_id, thread_turn));
+    }
+    Some((raw.to_string(), None, None))
+}
+
 impl SessionEventSink {
     fn artifact_job(&self, record: &Value) -> PrivateUiJob {
-        let path = record["placeholder"]
+        let request = record["placeholder"]
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 4096)
-            .map(str::to_owned);
+            .and_then(parse_publish_request);
         let connection = {
             let state = self.session.state.lock().unwrap();
             if state.client_epoch == self.epoch
@@ -704,11 +778,14 @@ impl SessionEventSink {
                 && !state.shutting_down
                 && state.turn_artifacts.len() < 16
             {
+                let gen_meta = request
+                    .as_ref()
+                    .and_then(|(path, _, _)| state.lookup_generate_image_meta(path).cloned());
                 state
                     .artifact_scope
                     .clone()
                     .zip(state.turn_started_at)
-                    .map(|(scope, started)| (scope, started, state.turn_id))
+                    .map(|(scope, started)| (scope, started, state.turn_id, gen_meta))
             } else {
                 None
             }
@@ -717,13 +794,29 @@ impl SessionEventSink {
         let epoch = self.epoch;
         Box::new(move || {
             let failure = |error: &str| json!({ "ok": false, "error": error }).to_string();
-            let Some((scope, started, turn)) = connection else {
+            let Some((scope, started, turn, gen_meta)) = connection else {
                 return failure("本轮原图已达上限，或当前会话未绑定工作区。");
             };
-            let Some(path) = path else {
+            let Some((path, explicit_thread_id, explicit_thread_turn)) = request else {
                 return failure("原图路径无效。");
             };
-            let published = match scope.publish(&path, started) {
+            let thread_id = explicit_thread_id
+                .clone()
+                .or_else(|| gen_meta.as_ref().and_then(|m| m.thread_id.clone()));
+            let thread_turn = explicit_thread_turn.or_else(|| {
+                let meta = gen_meta.as_ref()?;
+                match (&explicit_thread_id, &meta.thread_id) {
+                    (None, _) => meta.thread_turn,
+                    (Some(explicit), Some(recorded)) if explicit == recorded => meta.thread_turn,
+                    _ => None,
+                }
+            });
+            let published = match scope.publish_with_meta(
+                &path,
+                started,
+                thread_id.as_deref(),
+                thread_turn,
+            ) {
                 Ok(value) => value,
                 Err(error) => return failure(error),
             };
@@ -1929,15 +2022,16 @@ impl PiChatSession {
             self.post_send_error(&request_id, "请输入内容或粘贴附件后再发送。");
             return;
         }
-        let input_hashes = match validate_images(&images) {
-            Ok(hashes) => hashes,
+        let decoded_images = match decode_validated_images(&images) {
+            Ok(decoded) => decoded,
             Err(err) => {
                 self.post_send_error(&request_id, &err);
                 return;
             }
         };
-        let staged_files = if files.is_empty() {
-            Vec::new()
+        let input_hashes: Vec<[u8; 32]> = decoded_images.iter().map(|img| img.hash).collect();
+        let (staged_images, staged_files) = if decoded_images.is_empty() && files.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
             let support_dir = match self.active_support_dir() {
                 Ok(dir) => dir,
@@ -1946,15 +2040,31 @@ impl PiChatSession {
                     return;
                 }
             };
-            match validate_and_stage_files(&support_dir, &files) {
-                Ok(staged) => staged,
-                Err(err) => {
-                    self.post_send_error(&request_id, &err);
-                    return;
+            let staged_images = if decoded_images.is_empty() {
+                Vec::new()
+            } else {
+                match stage_reference_images(&support_dir, &decoded_images) {
+                    Ok(staged) => staged,
+                    Err(err) => {
+                        self.post_send_error(&request_id, &err);
+                        return;
+                    }
                 }
-            }
+            };
+            let staged_files = if files.is_empty() {
+                Vec::new()
+            } else {
+                match validate_and_stage_files(&support_dir, &files) {
+                    Ok(staged) => staged,
+                    Err(err) => {
+                        self.post_send_error(&request_id, &err);
+                        return;
+                    }
+                }
+            };
+            (staged_images, staged_files)
         };
-        let prompt_text = format_prompt_with_files(&text, &staged_files);
+        let prompt_text = format_prompt_with_attachments(&text, &staged_images, &staged_files);
 
         let current_turn_id = {
             let mut state = self.state.lock().unwrap();
@@ -2583,8 +2693,19 @@ impl PiChatSession {
                         .get("toolName")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if !is_error && is_production_tool(tool_name) {
-                        self.state.lock().unwrap().turn_had_production_tool = true;
+                    if !is_error {
+                        if is_production_tool(tool_name) {
+                            self.state.lock().unwrap().turn_had_production_tool = true;
+                        }
+                        if is_native_generate_image_tool(tool_name) {
+                            let mut state = self.state.lock().unwrap();
+                            state.turn_had_generate_image = true;
+                            if let Some(meta) =
+                                record.get("result").and_then(extract_generated_image_meta)
+                            {
+                                state.record_generate_image_meta(meta);
+                            }
+                        }
                     }
                 }
                 let message_id = self.current_or_last_assistant_id();
@@ -2650,10 +2771,18 @@ impl PiChatSession {
                             .get("isError")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let (message_id, turn_id, had_production_tool, read_path, turn_started_at, workspace) = {
+                        let (message_id, turn_id, had_production_tool, had_generate_image, read_path, turn_started_at, workspace) = {
                             let mut state = self.state.lock().unwrap();
-                            if !is_error && is_production_tool(tool_name) {
-                                state.turn_had_production_tool = true;
+                            if !is_error {
+                                if is_production_tool(tool_name) {
+                                    state.turn_had_production_tool = true;
+                                }
+                                if is_native_generate_image_tool(tool_name) {
+                                    state.turn_had_generate_image = true;
+                                    if let Some(meta) = extract_generated_image_meta(message) {
+                                        state.record_generate_image_meta(meta);
+                                    }
+                                }
                             }
                             let read_path = if is_read_tool(tool_name) {
                                 state.tool_call_paths.get(tool_call_id).cloned()
@@ -2669,6 +2798,7 @@ impl PiChatSession {
                                 state.current_assistant_id.or(state.last_assistant_id),
                                 state.turn_id,
                                 state.turn_had_production_tool,
+                                state.turn_had_generate_image,
                                 read_path,
                                 state.turn_started_at,
                                 workspace,
@@ -2691,6 +2821,7 @@ impl PiChatSession {
                         if !is_error && !raw_images.is_empty() && !is_inspection_image_tool(tool_name) {
                             if is_read_tool(tool_name) {
                                 if !had_production_tool
+                                    || had_generate_image
                                     || self.is_preexisting_read_file(
                                         read_path.as_deref(),
                                         workspace.as_deref(),
@@ -2998,6 +3129,8 @@ impl PiChatSession {
             "channel": CHANNEL, "event": "generated_image", "turnId": turn_id, "messageId": message_id,
             "imageId": image_id, "mimeType": "image/png", "width": width, "height": height,
             "data": data, "original": original,
+            "source": ImageSource::Published.as_str(),
+            "toolName": artifact::TOOL,
         }));
     }
 
@@ -3668,6 +3801,46 @@ fn is_production_tool(name: &str) -> bool {
     matches!(tool_base_name(name).as_str(), "bash" | "write" | "edit")
 }
 
+fn is_native_generate_image_tool(name: &str) -> bool {
+    tool_base_name(name) == "generate_image"
+}
+
+fn normalize_rel_key(raw: &str) -> String {
+    let mut normalized = raw.trim().replace('\\', "/");
+    while let Some(rest) = normalized.strip_prefix("./") {
+        normalized = rest.to_string();
+    }
+    normalized.to_ascii_lowercase()
+}
+
+fn extract_generated_image_meta(message: &Value) -> Option<GeneratedImageMeta> {
+    let details = message.get("details")?.as_object()?;
+    let relative_path = details
+        .get("relativePath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let thread_id = details
+        .get("threadId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let thread_turn = details
+        .get("threadTurn")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    if relative_path.is_empty() && thread_id.is_none() {
+        return None;
+    }
+    Some(GeneratedImageMeta {
+        relative_path,
+        thread_id,
+        thread_turn,
+    })
+}
+
 fn extract_arg_path(args: &Value) -> Option<String> {
     let obj = args.as_object()?;
     for key in ["path", "file_path", "filePath"] {
@@ -3784,11 +3957,38 @@ const ALLOWED_FILE_EXTENSIONS: &[&str] = &[
     "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "sql", "svg",
 ];
 
+static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct DecodedImage {
+    hash: [u8; 32],
+    bytes: Vec<u8>,
+    format: &'static str,
+    ext: &'static str,
+    dimensions: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Clone)]
+struct StagedImage {
+    index: usize,
+    format: &'static str,
+    dimensions: Option<(u32, u32)>,
+    path: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 struct StagedAttachment {
     name: String,
     size: usize,
     path: PathBuf,
+}
+
+fn image_format_meta(mime_type: &str) -> Option<(&'static str, &'static str, ImageFormat)> {
+    match mime_type {
+        "image/png" => Some(("PNG", "png", ImageFormat::Png)),
+        "image/jpeg" => Some(("JPEG", "jpg", ImageFormat::Jpeg)),
+        "image/webp" => Some(("WebP", "webp", ImageFormat::WebP)),
+        _ => None,
+    }
 }
 
 fn is_valid_image_bytes(mime_type: &str, bytes: &[u8]) -> bool {
@@ -3800,15 +4000,15 @@ fn is_valid_image_bytes(mime_type: &str, bytes: &[u8]) -> bool {
     }
 }
 
-fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
+fn decode_validated_images(images: &[PromptImage]) -> Result<Vec<DecodedImage>, String> {
     if images.len() > MAX_IMAGES {
         return Err("最多保留 4 张参考图，每张不超过 16 MiB。".to_string());
     }
-    let mut hashes = Vec::with_capacity(images.len());
+    let mut out = Vec::with_capacity(images.len());
     for img in images {
-        if !matches!(img.mime_type.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+        let Some((format_label, ext, image_format)) = image_format_meta(&img.mime_type) else {
             return Err("仅支持 PNG、JPG、WebP 参考图。".to_string());
-        }
+        };
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(img.data.as_bytes())
             .map_err(|_| "参考图编码无效，未发送。".to_string())?;
@@ -3818,9 +4018,56 @@ fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
         if !is_valid_image_bytes(&img.mime_type, &decoded) {
             return Err("参考图文件内容与图片格式不匹配。".to_string());
         }
-        hashes.push(sha256_bytes(&decoded));
+        let dimensions = image::ImageReader::with_format(Cursor::new(&decoded), image_format)
+            .into_dimensions()
+            .ok()
+            .filter(|(w, h)| *w > 0 && *h > 0);
+        out.push(DecodedImage {
+            hash: sha256_bytes(&decoded),
+            bytes: decoded,
+            format: format_label,
+            ext,
+            dimensions,
+        });
     }
-    Ok(hashes)
+    Ok(out)
+}
+
+#[cfg(test)]
+fn validate_images(images: &[PromptImage]) -> Result<Vec<[u8; 32]>, String> {
+    decode_validated_images(images).map(|items| items.into_iter().map(|img| img.hash).collect())
+}
+
+fn stage_reference_images(
+    support_dir: &Path,
+    images: &[DecodedImage],
+) -> Result<Vec<StagedImage>, String> {
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let attach_dir = support_dir.join("attachments");
+    std::fs::create_dir_all(&attach_dir)
+        .map_err(|e| format!("无法创建会话附件目录：{e}"))?;
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut staged = Vec::with_capacity(images.len());
+    for (idx, img) in images.iter().enumerate() {
+        let index = idx + 1;
+        let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let target = attach_dir.join(format!("{now_ms}-{seq}-ref-{index}.{}", img.ext));
+        std::fs::write(&target, &img.bytes)
+            .map_err(|e| format!("写入参考图原件「图 {index}」失败：{e}"))?;
+        staged.push(StagedImage {
+            index,
+            format: img.format,
+            dimensions: img.dimensions,
+            path: target,
+        });
+    }
+    prune_staged_attachments(&attach_dir);
+    Ok(staged)
 }
 
 fn sanitize_attachment_name(raw: &str) -> Result<(String, String), String> {
@@ -3894,8 +4141,6 @@ fn validate_and_stage_files(
     support_dir: &Path,
     files: &[PromptFile],
 ) -> Result<Vec<StagedAttachment>, String> {
-    static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(1);
-
     if files.len() > MAX_FILE_ATTACHMENTS {
         return Err("最多附加 6 个文档文件，单个不超过 20 MiB。".to_string());
     }
@@ -3953,6 +4198,37 @@ fn format_prompt_with_files(text: &str, staged: &[StagedAttachment]) -> String {
     if !text.trim().is_empty() {
         out.push_str("\n\n");
         out.push_str(text);
+    }
+    out
+}
+
+fn format_prompt_with_attachments(
+    text: &str,
+    images: &[StagedImage],
+    files: &[StagedAttachment],
+) -> String {
+    if images.is_empty() {
+        return format_prompt_with_files(text, files);
+    }
+    let mut out = String::from("[用户参考图原件]\n");
+    for item in images {
+        let display_path = item.path.to_string_lossy();
+        match item.dimensions {
+            Some((w, h)) => out.push_str(&format!(
+                "- 图 {}（{}，{} × {}）：{}\n",
+                item.index, item.format, w, h, display_path
+            )),
+            None => out.push_str(&format!(
+                "- 图 {}（{}）：{}\n",
+                item.index, item.format, display_path
+            )),
+        }
+    }
+    out.push_str("以上是本轮随消息附带的无损参考图原件；调用 generate_image 等工具需要引用参考图时，请直接使用上述本地绝对路径");
+    let rest = format_prompt_with_files(text, files);
+    if !rest.trim().is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&rest);
     }
     out
 }
@@ -4146,6 +4422,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
     let mut turn_excluded_hashes: HashSet<[u8; 32]> = HashSet::new();
     let mut turn_emitted_hashes: HashSet<[u8; 32]> = HashSet::new();
     let mut turn_had_production_tool = false;
+    let mut turn_had_generate_image = false;
     let mut total_candidates = 0usize;
     let mut published_tokens = HashSet::new();
     let mut turns_with_published: HashSet<u64> = HashSet::new();
@@ -4210,6 +4487,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                 turn_emitted_hashes.clear();
                 published_tokens.clear();
                 turn_had_production_tool = false;
+                turn_had_generate_image = false;
                 last_assistant_idx = None;
 
                 let (text, raw_images) = match msg.get("content") {
@@ -4332,6 +4610,9 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                 if !is_error && is_production_tool(&tool_name) {
                     turn_had_production_tool = true;
                 }
+                if !is_error && is_native_generate_image_tool(&tool_name) {
+                    turn_had_generate_image = true;
+                }
 
                 let target_idx = match last_assistant_idx {
                     Some(idx) => idx,
@@ -4356,7 +4637,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                 let mut promoted = Vec::new();
                 if !is_error && !raw_images.is_empty() && !is_inspection_image_tool(&tool_name) {
                     if is_read_tool(&tool_name) {
-                        if !turn_had_production_tool {
+                        if !turn_had_production_tool || turn_had_generate_image {
                             for img in &raw_images {
                                 if let Some(data) = img.get("data").and_then(Value::as_str) {
                                     if let Some(decoded) = decode_image_base64(data) {
@@ -4405,7 +4686,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                                         height,
                                     },
                                     original: Some(Arc::new(image)),
-                                    source: ImageSource::Tool,
+                                    source: ImageSource::Published,
                                     tool_name: Some(tool_name.clone()),
                                 });
                                 turns_with_published.insert(turn_id);
@@ -4702,6 +4983,115 @@ mod tests {
         assert_eq!(items[1]["kind"], "image");
         assert_eq!(items[1]["mimeType"], "image/jpeg");
         assert!(err.as_deref().is_some_and(|e| e.contains("bad.exe")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_reference_images_writes_lossless_originals_parses_dimensions_and_prunes_quota() {
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-ref-originals-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let support = dir.join("support");
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&support).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let make_img_bytes = |w: u32, h: u32, fmt: ImageFormat| -> Vec<u8> {
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                w,
+                h,
+                image::Rgb([30, 120, 210]),
+            ))
+            .write_to(&mut Cursor::new(&mut out), fmt)
+            .unwrap();
+            out
+        };
+        let png_bytes = make_img_bytes(48, 32, ImageFormat::Png);
+        let jpg_bytes = make_img_bytes(64, 40, ImageFormat::Jpeg);
+        let webp_bytes = make_img_bytes(52, 28, ImageFormat::WebP);
+
+        let images = vec![
+            PromptImage {
+                mime_type: "image/png".to_string(),
+                data: base64::engine::general_purpose::STANDARD.encode(&png_bytes),
+            },
+            PromptImage {
+                mime_type: "image/jpeg".to_string(),
+                data: base64::engine::general_purpose::STANDARD.encode(&jpg_bytes),
+            },
+            PromptImage {
+                mime_type: "image/webp".to_string(),
+                data: base64::engine::general_purpose::STANDARD.encode(&webp_bytes),
+            },
+        ];
+
+        // Pre-populate 63 old files in attachments/ so staging 3 images triggers pruning to 64
+        let attach_dir = support.join("attachments");
+        std::fs::create_dir_all(&attach_dir).unwrap();
+        for i in 0..63 {
+            std::fs::write(attach_dir.join(format!("old-{i}.txt")), b"x").unwrap();
+        }
+
+        let decoded = decode_validated_images(&images).expect("valid images decode cleanly");
+        let staged_images =
+            stage_reference_images(&support, &decoded).expect("reference images stage cleanly");
+
+        assert_eq!(staged_images.len(), 3);
+        assert_eq!(staged_images[0].index, 1);
+        assert_eq!(staged_images[0].format, "PNG");
+        assert_eq!(staged_images[0].dimensions, Some((48, 32)));
+        assert_eq!(std::fs::read(&staged_images[0].path).unwrap(), png_bytes);
+        assert!(staged_images[0].path.starts_with(&attach_dir));
+
+        assert_eq!(staged_images[1].index, 2);
+        assert_eq!(staged_images[1].format, "JPEG");
+        assert_eq!(staged_images[1].dimensions, Some((64, 40)));
+        assert_eq!(std::fs::read(&staged_images[1].path).unwrap(), jpg_bytes);
+
+        assert_eq!(staged_images[2].index, 3);
+        assert_eq!(staged_images[2].format, "WebP");
+        assert_eq!(staged_images[2].dimensions, Some((52, 28)));
+        assert_eq!(std::fs::read(&staged_images[2].path).unwrap(), webp_bytes);
+
+        // Workspace stays completely clean and attachment count respects MAX_STAGED_ATTACHMENTS
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(&attach_dir).unwrap().count(),
+            MAX_STAGED_ATTACHMENTS
+        );
+
+        let staged_files = vec![StagedAttachment {
+            name: "spec.md".to_string(),
+            size: 12,
+            path: attach_dir.join("spec.md"),
+        }];
+        let combined = format_prompt_with_attachments("请参考原图重绘", &staged_images, &staged_files);
+        assert!(combined.contains("[用户参考图原件]"));
+        assert!(combined.contains(&format!(
+            "图 1（PNG，48 × 32）：{}",
+            staged_images[0].path.display()
+        )));
+        assert!(combined.contains(&format!(
+            "图 2（JPEG，64 × 40）：{}",
+            staged_images[1].path.display()
+        )));
+        assert!(combined.contains(&format!(
+            "图 3（WebP，52 × 28）：{}",
+            staged_images[2].path.display()
+        )));
+        assert!(combined.contains("[用户附件文件]"));
+        assert!(combined.contains("spec.md"));
+        assert!(combined.ends_with("请参考原图重绘"));
+
+        let images_only = format_prompt_with_attachments("", &staged_images[..1], &[]);
+        assert!(images_only.contains("[用户参考图原件]"));
+        assert!(!images_only.contains("[用户附件文件]"));
+
+        let text_only = format_prompt_with_attachments("你好", &[], &[]);
+        assert_eq!(text_only, "你好");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5885,6 +6275,501 @@ process.stdin.on('end', () => process.exit(0));
             .decode(gen[3]["data"].as_str().unwrap())
             .unwrap();
         assert!(decoded_reencoded.starts_with(&PNG_SIGNATURE));
+    }
+
+    #[test]
+    fn generate_image_suppresses_inspection_read_in_live_and_hydrated_turns_and_resets() {
+        struct CaptureTransport {
+            events: Mutex<Vec<Value>>,
+        }
+        impl PanelTransport for CaptureTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".to_string())
+            }
+        }
+
+        let transport = Arc::new(CaptureTransport {
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let generated_events = || -> Vec<Value> {
+            transport
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "generated_image")
+                .cloned()
+                .collect()
+        };
+
+        let inspected_png = make_solid_png_b64(32, 32, [180, 90, 40, 255]);
+        let next_turn_png = make_solid_png_b64(28, 20, [40, 140, 210, 255]);
+
+        // Turn 1: bash + generate_image (with details) + read inspection image -> ZERO emitted cards
+        session.handle_rpc_record(json!({
+            "type": "message_start",
+            "message": { "role": "assistant" }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-bash",
+            "toolName": "bash",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "ok" }] }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-gen",
+                "toolName": "generate_image",
+                "isError": false,
+                "content": [{ "type": "text", "text": "saved" }],
+                "details": {
+                    "relativePath": "artwork\\hero-banner.png",
+                    "threadId": "thread-abc-123",
+                    "threadTurn": 2
+                }
+            }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-inspect",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": inspected_png }]
+            }
+        }));
+        assert_eq!(
+            generated_events().len(),
+            0,
+            "inspection read after generate_image must not emit a duplicate card"
+        );
+        {
+            let state = session.state.lock().unwrap();
+            assert!(state.turn_had_generate_image);
+            assert!(!state.turn_excluded_image_hashes.is_empty());
+            let by_rel = state
+                .lookup_generate_image_meta("./artwork/hero-banner.png")
+                .expect("meta matched by normalized relative path");
+            assert_eq!(by_rel.thread_id.as_deref(), Some("thread-abc-123"));
+            assert_eq!(by_rel.thread_turn, Some(2));
+            let by_base = state
+                .lookup_generate_image_meta("hero-banner.png")
+                .expect("meta matched by basename");
+            assert_eq!(by_base.thread_id.as_deref(), Some("thread-abc-123"));
+            let fallback = state
+                .lookup_generate_image_meta("other/name.png")
+                .expect("falls back to latest generate_image meta");
+            assert_eq!(fallback.thread_id.as_deref(), Some("thread-abc-123"));
+        }
+
+        // Turn 2 after reset_turn_image_state: bash + read works normally again
+        session.state.lock().unwrap().reset_turn_image_state();
+        {
+            let state = session.state.lock().unwrap();
+            assert!(!state.turn_had_generate_image);
+            assert!(state.turn_generated_image_meta.is_empty());
+            assert!(state.latest_generate_image_meta.is_none());
+            assert!(state.turn_excluded_image_hashes.is_empty());
+        }
+        session.handle_rpc_record(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-bash-2",
+            "toolName": "bash",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "ok" }] }
+        }));
+        session.handle_rpc_record(json!({
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-read-2",
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "image", "mimeType": "image/png", "data": next_turn_png }]
+            }
+        }));
+        assert_eq!(generated_events().len(), 1);
+        assert_eq!(generated_events()[0]["source"], "code-render");
+
+        // Hydration applies the same generate_image suppression
+        let mut hydrate_state = ChatState::default();
+        let hydrated = build_hydrated_event(
+            &mut hydrate_state,
+            &[
+                json!({ "role": "user", "content": "画一张图" }),
+                json!({
+                    "role": "assistant",
+                    "content": [{ "type": "toolCall", "id": "b1", "name": "bash", "arguments": {} }]
+                }),
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "b1",
+                    "toolName": "bash",
+                    "isError": false,
+                    "content": [{ "type": "text", "text": "ok" }]
+                }),
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "g1",
+                    "toolName": "generate_image",
+                    "isError": false,
+                    "content": [{ "type": "text", "text": "saved" }],
+                    "details": { "relativePath": "artwork/hero.png", "threadId": "t-1", "threadTurn": 1 }
+                }),
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "r1",
+                    "toolName": "read",
+                    "isError": false,
+                    "content": [{ "type": "image", "mimeType": "image/png", "data": inspected_png }]
+                }),
+                json!({ "role": "user", "content": "下一轮代码渲染" }),
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "b2",
+                    "toolName": "bash",
+                    "isError": false,
+                    "content": [{ "type": "text", "text": "ok" }]
+                }),
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "r2",
+                    "toolName": "read",
+                    "isError": false,
+                    "content": [{ "type": "image", "mimeType": "image/png", "data": next_turn_png }]
+                }),
+            ],
+        );
+        let msgs = hydrated["messages"].as_array().unwrap();
+        assert_eq!(msgs[1]["generatedImages"].as_array().unwrap().len(), 0);
+        assert_eq!(msgs[3]["generatedImages"].as_array().unwrap().len(), 1);
+        assert_eq!(msgs[3]["generatedImages"][0]["source"], "code-render");
+    }
+
+    #[test]
+    fn reference_staging_generate_inspect_publish_hydrate_and_reset_end_to_end() {
+        const FAKE_PI_REF_PUBLISH: &str = r#"
+import fs from 'node:fs';
+import path from 'node:path';
+let buf = '';
+let pendingPublish = null;
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    const id = String(rec.id ?? '');
+    if (rec.type === 'new_session') {
+      send({ id, type: 'response', command: 'new_session', success: true, data: { cancelled: false } });
+    } else if (rec.type === 'prompt') {
+      send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+      send({ type: 'message_start', message: { role: 'assistant' } });
+      if (!rec.message.includes('EXPLICIT_THREAD')) {
+        fs.writeFileSync(
+          path.join('__CAPTURE_DIR__', 'captured-prompt.json'),
+          JSON.stringify({ message: rec.message, imageCount: (rec.images || []).length }),
+        );
+      }
+      if (rec.message.includes('EXPLICIT_THREAD')) {
+        pendingPublish = { callId: 'pub-2', path: 'artwork/explicit.png', threadId: 'thread-override-9' };
+        send({
+          type: 'extension_ui_request',
+          id: 'ui-pub-2',
+          method: 'input',
+          title: 'pigma:image:1',
+          placeholder: JSON.stringify({ path: 'artwork/explicit.png', threadId: 'thread-override-9' })
+        });
+      } else {
+        send({
+          type: 'message_end',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'gen-1',
+            toolName: 'generate_image',
+            isError: false,
+            content: [{ type: 'text', text: 'generated' }],
+            details: { relativePath: 'artwork/banner.png', threadId: 'thread-from-gen-1', threadTurn: 4 }
+          }
+        });
+        send({
+          type: 'message_end',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'read-inspect-1',
+            toolName: 'read',
+            isError: false,
+            content: [{ type: 'image', mimeType: 'image/png', data: '__GEN_PNG__' }]
+          }
+        });
+        pendingPublish = { callId: 'pub-1', path: 'artwork/banner.png' };
+        send({
+          type: 'extension_ui_request',
+          id: 'ui-pub-1',
+          method: 'input',
+          title: 'pigma:image:1',
+          placeholder: 'artwork/banner.png'
+        });
+      }
+    } else if (rec.type === 'extension_ui_response' && pendingPublish) {
+      const parsed = JSON.parse(rec.value || '{"ok":false}');
+      const { callId } = pendingPublish;
+      pendingPublish = null;
+      send({
+        type: 'message_end',
+        message: {
+          role: 'toolResult',
+          toolCallId: callId,
+          toolName: 'publish_generated_image',
+          isError: !parsed.ok,
+          content: [{ type: 'text', text: parsed.ok ? 'published' : (parsed.error || 'failed') }],
+          details: parsed.ok ? { pigmaOriginal: parsed.token } : {}
+        }
+      });
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'done' }] } });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+
+        struct RefPublishTransport {
+            events: Mutex<Vec<Value>>,
+            launch: PiLaunch,
+            support_dir: PathBuf,
+        }
+        impl PanelTransport for RefPublishTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+            fn session_dir(&self) -> Result<PathBuf, String> {
+                Ok(self.support_dir.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-ref-publish-e2e-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let workspace = dir.join("workspace");
+        let support = dir.join("support");
+        std::fs::create_dir_all(workspace.join("artwork")).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+
+        let ref_png = make_solid_png_b64(48, 36, [12, 34, 56, 255]);
+        let ref_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&ref_png)
+            .unwrap();
+        let gen_png = make_solid_png_b64(64, 48, [220, 80, 30, 255]);
+        let gen_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&gen_png)
+            .unwrap();
+        std::fs::write(workspace.join("artwork/banner.png"), &gen_bytes).unwrap();
+        std::fs::write(workspace.join("artwork/explicit.png"), &gen_bytes).unwrap();
+
+        let script = dir.join("fake-pi-ref-pub.mjs");
+        let capture_dir = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            &script,
+            FAKE_PI_REF_PUBLISH
+                .replace("__GEN_PNG__", &gen_png)
+                .replace("__CAPTURE_DIR__", &capture_dir),
+        )
+        .unwrap();
+        let launch = PiLaunch::resolve(
+            support.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(workspace.clone()),
+        )
+        .unwrap();
+        let transport = Arc::new(RefPublishTransport {
+            events: Mutex::new(Vec::new()),
+            launch,
+            support_dir: support.clone(),
+        });
+        let session = PiChatSession::new(transport.clone());
+        {
+            let mut state = session.state.lock().unwrap();
+            state.workspace = Some(workspace.clone());
+            state.artifact_scope = Some(artifact::Scope::new(workspace.clone(), support.clone()));
+        }
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for event; seen={:?}", transport.events.lock().unwrap());
+        };
+
+        // Turn 1: send reference PNG -> generate_image -> read inspection -> publish_generated_image (plain path)
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("s1".to_string()),
+            text: Some("帮我基于参考图重绘横幅".to_string()),
+            images: Some(vec![PromptImage {
+                mime_type: "image/png".to_string(),
+                data: ref_png.clone(),
+            }]),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        // Verify reference image was staged losslessly inside support/attachments/ (not workspace)
+        let staged_entries: Vec<PathBuf> = std::fs::read_dir(support.join("attachments"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(staged_entries.len(), 1);
+        assert_eq!(std::fs::read(&staged_entries[0]).unwrap(), ref_bytes);
+        let ws_top: Vec<String> = std::fs::read_dir(&workspace)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(ws_top, vec!["artwork"]);
+
+        // Verify Pi received BOTH inline image AND structured [用户参考图原件] prompt block
+        let captured: Value = serde_json::from_slice(
+            &std::fs::read(dir.join("captured-prompt.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(captured["imageCount"], 1);
+        let sent_msg = captured["message"].as_str().unwrap();
+        assert!(sent_msg.contains("[用户参考图原件]"));
+        assert!(sent_msg.contains("图 1（PNG，48 × 36）"));
+        assert!(sent_msg.contains(&staged_entries[0].to_string_lossy().into_owned()));
+        assert!(sent_msg.ends_with("帮我基于参考图重绘横幅"));
+
+        // Exactly ONE generated_image card (inspection read was suppressed!)
+        let gen_events: Vec<Value> = transport
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "generated_image")
+            .cloned()
+            .collect();
+        assert_eq!(gen_events.len(), 1, "only published original should emit a card");
+        assert_eq!(gen_events[0]["source"], "published");
+        assert_eq!(gen_events[0]["toolName"], "publish_generated_image");
+        assert_eq!(gen_events[0]["original"]["available"], true);
+        assert_eq!(gen_events[0]["original"]["path"], "artwork/banner.png");
+        assert_eq!(gen_events[0]["original"]["threadId"], "thread-from-gen-1");
+        assert_eq!(gen_events[0]["original"]["threadTurn"], 4);
+
+        let first_token = {
+            let entries: Vec<PathBuf> = std::fs::read_dir(support.join("original-image-index"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            assert_eq!(entries.len(), 1);
+            entries[0].file_stem().unwrap().to_string_lossy().into_owned()
+        };
+
+        // Hydration preserves published source, toolName, path, threadId, threadTurn
+        let hydrated = {
+            let mut state = session.state.lock().unwrap();
+            build_hydrated_event(
+                &mut state,
+                &[
+                    json!({ "role": "user", "content": "帮我重绘" }),
+                    json!({
+                        "role": "toolResult",
+                        "toolCallId": "gen-1",
+                        "toolName": "generate_image",
+                        "isError": false,
+                        "content": [{ "type": "text", "text": "generated" }],
+                        "details": { "relativePath": "artwork/banner.png", "threadId": "thread-from-gen-1", "threadTurn": 4 }
+                    }),
+                    json!({
+                        "role": "toolResult",
+                        "toolCallId": "read-inspect-1",
+                        "toolName": "read",
+                        "isError": false,
+                        "content": [{ "type": "image", "mimeType": "image/png", "data": gen_png }]
+                    }),
+                    json!({
+                        "role": "toolResult",
+                        "toolCallId": "pub-1",
+                        "toolName": "publish_generated_image",
+                        "isError": false,
+                        "content": [{ "type": "text", "text": "published" }],
+                        "details": { "pigmaOriginal": first_token }
+                    }),
+                ],
+            )
+        };
+        let cards = hydrated["messages"][1]["generatedImages"].as_array().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["source"], "published");
+        assert_eq!(cards[0]["toolName"], "publish_generated_image");
+        assert_eq!(cards[0]["original"]["path"], "artwork/banner.png");
+        assert_eq!(cards[0]["original"]["threadId"], "thread-from-gen-1");
+        assert_eq!(cards[0]["original"]["threadTurn"], 4);
+
+        // Turn 2: explicit threadId JSON payload in pigma:image:1 overrides fallback
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("s2".to_string()),
+            text: Some("EXPLICIT_THREAD".to_string()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+        let gen2 = wait_event(&|e| e["event"] == "generated_image");
+        assert_eq!(gen2["source"], "published");
+        assert_eq!(gen2["toolName"], "publish_generated_image");
+        assert_eq!(gen2["original"]["path"], "artwork/explicit.png");
+        assert_eq!(gen2["original"]["threadId"], "thread-override-9");
+        assert!(gen2["original"].get("threadTurn").is_none());
+
+        // new_session clears all turn-scoped flags and metadata
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("new_session".to_string()),
+            request_id: Some("ns-1".to_string()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "new_session_result" && e["requestId"] == "ns-1");
+        {
+            let state = session.state.lock().unwrap();
+            assert!(!state.turn_had_generate_image);
+            assert!(state.turn_generated_image_meta.is_empty());
+            assert!(state.latest_generate_image_meta.is_none());
+            assert!(state.turn_input_image_hashes.is_empty());
+        }
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

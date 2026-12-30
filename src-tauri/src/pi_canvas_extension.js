@@ -289,10 +289,19 @@ export default function (pi) {
     promptGuidelines: [
       '每张本轮最终生成的图片落盘后，用 publish_generated_image 交付原件；不要再为同一张图单独输出缩略图或只贴 Markdown 路径。',
     ],
-    parameters: Type.Object({ path: Type.String({ description: '本轮原图片文件的项目相对路径。' }) }, { additionalProperties: false }),
+    parameters: Type.Object(
+      {
+        path: Type.String({ description: '本轮原图片文件的项目相对路径。' }),
+        threadId: Type.Optional(Type.String({ description: '可选，来源生图线程标识' })),
+      },
+      { additionalProperties: false },
+    ),
     executionMode: 'sequential',
     async execute(_id, params, signal, _onUpdate, ctx) {
-      const payload = await ctx.ui.input('pigma:image:1', params.path, { signal });
+      const input = params.threadId
+        ? JSON.stringify({ path: params.path, threadId: params.threadId })
+        : params.path;
+      const payload = await ctx.ui.input('pigma:image:1', input, { signal });
       const result = JSON.parse(payload ?? '{"ok":false,"error":"原件登记已取消。"}');
       const text = result.ok ? `原图已交付：${result.width} × ${result.height}。请勿重复发送缩略图。` : result.error;
       return {

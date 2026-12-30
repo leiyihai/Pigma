@@ -32,6 +32,10 @@ struct Record {
     preview_width: u32,
     preview_height: u32,
     preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_turn: Option<u32>,
 }
 
 pub(super) struct Published {
@@ -96,6 +100,12 @@ fn format(bytes: &[u8]) -> Option<(&'static str, ImageFormat)> {
     }
 }
 
+fn sanitize_thread_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .map(str::to_string)
+}
+
 impl Scope {
     pub(super) fn new(workspace: PathBuf, session_dir: PathBuf) -> Self {
         Self {
@@ -119,7 +129,18 @@ impl Scope {
         safe_relative(&relative).then_some((absolute, relative))
     }
 
+    #[cfg(test)]
     pub(super) fn publish(&self, path: &str, started: SystemTime) -> Result<Value, &'static str> {
+        self.publish_with_meta(path, started, None, None)
+    }
+
+    pub(super) fn publish_with_meta(
+        &self,
+        path: &str,
+        started: SystemTime,
+        thread_id: Option<&str>,
+        thread_turn: Option<u32>,
+    ) -> Result<Value, &'static str> {
         let (absolute, path) = self
             .resolve(Path::new(path))
             .ok_or("只能交付项目工作区内的图片文件。")?;
@@ -180,6 +201,8 @@ impl Scope {
                 preview_width: preview.width(),
                 preview_height: preview.height(),
                 preview: STANDARD.encode(encoded),
+                thread_id: sanitize_thread_id(thread_id),
+                thread_turn,
             };
             let encoded = serde_json::to_vec(&record).map_err(|_| "无法登记原图。")?;
             if encoded.len() as u64 > MAX_RECORD {
@@ -223,7 +246,19 @@ impl Published {
     }
 
     pub(super) fn info(&self, available: bool) -> Value {
-        json!({ "available": available, "width": self.record.width, "height": self.record.height })
+        let mut info = json!({
+            "available": available,
+            "width": self.record.width,
+            "height": self.record.height,
+            "path": self.record.path.to_string_lossy().replace('\\', "/"),
+        });
+        if let Some(thread_id) = self.record.thread_id.as_deref() {
+            info["threadId"] = json!(thread_id);
+        }
+        if let Some(thread_turn) = self.record.thread_turn {
+            info["threadTurn"] = json!(thread_turn);
+        }
+        info
     }
 
     pub(super) fn open(&self) -> Result<Opened, &'static str> {
@@ -354,6 +389,63 @@ mod tests {
         assert!(scope
             .publish("sub/pic.jpg", SystemTime::now() + Duration::from_secs(5))
             .is_err());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn publish_with_meta_persists_thread_info_and_loads_legacy_records() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp =
+            std::env::temp_dir().join(format!("pigma-original-meta-{}-{stamp}", std::process::id()));
+        let project = temp.join("project");
+        let history = temp.join("history");
+        fs::create_dir_all(project.join("artwork")).unwrap();
+        let scope = Scope::new(project.clone(), history.clone());
+
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            48,
+            image::Rgba([20, 120, 220, 255]),
+        ))
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .unwrap();
+        let started = SystemTime::now();
+        fs::write(project.join("artwork/hero.png"), &bytes).unwrap();
+
+        let published = scope
+            .publish_with_meta("artwork/hero.png", started, Some("thread-xyz"), Some(3))
+            .expect("publish with meta succeeds");
+        let token = published["token"].as_str().unwrap();
+        let loaded = scope.load(token).expect("loads record with thread meta");
+        let info = loaded.info(true);
+        assert_eq!(info["available"], true);
+        assert_eq!(info["width"], 64);
+        assert_eq!(info["height"], 48);
+        assert_eq!(info["path"], "artwork/hero.png");
+        assert_eq!(info["threadId"], "thread-xyz");
+        assert_eq!(info["threadTurn"], 3);
+
+        // Legacy index record without thread_id / thread_turn remains readable
+        let record_path = history
+            .join("original-image-index")
+            .join(format!("{token}.json"));
+        let mut legacy: Value =
+            serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("thread_id");
+        obj.remove("thread_turn");
+        fs::write(&record_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let legacy_loaded = scope.load(token).expect("loads legacy record cleanly");
+        let legacy_info = legacy_loaded.info(true);
+        assert_eq!(legacy_info["path"], "artwork/hero.png");
+        assert!(legacy_info.get("threadId").is_none());
+        assert!(legacy_info.get("threadTurn").is_none());
+
         fs::remove_dir_all(temp).unwrap();
     }
 }
