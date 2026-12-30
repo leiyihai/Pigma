@@ -20,14 +20,22 @@
 //! the page's own access, which Settings says. The files are read on every
 //! run, so a rebuilt plugin runs its new code
 
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Url, Webview, Window};
 use tauri_plugin_opener::OpenerExt;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::CloseFrame;
+use tungstenite::Message;
 
 const FILE: &str = "plugins.json";
 
@@ -51,6 +59,8 @@ struct Manifest {
     /// "Submenu › Command", and None for a separator. Empty if it has no
     /// menu
     commands: Vec<Option<(String, String)>>,
+    /// Domains allowed by `networkAccess.allowedDomains` and `devAllowedDomains`
+    allowed_domains: Vec<String>,
 }
 
 enum Ui {
@@ -90,6 +100,17 @@ fn read_manifest(path: &Path) -> Result<Manifest, String> {
     if let Some(menu) = json["menu"].as_array() {
         flatten_menu(menu, "", &mut commands);
     }
+    let mut allowed_domains = Vec::new();
+    for key in ["allowedDomains", "devAllowedDomains"] {
+        if let Some(domains) = json["networkAccess"][key].as_array() {
+            for domain in domains.iter().filter_map(Value::as_str) {
+                let trimmed = domain.trim();
+                if !trimmed.is_empty() && !allowed_domains.iter().any(|d| d == trimmed) {
+                    allowed_domains.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
     Ok(Manifest {
         name,
         id: json["id"].as_str().map(str::to_owned),
@@ -97,6 +118,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, String> {
         ui,
         editor_types,
         commands,
+        allowed_domains,
     })
 }
 
@@ -267,7 +289,284 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
                 }
             });
         }
+        "/ws-open" => {
+            if let (Some(id), Some(ws_url)) = (param("id"), param("url")) {
+                ws_open(app, tab, id, ws_url);
+            }
+        }
+        "/ws-poll" => {
+            ws_poll(app, tab);
+        }
+        "/ws-close" => {
+            if let Some(id) = param("id") {
+                let code = param("code").and_then(|c| c.parse::<u16>().ok());
+                let reason = param("reason").unwrap_or_default();
+                ws_close(tab, &id, code, reason);
+            }
+        }
+        "/ws-close-all" => {
+            close_tab_ws(tab);
+        }
         _ => {}
+    }
+}
+
+enum WsOutgoing {
+    Text(String),
+    Binary(Vec<u8>),
+    Close(Option<u16>, String),
+}
+
+struct WsConn {
+    tx: mpsc::Sender<WsOutgoing>,
+    stop: Arc<AtomicBool>,
+}
+
+fn ws_sockets() -> &'static Mutex<HashMap<(u32, String), WsConn>> {
+    static SOCKETS: OnceLock<Mutex<HashMap<(u32, String), WsConn>>> = OnceLock::new();
+    SOCKETS.get_or_init(Mutex::default)
+}
+
+fn active_domains() -> &'static Mutex<HashMap<u32, Vec<String>>> {
+    static DOMAINS: OnceLock<Mutex<HashMap<u32, Vec<String>>>> = OnceLock::new();
+    DOMAINS.get_or_init(Mutex::default)
+}
+
+/// Closes all bridged dev-plugin WebSockets owned by `tab`
+pub fn close_tab_ws(tab: u32) {
+    active_domains().lock().unwrap().remove(&tab);
+    let mut sockets = ws_sockets().lock().unwrap();
+    let keys: Vec<_> = sockets.keys().filter(|(t, _)| *t == tab).cloned().collect();
+    for key in keys {
+        if let Some(conn) = sockets.remove(&key) {
+            conn.stop.store(true, Ordering::Relaxed);
+            let _ = conn.tx.send(WsOutgoing::Close(Some(1000), String::new()));
+        }
+    }
+}
+
+fn ws_allowed_for_url(allowed: &[String], url: &Url) -> bool {
+    if !matches!(url.scheme(), "ws" | "wss") {
+        return false;
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let port = url.port_or_known_default();
+    for entry in allowed {
+        let pattern = entry.trim();
+        if pattern.is_empty() || pattern.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        if pattern == "*" {
+            return true;
+        }
+        let normalized = if pattern.contains("://") {
+            pattern.to_owned()
+        } else {
+            format!("http://{pattern}")
+        };
+        let Ok(parsed) = Url::parse(&normalized) else {
+            continue;
+        };
+        let Some(pat_host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        let host_match = if let Some(suffix) = pat_host.strip_prefix("*.") {
+            host == suffix || host.ends_with(&format!(".{suffix}"))
+        } else {
+            host == pat_host
+        };
+        if !host_match {
+            continue;
+        }
+        if parsed.port().is_some() && parsed.port() != port {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn deliver_ws(app: &AppHandle, tab: u32, payload: Value) {
+    if let Some(webview) = crate::tabs::scriptable(app, tab) {
+        let script = format!("window.__pigmaWsDeliver?.({})", payload);
+        let _ = webview.eval(script);
+    }
+}
+
+fn ws_open(app: &AppHandle, tab: u32, id: String, raw_url: String) {
+    let parsed = match Url::parse(&raw_url) {
+        Ok(url) => url,
+        Err(_) => {
+            deliver_ws(app, tab, serde_json::json!({ "id": id, "type": "error" }));
+            deliver_ws(app, tab, serde_json::json!({ "id": id, "type": "close", "code": 1006, "reason": "invalid url" }));
+            return;
+        }
+    };
+    let allowed = active_domains().lock().unwrap().get(&tab).cloned().unwrap_or_default();
+    if !ws_allowed_for_url(&allowed, &parsed) {
+        deliver_ws(app, tab, serde_json::json!({ "id": id, "type": "error" }));
+        deliver_ws(app, tab, serde_json::json!({ "id": id, "type": "close", "code": 1008, "reason": "blocked by networkAccess" }));
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let host = match parsed.host_str() {
+            Some(h) => h.to_owned(),
+            None => {
+                deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "error" }));
+                deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "close", "code": 1006, "reason": "" }));
+                return;
+            }
+        };
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let addrs: Vec<SocketAddr> = (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|iter| iter.collect())
+            .unwrap_or_default();
+        let Some(stream) = addrs
+            .into_iter()
+            .find_map(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok())
+        else {
+            deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "error" }));
+            deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "close", "code": 1006, "reason": "" }));
+            return;
+        };
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let Ok((mut socket, _)) = tungstenite::client(parsed.as_str(), stream) else {
+            deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "error" }));
+            deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "close", "code": 1006, "reason": "" }));
+            return;
+        };
+        let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(25)));
+        let (tx, rx) = mpsc::channel::<WsOutgoing>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let key = (tab, id.clone());
+        ws_sockets().lock().unwrap().insert(key.clone(), WsConn { tx, stop: Arc::clone(&stop) });
+        deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "open" }));
+
+        let mut close_code: u16 = 1006;
+        let mut close_reason = String::new();
+        while !stop.load(Ordering::Relaxed) {
+            let mut client_closed = false;
+            while let Ok(out) = rx.try_recv() {
+                match out {
+                    WsOutgoing::Text(text) => {
+                        if socket.send(Message::text(text)).is_err() {
+                            stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    WsOutgoing::Binary(bytes) => {
+                        if socket.send(Message::binary(bytes)).is_err() {
+                            stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    WsOutgoing::Close(code, reason) => {
+                        let frame = code.map(|c| CloseFrame {
+                            code: CloseCode::from(c),
+                            reason: reason.clone().into(),
+                        });
+                        let _ = socket.close(frame);
+                        close_code = code.unwrap_or(1000);
+                        close_reason = reason;
+                        client_closed = true;
+                        stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+            if client_closed || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match socket.read() {
+                Ok(Message::Text(text)) => {
+                    deliver_ws(
+                        &app,
+                        tab,
+                        serde_json::json!({ "id": id, "type": "message", "binary": false, "data": text.as_str() }),
+                    );
+                }
+                Ok(Message::Binary(bytes)) => {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    deliver_ws(
+                        &app,
+                        tab,
+                        serde_json::json!({ "id": id, "type": "message", "binary": true, "data": encoded }),
+                    );
+                }
+                Ok(Message::Ping(payload)) => {
+                    let _ = socket.send(Message::Pong(payload));
+                }
+                Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
+                Ok(Message::Close(frame)) => {
+                    if let Some(frame) = frame {
+                        close_code = u16::from(frame.code);
+                        close_reason = frame.reason.to_string();
+                    } else {
+                        close_code = 1000;
+                    }
+                    break;
+                }
+                Err(tungstenite::Error::Io(err))
+                    if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(_) => {
+                    deliver_ws(&app, tab, serde_json::json!({ "id": id, "type": "error" }));
+                    break;
+                }
+            }
+        }
+        ws_sockets().lock().unwrap().remove(&key);
+        deliver_ws(
+            &app,
+            tab,
+            serde_json::json!({ "id": id, "type": "close", "code": close_code, "reason": close_reason }),
+        );
+    });
+}
+
+fn ws_poll(app: &AppHandle, tab: u32) {
+    let Some(webview) = crate::tabs::scriptable(app, tab) else {
+        return;
+    };
+    let _ = webview.eval_with_callback("JSON.stringify(window.__pigmaWsDrain?.() ?? [])", move |raw| {
+        let Ok(json_str) = serde_json::from_str::<String>(&raw) else {
+            return;
+        };
+        let Ok(items) = serde_json::from_str::<Vec<Value>>(&json_str) else {
+            return;
+        };
+        let sockets = ws_sockets().lock().unwrap();
+        for item in items {
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            let Some(conn) = sockets.get(&(tab, id.to_owned())) else {
+                continue;
+            };
+            let binary = item["binary"].as_bool().unwrap_or(false);
+            let Some(data) = item["data"].as_str() else {
+                continue;
+            };
+            if binary {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
+                    let _ = conn.tx.send(WsOutgoing::Binary(bytes));
+                }
+            } else {
+                let _ = conn.tx.send(WsOutgoing::Text(data.to_owned()));
+            }
+        }
+    });
+}
+
+fn ws_close(tab: u32, id: &str, code: Option<u16>, reason: String) {
+    let sockets = ws_sockets().lock().unwrap();
+    if let Some(conn) = sockets.get(&(tab, id.to_owned())) {
+        let _ = conn.tx.send(WsOutgoing::Close(code, reason));
     }
 }
 
@@ -297,6 +596,8 @@ fn script(manifest: &Manifest, command: Option<String>) -> Result<String, String
         "command": command.unwrap_or_default(),
         "html": html,
         "uiFiles": ui_files,
+        "wsEnabled": !manifest.allowed_domains.is_empty(),
+        "wsToken": token(),
     });
     // The code goes in as written, not through `eval`, which Figma's
     // content security policy may block. A new line ends a last `//`
@@ -340,6 +641,10 @@ fn run(app: &AppHandle, tab: u32, manifest_path: &Path, command: Option<String>)
         Ok(script) => script,
         Err(error) => return fail(app, &manifest.name, &error),
     };
+    close_tab_ws(tab);
+    if !manifest.allowed_domains.is_empty() {
+        active_domains().lock().unwrap().insert(tab, manifest.allowed_domains.clone());
+    }
     eval_plugin(app, tab, &manifest.name, script);
 }
 
@@ -539,11 +844,183 @@ const RUNNER_JS: &str = r#"(spec, main) => {
       }
     }
   };
+  const wsSignal = (action, params = {}) => {
+    const url = `https://plugins.ligma.invalid/${action}?` + new URLSearchParams({ token: spec.wsToken || "", ...params });
+    if (navigator.userAgent.includes("Mac")) {
+      const frame = document.createElement("iframe");
+      frame.style.display = "none";
+      frame.src = url;
+      document.documentElement.appendChild(frame);
+      setTimeout(() => frame.remove(), 1000);
+    } else {
+      window.open(url, "_blank");
+    }
+  };
+  let wsOutbox = [];
+  let wsPollScheduled = false;
+  let pluginOnMessage = null;
+  const uiListenerMap = new Map();
+  const handleWsFromUi = (msg) => {
+    if (!spec.wsEnabled || closed) return;
+    if (msg.op === "open" && msg.id && msg.url) {
+      wsSignal("ws-open", { id: String(msg.id), url: String(msg.url) });
+    } else if (msg.op === "send" && msg.id) {
+      wsOutbox.push({ id: String(msg.id), binary: !!msg.binary, data: String(msg.data ?? "") });
+      if (!wsPollScheduled) {
+        wsPollScheduled = true;
+        wsSignal("ws-poll");
+      }
+    } else if (msg.op === "close" && msg.id) {
+      const params = { id: String(msg.id) };
+      if (msg.code != null) params.code = String(msg.code);
+      if (msg.reason) params.reason = String(msg.reason);
+      wsSignal("ws-close", params);
+    }
+  };
+  const wsDrain = () => {
+    const items = wsOutbox;
+    wsOutbox = [];
+    wsPollScheduled = false;
+    return items;
+  };
+  const wsDeliver = (msg) => {
+    if (closed) return;
+    try { api.ui.postMessage({ __pigmaWs: true, ...msg }); } catch {}
+  };
+  const dispatchUiMessage = (msg, props) => {
+    if (msg && typeof msg === "object" && msg.__pigmaWs === true) {
+      handleWsFromUi(msg);
+      return;
+    }
+    if (typeof pluginOnMessage === "function") pluginOnMessage(msg, props);
+  };
+  if (spec.wsEnabled) {
+    window.__pigmaWsDrain = wsDrain;
+    window.__pigmaWsDeliver = wsDeliver;
+    try { api.ui.onmessage = dispatchUiMessage; } catch {}
+  }
+  const injectWsShim = (html) => {
+    if (!spec.wsEnabled || typeof html !== "string") return html;
+    const shim = `<script>(function(){
+const NativeWS=globalThis.WebSocket;
+const sockets=new Map();
+let seq=0;
+const toB64=(buf)=>{
+  const bytes=buf instanceof Uint8Array?buf:new Uint8Array(buf);
+  let bin="";
+  for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));
+  return btoa(bin);
+};
+const fromB64=(b64)=>{
+  const bin=atob(b64);
+  const bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+  return bytes.buffer;
+};
+const emit=(ws,type,ev)=>{
+  const fn=ws["on"+type];
+  if(typeof fn==="function"){try{fn.call(ws,ev);}catch(e){console.error(e);}}
+  const set=ws._l.get(type);
+  if(set){for(const h of [...set]){try{h.call(ws,ev);}catch(e){console.error(e);}}}
+};
+window.addEventListener("message",(event)=>{
+  const msg=event.data&&event.data.pluginMessage;
+  if(!msg||msg.__pigmaWs!==true)return;
+  event.stopImmediatePropagation();
+  const ws=sockets.get(msg.id);
+  if(!ws)return;
+  if(msg.type==="open"){
+    ws.readyState=1;
+    emit(ws,"open",new Event("open"));
+  }else if(msg.type==="message"){
+    let data=msg.data;
+    if(msg.binary){
+      const ab=fromB64(msg.data);
+      data=ws.binaryType==="blob"?new Blob([ab]):ab;
+    }
+    emit(ws,"message",new MessageEvent("message",{data}));
+  }else if(msg.type==="error"){
+    emit(ws,"error",new Event("error"));
+  }else if(msg.type==="close"){
+    sockets.delete(msg.id);
+    ws.readyState=3;
+    const code=typeof msg.code==="number"?msg.code:1006;
+    const reason=typeof msg.reason==="string"?msg.reason:"";
+    emit(ws,"close",new CloseEvent("close",{code,reason,wasClean:code===1000}));
+  }
+},true);
+class PigmaWebSocket{
+  constructor(url,protocols){
+    const raw=String(url);
+    if(!/^ws:\\/\\//i.test(raw)&&NativeWS)return new NativeWS(url,protocols);
+    this.url=raw;
+    this.protocol="";
+    this.extensions="";
+    this.bufferedAmount=0;
+    this.binaryType="blob";
+    this.readyState=0;
+    this.onopen=null;
+    this.onmessage=null;
+    this.onerror=null;
+    this.onclose=null;
+    this._l=new Map();
+    this._id="ws-"+(++seq);
+    sockets.set(this._id,this);
+    parent.postMessage({pluginMessage:{__pigmaWs:true,op:"open",id:this._id,url:raw}},"*");
+  }
+  addEventListener(type,fn){
+    if(typeof fn!=="function")return;
+    let set=this._l.get(type);
+    if(!set){set=new Set();this._l.set(type,set);}
+    set.add(fn);
+  }
+  removeEventListener(type,fn){
+    const set=this._l.get(type);
+    if(set)set.delete(fn);
+  }
+  send(data){
+    if(this.readyState!==1)throw new DOMException("WebSocket is not open","InvalidStateError");
+    if(typeof data==="string"){
+      parent.postMessage({pluginMessage:{__pigmaWs:true,op:"send",id:this._id,binary:false,data}},"*");
+    }else if(data instanceof ArrayBuffer){
+      parent.postMessage({pluginMessage:{__pigmaWs:true,op:"send",id:this._id,binary:true,data:toB64(data)}},"*");
+    }else if(ArrayBuffer.isView(data)){
+      const bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
+      parent.postMessage({pluginMessage:{__pigmaWs:true,op:"send",id:this._id,binary:true,data:toB64(bytes)}},"*");
+    }else if(typeof Blob!=="undefined"&&data instanceof Blob){
+      data.arrayBuffer().then((ab)=>{
+        if(this.readyState===1)parent.postMessage({pluginMessage:{__pigmaWs:true,op:"send",id:this._id,binary:true,data:toB64(ab)}},"*");
+      });
+    }else{
+      parent.postMessage({pluginMessage:{__pigmaWs:true,op:"send",id:this._id,binary:false,data:String(data)}},"*");
+    }
+  }
+  close(code,reason){
+    if(this.readyState>=2)return;
+    this.readyState=2;
+    parent.postMessage({pluginMessage:{__pigmaWs:true,op:"close",id:this._id,code:code==null?1000:code,reason:reason==null?"":String(reason)}},"*");
+  }
+}
+PigmaWebSocket.CONNECTING=PigmaWebSocket.prototype.CONNECTING=0;
+PigmaWebSocket.OPEN=PigmaWebSocket.prototype.OPEN=1;
+PigmaWebSocket.CLOSING=PigmaWebSocket.prototype.CLOSING=2;
+PigmaWebSocket.CLOSED=PigmaWebSocket.prototype.CLOSED=3;
+globalThis.WebSocket=PigmaWebSocket;
+})();</script>`;
+    return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + shim) : shim + html;
+  };
   const close = () => {
     if (closed) return;
     closed = true;
     clearInterval(watch);
     stopEventSync();
+    if (spec.wsEnabled) {
+      wsOutbox = [];
+      wsPollScheduled = false;
+      if (window.__pigmaWsDrain === wsDrain) delete window.__pigmaWsDrain;
+      if (window.__pigmaWsDeliver === wsDeliver) delete window.__pigmaWsDeliver;
+      wsSignal("ws-close-all");
+    }
     if (window.__ligmaClosePlugin === close) delete window.__ligmaClosePlugin;
     for (const handler of handlers.close) {
       try { handler(); } catch (error) { console.error(error); }
@@ -593,6 +1070,46 @@ const RUNNER_JS: &str = r#"(spec, main) => {
     console.error(error);
     api.notify(`${spec.name}: ${error?.message ?? error}`, { error: true });
   };
+  const wrappedUi = spec.wsEnabled
+    ? new Proxy({}, {
+        get(_, key) {
+          if (key === "onmessage") return pluginOnMessage;
+          if (key === "on" || key === "once") {
+            return (type, handler) => {
+              if (type === "message" && typeof handler === "function") {
+                const wrapped = (msg, props) => {
+                  if (msg && typeof msg === "object" && msg.__pigmaWs === true) return;
+                  handler(msg, props);
+                };
+                uiListenerMap.set(handler, wrapped);
+                return api.ui[key](type, wrapped);
+              }
+              return api.ui[key](type, handler);
+            };
+          }
+          if (key === "off") {
+            return (type, handler) => {
+              if (type === "message" && uiListenerMap.has(handler)) {
+                const wrapped = uiListenerMap.get(handler);
+                uiListenerMap.delete(handler);
+                return api.ui.off(type, wrapped);
+              }
+              return api.ui.off(type, handler);
+            };
+          }
+          const value = Reflect.get(api.ui, key);
+          return typeof value === "function" ? value.bind(api.ui) : value;
+        },
+        set(_, key, value) {
+          if (key === "onmessage") {
+            pluginOnMessage = typeof value === "function" ? value : null;
+            api.ui.onmessage = dispatchUiMessage;
+            return true;
+          }
+          return Reflect.set(api.ui, key, value);
+        },
+      })
+    : null;
   const overrides = {
     __pigmaNoPluginId: true,
     command: spec.command,
@@ -602,8 +1119,13 @@ const RUNNER_JS: &str = r#"(spec, main) => {
       close();
     },
     showUI(html, options) {
-      return api.showUI(html, { title: spec.name, ...options });
+      const result = api.showUI(injectWsShim(html), { title: spec.name, ...options });
+      if (spec.wsEnabled) {
+        try { api.ui.onmessage = dispatchUiMessage; } catch {}
+      }
+      return result;
     },
+    ...(wrappedUi ? { ui: wrappedUi } : {}),
     on: (type, handler) => listen(type, handler, false),
     once: (type, handler) => listen(type, handler, true),
     off(type, handler) {
@@ -1863,12 +2385,26 @@ pub async fn reveal_plugin(app: AppHandle, webview: Webview, manifest: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::RUNNER_JS;
+    use super::{ws_allowed_for_url, RUNNER_JS};
+    use tauri::Url;
 
     #[test]
     fn runner_manages_selection_and_page_change_events() {
         assert!(RUNNER_JS.contains("selectionchange: new Set()"));
         assert!(RUNNER_JS.contains("currentpagechange: new Set()"));
         assert!(RUNNER_JS.contains("stopEventSync()"));
+    }
+
+    #[test]
+    fn ws_allowed_matches_manifest_network_access() {
+        let local = Url::parse("ws://127.0.0.1:3055").unwrap();
+        let other = Url::parse("ws://example.com:8080").unwrap();
+        assert!(ws_allowed_for_url(&["*".into()], &local));
+        assert!(ws_allowed_for_url(&["http://127.0.0.1:3055".into()], &local));
+        assert!(ws_allowed_for_url(&["ws://127.0.0.1".into()], &local));
+        assert!(!ws_allowed_for_url(&["http://127.0.0.1:3056".into()], &local));
+        assert!(!ws_allowed_for_url(&["none".into()], &local));
+        assert!(!ws_allowed_for_url(&["http://127.0.0.1:3055".into()], &other));
+        assert!(ws_allowed_for_url(&["https://*.example.com".into()], &Url::parse("wss://api.example.com").unwrap()));
     }
 }

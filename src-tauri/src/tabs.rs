@@ -1746,6 +1746,7 @@ fn close_tabs(app: &AppHandle, ids: &[u32]) -> tauri::Result<()> {
         select(app, next)?;
     }
     for id in ids {
+        crate::plugins::close_tab_ws(id);
         #[cfg(windows)]
         crate::pi_panel::on_tab_closed(app, id);
         if let Some(webview) = app.get_webview(&label(id)) {

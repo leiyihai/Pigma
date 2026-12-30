@@ -130,6 +130,18 @@ const WRITE_TOOLS: &[&str] = &[
     "apply_manual_keyframe_track",
     "remove_manual_keyframe_track",
     "set_timeline_duration",
+    "set_transform_3d",
+    "update_grid_style",
+    "update_variable",
+    "set_annotations",
+    "create_annotation_category",
+    "update_annotation_category",
+    "delete_annotation_category",
+    "add_measurement",
+    "update_measurement",
+    "delete_measurement",
+    "create_connector",
+    "set_component_documentation",
     "batch",
 ];
 
