@@ -130,6 +130,12 @@ struct Envelope {
     original_text: Option<String>,
     #[serde(rename = "newText")]
     new_text: Option<String>,
+    #[serde(rename = "imageThreadId")]
+    image_thread_id: Option<String>,
+    #[serde(rename = "imageThreadPath")]
+    image_thread_path: Option<String>,
+    #[serde(rename = "imageThreadTurn")]
+    image_thread_turn: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1144,7 +1150,12 @@ impl PiChatSession {
                 let text = env.text.unwrap_or_default();
                 let images = env.images.unwrap_or_default();
                 let files = env.files.unwrap_or_default();
-                self.handle_send_command(request_id, text, images, files);
+                let image_thread = ImageThreadContext::from_envelope(
+                    env.image_thread_id.as_deref(),
+                    env.image_thread_path.as_deref(),
+                    env.image_thread_turn,
+                );
+                self.handle_send_command(request_id, text, images, files, image_thread);
             }
             Some("read_clipboard_files") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -1226,6 +1237,12 @@ impl PiChatSession {
                     env.request_id.unwrap_or_default(),
                     env.image_id.unwrap_or(0),
                     env.cmd.as_deref() == Some("save_generated_image"),
+                );
+            }
+            Some("prepare_continue_edit") => {
+                self.handle_prepare_continue_edit(
+                    env.request_id.unwrap_or_default(),
+                    env.image_id.unwrap_or(0),
                 );
             }
             Some("copy_generated_image") => {
@@ -2466,6 +2483,7 @@ impl PiChatSession {
         text: String,
         images: Vec<PromptImage>,
         files: Vec<PromptFile>,
+        image_thread: Option<ImageThreadContext>,
     ) {
         if text.trim().is_empty() && images.is_empty() && files.is_empty() {
             self.post_send_error(&request_id, "请输入内容或粘贴附件后再发送。");
@@ -2513,7 +2531,8 @@ impl PiChatSession {
             };
             (staged_images, staged_files)
         };
-        let prompt_text = format_prompt_with_attachments(&text, &staged_images, &staged_files);
+        let base_prompt = format_prompt_with_attachments(&text, &staged_images, &staged_files);
+        let prompt_text = format_prompt_with_image_thread(&base_prompt, image_thread.as_ref());
 
         let current_turn_id = {
             let mut state = self.state.lock().unwrap();
@@ -3686,6 +3705,87 @@ impl PiChatSession {
         });
     }
 
+    fn handle_prepare_continue_edit(self: &Arc<Self>, request_id: String, image_id: u64) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(stored) = session.state.lock().unwrap().generated_images.get(image_id) else {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "continue_edit_prepared",
+                    "requestId": request_id,
+                    "imageId": image_id,
+                    "ok": false,
+                    "error": "该生成图已失效或已被清理，无法基于此图继续改",
+                }));
+                return;
+            };
+            let source = stored.original.as_ref();
+            let opened = source.and_then(|image| image.open().ok());
+            let original = source.map(|image| image.info(opened.is_some()));
+
+            let (image_payload, used_preview, note) = match opened {
+                Some(raw) if raw.bytes.len() <= MAX_IMAGE_BYTES => (
+                    json!({
+                        "mimeType": raw.mime(),
+                        "data": base64::engine::general_purpose::STANDARD.encode(&raw.bytes),
+                    }),
+                    false,
+                    None,
+                ),
+                Some(_) => (
+                    json!({
+                        "mimeType": "image/png",
+                        "data": stored.png_base64,
+                    }),
+                    true,
+                    Some("原图超过 16 MiB 限制，已改用聊天预览图作为参考图"),
+                ),
+                None if source.is_some() => (
+                    json!({
+                        "mimeType": "image/png",
+                        "data": stored.png_base64,
+                    }),
+                    true,
+                    Some("原图已不可访问，已改用聊天预览图作为参考图"),
+                ),
+                None => (
+                    json!({
+                        "mimeType": "image/png",
+                        "data": stored.png_base64,
+                    }),
+                    true,
+                    Some("此图仅有聊天预览，已挂载预览图作为参考图"),
+                ),
+            };
+
+            let mut event = json!({
+                "channel": CHANNEL,
+                "event": "continue_edit_prepared",
+                "requestId": request_id,
+                "imageId": image_id,
+                "ok": true,
+                "image": image_payload,
+                "usedPreview": used_preview,
+            });
+            if let Some(info) = original.as_ref() {
+                event["original"] = info.clone();
+                if let Some(path) = info.get("path").and_then(Value::as_str) {
+                    event["sourcePath"] = json!(path);
+                }
+                if let Some(thread_id) = info.get("threadId").and_then(Value::as_str) {
+                    event["threadId"] = json!(thread_id);
+                }
+                if let Some(thread_turn) = info.get("threadTurn").and_then(Value::as_u64) {
+                    event["threadTurn"] = json!(thread_turn);
+                }
+            }
+            if let Some(note) = note {
+                event["note"] = json!(note);
+            }
+            session.transport.post(event);
+        });
+    }
+
     fn handle_copy_image_png(self: &Arc<Self>, request_id: String, data: String) {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
@@ -4585,6 +4685,60 @@ fn format_prompt_with_files(text: &str, staged: &[StagedAttachment]) -> String {
     out
 }
 
+const MAX_IMAGE_THREAD_ID_LEN: usize = 256;
+const MAX_IMAGE_THREAD_PATH_LEN: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImageThreadContext {
+    thread_id: String,
+    source_path: Option<String>,
+    thread_turn: Option<u32>,
+}
+
+fn sanitize_image_thread_field(raw: Option<&str>, max_len: usize) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+impl ImageThreadContext {
+    fn from_envelope(
+        thread_id: Option<&str>,
+        source_path: Option<&str>,
+        thread_turn: Option<u32>,
+    ) -> Option<Self> {
+        let thread_id = sanitize_image_thread_field(thread_id, MAX_IMAGE_THREAD_ID_LEN)?;
+        let source_path = sanitize_image_thread_field(source_path, MAX_IMAGE_THREAD_PATH_LEN);
+        Some(Self {
+            thread_id,
+            source_path,
+            thread_turn,
+        })
+    }
+}
+
+fn format_prompt_with_image_thread(text: &str, thread: Option<&ImageThreadContext>) -> String {
+    let Some(thread) = thread else {
+        return text.to_string();
+    };
+    let mut out = String::from("[续改生图线程]\n");
+    out.push_str(&format!("- continueThreadId：{}\n", thread.thread_id));
+    if let Some(path) = thread.source_path.as_deref() {
+        out.push_str(&format!("- sourcePath：{path}\n"));
+    }
+    if let Some(turn) = thread.thread_turn {
+        out.push_str(&format!("- threadTurn：{turn}\n"));
+    }
+    out.push_str("本轮为「基于此图继续改」，调用 generate_image 时请传入上述 continueThreadId，并将本轮附带的无损参考图原件路径传入 referenceImages");
+    if !text.trim().is_empty() {
+        out.push_str("\n\n");
+        out.push_str(text);
+    }
+    out
+}
+
 fn format_prompt_with_attachments(
     text: &str,
     images: &[StagedImage],
@@ -4789,15 +4943,23 @@ struct HydratedImageCandidate {
 }
 
 fn strip_staged_files_prefix(text: &str) -> &str {
-    const PREFIXES: &[&str] = &["[用户参考图原件]\n", "[用户附件文件]\n"];
+    const PREFIXES: &[&str] = &["[续改生图线程]\n", "[用户参考图原件]\n", "[用户附件文件]\n"];
     let mut rest = text;
-    for prefix in PREFIXES {
-        if let Some(after_prefix) = rest.strip_prefix(prefix) {
-            if let Some(idx) = after_prefix.find("\n\n") {
-                rest = &after_prefix[idx + 2..];
-            } else {
-                return "";
+    loop {
+        let mut stripped = false;
+        for prefix in PREFIXES {
+            if let Some(after_prefix) = rest.strip_prefix(prefix) {
+                if let Some(idx) = after_prefix.find("\n\n") {
+                    rest = &after_prefix[idx + 2..];
+                    stripped = true;
+                    break;
+                } else {
+                    return "";
+                }
             }
+        }
+        if !stripped {
+            break;
         }
     }
     rest
@@ -7422,6 +7584,314 @@ process.stdin.on('end', () => process.exit(0));
             assert!(state.latest_generate_image_meta.is_none());
             assert!(state.turn_input_image_hashes.is_empty());
         }
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_thread_context_sanitizes_formats_and_strips_prefixes() {
+        assert!(ImageThreadContext::from_envelope(None, Some("artwork/a.png"), Some(2)).is_none());
+        assert!(ImageThreadContext::from_envelope(Some("   "), None, None).is_none());
+        assert!(ImageThreadContext::from_envelope(Some("bad\nid"), None, None).is_none());
+        assert!(ImageThreadContext::from_envelope(Some("bad\x07id"), None, None).is_none());
+        let too_long = "a".repeat(MAX_IMAGE_THREAD_ID_LEN + 1);
+        assert!(ImageThreadContext::from_envelope(Some(&too_long), None, None).is_none());
+
+        let ctx = ImageThreadContext::from_envelope(
+            Some("  thread-cont-42  "),
+            Some("  artwork/hero.png  "),
+            Some(3),
+        )
+        .expect("valid image thread context");
+        assert_eq!(ctx.thread_id, "thread-cont-42");
+        assert_eq!(ctx.source_path.as_deref(), Some("artwork/hero.png"));
+        assert_eq!(ctx.thread_turn, Some(3));
+
+        // Control chars in source_path are dropped without rejecting a valid thread_id
+        let ctx_bad_path = ImageThreadContext::from_envelope(
+            Some("thread-ok"),
+            Some("artwork/\nbad.png"),
+            Some(1),
+        )
+        .expect("valid thread_id survives bad path");
+        assert_eq!(ctx_bad_path.thread_id, "thread-ok");
+        assert!(ctx_bad_path.source_path.is_none());
+
+        let base = format_prompt_with_attachments(
+            "把背景换成暖橙色",
+            &[StagedImage {
+                index: 1,
+                format: "PNG",
+                dimensions: Some((64, 48)),
+                path: PathBuf::from("C:/tmp/ref.png"),
+            }],
+            &[StagedAttachment {
+                name: "notes.md".to_string(),
+                size: 16,
+                path: PathBuf::from("C:/tmp/notes.md"),
+            }],
+        );
+        let combined = format_prompt_with_image_thread(&base, Some(&ctx));
+        assert!(combined.starts_with("[续改生图线程]\n"));
+        assert!(combined.contains("continueThreadId：thread-cont-42"));
+        assert!(combined.contains("sourcePath：artwork/hero.png"));
+        assert!(combined.contains("threadTurn：3"));
+        assert!(combined.contains("[用户参考图原件]\n"));
+        assert!(combined.contains("[用户附件文件]\n"));
+        assert!(combined.ends_with("把背景换成暖橙色"));
+
+        // Prefix stripping cleanly removes all structured host blocks in combination
+        assert_eq!(strip_staged_files_prefix(&combined), "把背景换成暖橙色");
+        let thread_and_ref = format_prompt_with_image_thread(
+            "[用户参考图原件]\n- 图 1（PNG）：C:/tmp/ref.png\n提示\n\n让标题更醒目",
+            Some(&ctx),
+        );
+        assert_eq!(strip_staged_files_prefix(&thread_and_ref), "让标题更醒目");
+        let ref_then_thread = "[用户参考图原件]\n- 图 1（PNG）：C:/tmp/ref.png\n\n[续改生图线程]\n- continueThreadId：t-1\n\n再亮一点";
+        assert_eq!(strip_staged_files_prefix(ref_then_thread), "再亮一点");
+        let only_thread = format_prompt_with_image_thread("", Some(&ctx));
+        assert_eq!(strip_staged_files_prefix(&only_thread), "");
+    }
+
+    #[test]
+    fn continue_edit_prepare_fallback_and_send_thread_hint_end_to_end() {
+        const FAKE_PI_CONTINUE: &str = r#"
+import fs from 'node:fs';
+import path from 'node:path';
+let buf = '';
+let pendingPublish = null;
+const captured = [];
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buf += chunk;
+  while (true) {
+    const i = buf.indexOf('\n');
+    if (i === -1) break;
+    let line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    const id = String(rec.id ?? '');
+    if (rec.type === 'prompt') {
+      captured.push({ message: rec.message, imageCount: (rec.images || []).length });
+      fs.writeFileSync(path.join('__CAPTURE_DIR__', 'prompts.json'), JSON.stringify(captured));
+      send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+      send({ type: 'message_start', message: { role: 'assistant' } });
+      if (rec.message.includes('CREATE_ORIGINAL')) {
+        send({
+          type: 'message_end',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'gen-c1',
+            toolName: 'generate_image',
+            isError: false,
+            content: [{ type: 'text', text: 'generated' }],
+            details: { relativePath: 'artwork/poster.png', threadId: 'thread-cont-77', threadTurn: 2 }
+          }
+        });
+        pendingPublish = { callId: 'pub-c1' };
+        send({
+          type: 'extension_ui_request',
+          id: 'ui-pub-c1',
+          method: 'input',
+          title: 'pigma:image:1',
+          placeholder: 'artwork/poster.png'
+        });
+      } else {
+        send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] } });
+        send({ type: 'agent_end', messages: [], willRetry: false });
+        send({ type: 'agent_settled', aborted: false });
+      }
+    } else if (rec.type === 'extension_ui_response' && pendingPublish) {
+      const parsed = JSON.parse(rec.value || '{"ok":false}');
+      const { callId } = pendingPublish;
+      pendingPublish = null;
+      send({
+        type: 'message_end',
+        message: {
+          role: 'toolResult',
+          toolCallId: callId,
+          toolName: 'publish_generated_image',
+          isError: !parsed.ok,
+          content: [{ type: 'text', text: parsed.ok ? 'published' : 'failed' }],
+          details: parsed.ok ? { pigmaOriginal: parsed.token } : {}
+        }
+      });
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'done' }] } });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+
+        struct ContinueTransport {
+            events: Mutex<Vec<Value>>,
+            launch: PiLaunch,
+            support_dir: PathBuf,
+        }
+        impl PanelTransport for ContinueTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+            fn session_dir(&self) -> Result<PathBuf, String> {
+                Ok(self.support_dir.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-continue-edit-e2e-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let workspace = dir.join("workspace");
+        let support = dir.join("support");
+        std::fs::create_dir_all(workspace.join("artwork")).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+
+        let original_png_b64 = make_solid_png_b64(64, 48, [40, 140, 220, 255]);
+        let original_png = base64::engine::general_purpose::STANDARD
+            .decode(&original_png_b64)
+            .unwrap();
+        let orig_file = workspace.join("artwork/poster.png");
+        std::fs::write(&orig_file, &original_png).unwrap();
+
+        let script = dir.join("fake-pi-continue.mjs");
+        let capture_dir = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(&script, FAKE_PI_CONTINUE.replace("__CAPTURE_DIR__", &capture_dir))
+            .unwrap();
+        let launch = PiLaunch::resolve(
+            support.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(workspace.clone()),
+        )
+        .unwrap();
+        let transport = Arc::new(ContinueTransport {
+            events: Mutex::new(Vec::new()),
+            launch,
+            support_dir: support.clone(),
+        });
+        let session = PiChatSession::new(transport.clone());
+        {
+            let mut state = session.state.lock().unwrap();
+            state.workspace = Some(workspace.clone());
+            state.artifact_scope = Some(artifact::Scope::new(workspace.clone(), support.clone()));
+        }
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for event; seen={:?}", transport.events.lock().unwrap());
+        };
+
+        // Missing imageId returns ok: false
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("prepare_continue_edit".to_string()),
+            request_id: Some("prep-missing".to_string()),
+            image_id: Some(999),
+            ..Envelope::default()
+        });
+        let missing = wait_event(&|e| e["event"] == "continue_edit_prepared" && e["requestId"] == "prep-missing");
+        assert_eq!(missing["ok"], false);
+        assert!(missing["error"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Turn 1: generate and publish original with threadId & threadTurn
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("s1".to_string()),
+            text: Some("CREATE_ORIGINAL".to_string()),
+            ..Envelope::default()
+        });
+        let gen_ev = wait_event(&|e| e["event"] == "generated_image");
+        wait_event(&|e| e["event"] == "agent_settled");
+        let image_id = gen_ev["imageId"].as_u64().unwrap();
+
+        // Prepare continue edit while original is intact -> lossless bytes + metadata
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("prepare_continue_edit".to_string()),
+            request_id: Some("prep-ok".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let prep_ok = wait_event(&|e| e["event"] == "continue_edit_prepared" && e["requestId"] == "prep-ok");
+        assert_eq!(prep_ok["ok"], true);
+        assert_eq!(prep_ok["usedPreview"], false);
+        assert_eq!(prep_ok["image"]["mimeType"], "image/png");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(prep_ok["image"]["data"].as_str().unwrap())
+                .unwrap(),
+            original_png
+        );
+        assert_eq!(prep_ok["sourcePath"], "artwork/poster.png");
+        assert_eq!(prep_ok["threadId"], "thread-cont-77");
+        assert_eq!(prep_ok["threadTurn"], 2);
+        assert!(prep_ok.get("note").is_none());
+
+        // Turn 2: send continue-edit prompt with imageThread* and returned image
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("send".to_string()),
+            request_id: Some("s2".to_string()),
+            text: Some("把右上角高光再柔和一点".to_string()),
+            images: Some(vec![PromptImage {
+                mime_type: prep_ok["image"]["mimeType"].as_str().unwrap().to_string(),
+                data: prep_ok["image"]["data"].as_str().unwrap().to_string(),
+            }]),
+            image_thread_id: prep_ok["threadId"].as_str().map(str::to_string),
+            image_thread_path: prep_ok["sourcePath"].as_str().map(str::to_string),
+            image_thread_turn: prep_ok["threadTurn"].as_u64().and_then(|v| u32::try_from(v).ok()),
+            ..Envelope::default()
+        });
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        let prompts: Vec<Value> = serde_json::from_slice(
+            &std::fs::read(dir.join("prompts.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(prompts.len(), 2);
+        let follow_msg = prompts[1]["message"].as_str().unwrap();
+        assert_eq!(prompts[1]["imageCount"], 1);
+        assert!(follow_msg.contains("[续改生图线程]"));
+        assert!(follow_msg.contains("continueThreadId：thread-cont-77"));
+        assert!(follow_msg.contains("sourcePath：artwork/poster.png"));
+        assert!(follow_msg.contains("threadTurn：2"));
+        assert!(follow_msg.contains("[用户参考图原件]"));
+        assert!(follow_msg.ends_with("把右上角高光再柔和一点"));
+
+        // Remove original file -> prepare_continue_edit safely falls back to preview PNG with note
+        std::fs::remove_file(&orig_file).unwrap();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.to_string()),
+            cmd: Some("prepare_continue_edit".to_string()),
+            request_id: Some("prep-fallback".to_string()),
+            image_id: Some(image_id),
+            ..Envelope::default()
+        });
+        let fallback = wait_event(&|e| e["event"] == "continue_edit_prepared" && e["requestId"] == "prep-fallback");
+        assert_eq!(fallback["ok"], true);
+        assert_eq!(fallback["usedPreview"], true);
+        assert_eq!(fallback["image"]["mimeType"], "image/png");
+        assert!(fallback["note"].as_str().is_some_and(|s| s.contains("预览")));
+        assert_eq!(fallback["sourcePath"], "artwork/poster.png");
+        assert_eq!(fallback["threadId"], "thread-cont-77");
+        assert_eq!(fallback["threadTurn"], 2);
 
         session.shut_down();
         let _ = std::fs::remove_dir_all(&dir);

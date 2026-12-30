@@ -121,6 +121,7 @@ export class ImageCardController {
     onPreview = null,
     onOriginal = null,
     onContextMenu = null,
+    onContinueEdit = null,
   } = {}) {
     this.host = host ?? null;
     this.channel = channel;
@@ -128,6 +129,7 @@ export class ImageCardController {
     this.onPreview = typeof onPreview === 'function' ? onPreview : null;
     this.onOriginal = onOriginal;
     this.onContextMenu = typeof onContextMenu === 'function' ? onContextMenu : null;
+    this.onContinueEdit = typeof onContinueEdit === 'function' ? onContinueEdit : null;
     this.cards = new Map();
     this.blobUrls = new Set();
     this.activeTicket = null;
@@ -244,6 +246,12 @@ export class ImageCardController {
     }
   }
 
+  continueEdit(imageId) {
+    if (!this.cards.has(imageId)) return false;
+    this.onContinueEdit?.(imageId);
+    return true;
+  }
+
   setOriginal(entry, original) {
     if (!entry) return;
     entry.original = original;
@@ -332,6 +340,25 @@ export class ImageCardController {
       this.viewImage(imageId);
     });
 
+    const media = doc.createElement('div');
+    media.className = 'pi-image-card-media';
+    const continueBtn = doc.createElement('button');
+    continueBtn.type = 'button';
+    continueBtn.className = 'pi-image-card-overlay-btn';
+    continueBtn.textContent = '继续改';
+    continueBtn.setAttribute('aria-label', '基于此图继续改');
+    continueBtn.setAttribute('title', '基于此图继续改');
+    continueBtn.addEventListener('pointerdown', event => {
+      event?.stopPropagation?.();
+    });
+    continueBtn.addEventListener('click', event => {
+      event?.stopPropagation?.();
+      if (event?.isTrusted && !doc.hidden) {
+        this.continueEdit(imageId);
+      }
+    });
+    media.append(previewBtn, continueBtn);
+
     const meta = doc.createElement('div');
     meta.className = 'pi-image-card-meta';
     meta.setAttribute('title', '点击查看大图 · 拖拽到画布 · 右键更多操作');
@@ -406,7 +433,7 @@ export class ImageCardController {
 
     confirmActions.append(entry.confirmBtn, entry.cancelBtn);
     confirmBox.append(targetLabel, confirmActions);
-    card.append(previewBtn, meta, confirmBox, status);
+    card.append(media, meta, confirmBox, status);
 
     this.cards.set(imageId, entry);
     container.hidden = false;

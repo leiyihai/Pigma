@@ -118,6 +118,10 @@ export function mountPiPanel({
   let nextRequestId = 0;
   let pendingSend = null;
   let pendingForkEditor = null;
+  let pendingContinueEdit = null;
+  let pendingImageThread = null;
+  let threadChip = null;
+  let threadChipText = null;
   let queueing = false;
   let nextUserTurnIndex = 0;
   let currentUserTurnIndex = null;
@@ -290,15 +294,106 @@ export function mountPiPanel({
 
   thread.viewport?.addEventListener('scroll', () => contextMenu.close());
 
+  const ensureThreadChip = () => {
+    if (threadChip || !doc) return threadChip;
+    const composerBox = draftInput.closest?.('.pi-composer-box') || null;
+    const container = composerBox?.parentNode || draftInput.closest?.('.pi-composer') || null;
+    if (!container) return null;
+    const chip = doc.createElement('div');
+    chip.className = 'pi-thread-chip';
+    chip.setAttribute('role', 'status');
+    chip.hidden = true;
+    const textEl = doc.createElement('span');
+    textEl.className = 'pi-thread-chip-text';
+    const clearBtn = doc.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'pi-thread-chip-clear';
+    clearBtn.textContent = '解绑';
+    clearBtn.setAttribute('aria-label', '解除生图线程绑定');
+    clearBtn.addEventListener('click', () => {
+      clearPendingImageThread();
+      draftApi.setStatus('已解除生图线程绑定，当前图片仅作为普通参考图', false);
+      draftInput.focus?.();
+    });
+    chip.append(textEl, clearBtn);
+    if (composerBox && typeof container.insertBefore === 'function') {
+      container.insertBefore(chip, composerBox);
+    } else {
+      container.append(chip);
+    }
+    threadChip = chip;
+    threadChipText = textEl;
+    return chip;
+  };
+
+  const renderThreadChip = () => {
+    if (!pendingImageThread) {
+      if (threadChip) threadChip.hidden = true;
+      return;
+    }
+    const chip = ensureThreadChip();
+    if (!chip || !threadChipText) return;
+    threadChipText.textContent = pendingImageThread.usedPreview
+      ? '已绑定生图线程（当前为预览图）'
+      : '已绑定生图线程，继续输入即可微调';
+    chip.hidden = false;
+  };
+
+  const clearPendingImageThread = () => {
+    pendingImageThread = null;
+    renderThreadChip();
+  };
+
+  const snapshotImageThread = () => (
+    pendingImageThread
+      ? {
+        threadId: pendingImageThread.threadId,
+        sourcePath: pendingImageThread.sourcePath,
+        threadTurn: pendingImageThread.threadTurn,
+        usedPreview: pendingImageThread.usedPreview,
+      }
+      : null
+  );
+
+  const requestContinueEdit = imageId => {
+    if (isLocked()) {
+      draftApi.setStatus('当前有任务正在运行，请稍后再基于此图继续改', true);
+      return;
+    }
+    if (!host) {
+      draftApi.setStatus('当前环境不可基于此图继续改', true);
+      return;
+    }
+    if (draftApi.getAttachments().length >= 4) {
+      draftApi.setStatus('参考图已满 4 张，请先移除一张再继续改', true);
+      return;
+    }
+    const requestId = nextId('cont-edit');
+    pendingContinueEdit = { requestId, imageId };
+    draftApi.setStatus('正在准备原图用于继续改…', false);
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'prepare_continue_edit',
+      requestId,
+      imageId,
+    }));
+  };
+
   imageCards = new ImageCardController({
     host,
     channel: CHANNEL,
     doc,
     onPreview: (src, alt, meta) => thread.openImagePreview(src, alt, meta),
     onOriginal: data => thread.setOriginalPreview(data),
+    onContinueEdit: requestContinueEdit,
     onContextMenu: (event, info) => {
       event?.preventDefault?.();
       contextMenu.open(event?.clientX ?? 0, event?.clientY ?? 0, [
+        {
+          label: '基于此图继续改',
+          requireTrusted: true,
+          onSelect: () => requestContinueEdit(info.imageId),
+        },
         {
           label: '复制图片',
           requireTrusted: true,
@@ -474,11 +569,26 @@ export function mountPiPanel({
           : entry.text;
         replaceDraftText(nextText);
         if (entry.encodedImages?.length || entry.encodedFiles?.length) {
+          const restoredToken = entry.imageThread ? nextId('cont-att') : null;
           const restoreItems = [
-            ...(entry.encodedImages || []).map(img => ({ kind: 'image', data: img.data, mimeType: img.mimeType })),
+            ...(entry.encodedImages || []).map((img, idx) => ({
+              kind: 'image',
+              data: img.data,
+              mimeType: img.mimeType,
+              ...(restoredToken && idx === entry.imageThreadAttachmentIndex
+                ? { continueEditId: restoredToken }
+                : {}),
+            })),
             ...(entry.encodedFiles || []).map(f => ({ kind: 'file', name: f.name, size: f.size, mimeType: f.mimeType, data: f.data })),
           ];
           draftApi.addExternalAttachments?.(restoreItems);
+          if (entry.imageThread && restoredToken) {
+            pendingImageThread = {
+              ...entry.imageThread,
+              attachmentToken: restoredToken,
+            };
+            renderThreadChip();
+          }
         }
         draftInput.focus?.();
         updateControls();
@@ -748,7 +858,16 @@ export function mountPiPanel({
     });
   }
 
-  draftApi.onChange(updateControls);
+  draftApi.onChange(() => {
+    if (pendingImageThread) {
+      const stillAttached = draftApi.getAttachments()
+        .some(att => att?.continueEditId === pendingImageThread.attachmentToken);
+      if (!stillAttached) {
+        clearPendingImageThread();
+      }
+    }
+    updateControls();
+  });
   updateControls();
 
   const replaceDraftText = (text, caretPos = null) => {
@@ -797,7 +916,7 @@ export function mountPiPanel({
   };
 
   const dispatchPayload = (payload, { fromQueue = false } = {}) => {
-    const { text, encodedImages, encodedFiles, displayFiles } = payload;
+    const { text, encodedImages, encodedFiles, displayFiles, imageThread = null } = payload;
     const builtin = readBuiltin(text);
     if (builtin) {
       if (builtin.name === 'new' || builtin.name === 'clear') {
@@ -843,6 +962,11 @@ export function mountPiPanel({
       text,
       images: encodedImages,
       ...(encodedFiles.length > 0 ? { files: encodedFiles.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
+      ...(imageThread?.threadId ? {
+        imageThreadId: imageThread.threadId,
+        ...(imageThread.sourcePath ? { imageThreadPath: imageThread.sourcePath } : {}),
+        ...(typeof imageThread.threadTurn === 'number' ? { imageThreadTurn: imageThread.threadTurn } : {}),
+      } : {}),
     }));
   };
 
@@ -865,6 +989,10 @@ export function mountPiPanel({
     }
 
     const builtin = readBuiltin(text);
+    const imageThread = snapshotImageThread();
+    const imageThreadAttachmentIndex = pendingImageThread
+      ? attachments.findIndex(att => att?.continueEditId === pendingImageThread.attachmentToken)
+      : -1;
     if (busy || sending) {
       if (builtin && (builtin.name === 'new' || builtin.name === 'clear')) {
         draftApi.setStatus('任务运行中，请先停止后再开启新会话', true);
@@ -889,9 +1017,12 @@ export function mountPiPanel({
       messageQueue.push({
         id: nextId('queue'),
         text,
+        imageThread,
+        imageThreadAttachmentIndex,
         ...encoded,
       });
       draftApi.clearDraft();
+      clearPendingImageThread();
       renderQueue();
       draftApi.setStatus(`已加入排队（共 ${messageQueue.length} 条）`, false);
       updateControls();
@@ -917,7 +1048,7 @@ export function mountPiPanel({
       return;
     }
 
-    dispatchPayload({ text, ...encoded });
+    dispatchPayload({ text, imageThread, ...encoded });
   };
 
   const requestAbort = () => {
@@ -1090,6 +1221,8 @@ export function mountPiPanel({
           if (data.ok && !data.cancelled) {
             slashMenu?.invalidate();
             sentPrompts.length = 0;
+            pendingContinueEdit = null;
+            clearPendingImageThread();
           }
           draftApi.setStatus(data.ok
             ? (data.cancelled ? '已取消选择工作区' : '项目工作区已就绪')
@@ -1142,6 +1275,8 @@ export function mountPiPanel({
         case 'session_hydrated': {
           messageQueue.length = 0;
           sentPrompts.length = 0;
+          pendingContinueEdit = null;
+          clearPendingImageThread();
           renderQueue();
           clearConversationUi();
           const messages = Array.isArray(data.messages) ? data.messages : [];
@@ -1319,7 +1454,10 @@ export function mountPiPanel({
                 || (current.images?.length ? '[参考图]' : '');
               sessionBar?.setFallbackPreviewIfEmpty(fallback);
             }
-            if (!current?.fromQueue && !current?.preserveDraft) draftApi.clearDraft();
+            if (!current?.fromQueue && !current?.preserveDraft) {
+              draftApi.clearDraft();
+              clearPendingImageThread();
+            }
             busy = data.disposition !== 'handled';
             draftApi.setStatus(busy ? 'Pi 正在回复…' : '已发送', false);
           } else {
@@ -1355,6 +1493,8 @@ export function mountPiPanel({
           if (data.ok && !data.cancelled) {
             messageQueue.length = 0;
             sentPrompts.length = 0;
+            pendingContinueEdit = null;
+            clearPendingImageThread();
             renderQueue();
             clearConversationUi();
             sessionBar?.resetForNewSession();
@@ -1515,6 +1655,43 @@ export function mountPiPanel({
         case 'remove_generated_image':
           imageCards.removeCard(data.imageId);
           break;
+        case 'continue_edit_prepared': {
+          if (!pendingContinueEdit || data.requestId !== pendingContinueEdit.requestId) break;
+          pendingContinueEdit = null;
+          if (!data.ok || !data.image?.data) {
+            draftApi.setStatus(data.error || '无法基于此图继续改', true);
+            break;
+          }
+          const attachmentToken = nextId('cont-att');
+          const added = draftApi.addExternalAttachments?.([{
+            kind: 'image',
+            data: data.image.data,
+            mimeType: data.image.mimeType || 'image/png',
+            continueEditId: attachmentToken,
+          }]);
+          if (!added) break;
+          clearPendingImageThread();
+          if (typeof data.threadId === 'string' && data.threadId.trim()) {
+            pendingImageThread = {
+              threadId: data.threadId.trim(),
+              sourcePath: typeof data.sourcePath === 'string' && data.sourcePath.trim() ? data.sourcePath.trim() : null,
+              threadTurn: typeof data.threadTurn === 'number' ? data.threadTurn : null,
+              attachmentToken,
+              usedPreview: Boolean(data.usedPreview),
+            };
+            renderThreadChip();
+          }
+          if (data.usedPreview && data.note) {
+            draftApi.setStatus(data.note, false);
+          } else if (pendingImageThread) {
+            draftApi.setStatus('已挂载原图并绑定生图线程，继续输入即可微调', false);
+          } else {
+            draftApi.setStatus('已挂载图片，继续输入即可修改', false);
+          }
+          draftInput.focus?.();
+          updateControls();
+          break;
+        }
         case 'generated_original_result':
           imageCards.handleHostEvent(data);
           break;
@@ -1558,6 +1735,7 @@ export function mountPiPanel({
           resetting = false;
           pendingSend = null;
           pendingForkEditor = null;
+          pendingContinueEdit = null;
           imageCards.resetInteractionState();
           thread.settleAll();
           draftApi.setStatus(data.error || 'Pi 进程已退出。', true);

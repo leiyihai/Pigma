@@ -113,7 +113,7 @@ const base64ToBlob = (base64, mimeType) => {
   return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
 };
 
-const addImageEntry = ({ file, mimeType, dataBase64 = null }) => {
+const addImageEntry = ({ file, mimeType, dataBase64 = null, continueEditId = null }) => {
   if (file.size > MAX_IMAGE_BYTES || imageEntries.length >= MAX_IMAGES) {
     setStatus('最多保留 4 张参考图，每张不超过 16 MiB', true);
     return false;
@@ -122,7 +122,7 @@ const addImageEntry = ({ file, mimeType, dataBase64 = null }) => {
   const preview = document.createElement('img');
   const remove = document.createElement('button');
   const url = URL.createObjectURL(file);
-  const entry = { file, url, item, mimeType, dataBase64 };
+  const entry = { file, url, item, mimeType, dataBase64, continueEditId };
   imageEntries.push(entry);
   preview.alt = '参考图预览';
   preview.src = url;
@@ -240,7 +240,12 @@ const addExternalAttachments = items => {
     if (item.kind === 'image') {
       const mimeType = ALLOWED_IMAGE_MIMES.has(item.mimeType) ? item.mimeType : 'image/png';
       const blob = base64ToBlob(item.data, mimeType);
-      if (addImageEntry({ file: blob, mimeType, dataBase64: item.data })) added += 1;
+      if (addImageEntry({
+        file: blob,
+        mimeType,
+        dataBase64: item.data,
+        continueEditId: item.continueEditId ?? null,
+      })) added += 1;
     } else if (item.kind === 'file') {
       const name = String(item.name || '附件.txt');
       const ext = fileExtension(name);
@@ -330,7 +335,9 @@ if (composerBox) {
 
 window.MyFigmaPiDraft = {
   getDraftText: () => draft.value,
-  getAttachments: () => imageEntries.map(({ file, url, mimeType, dataBase64 }) => ({ file, url, mimeType, dataBase64 })),
+  getAttachments: () => imageEntries.map(({ file, url, mimeType, dataBase64, continueEditId }) => ({
+    file, url, mimeType, dataBase64, continueEditId,
+  })),
   getFileAttachments: () => fileEntries.map(({ file, name, size, ext, mimeType, dataBase64 }) => ({
     file, name, size, ext, mimeType, dataBase64,
   })),
