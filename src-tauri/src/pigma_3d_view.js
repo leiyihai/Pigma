@@ -284,11 +284,12 @@
           generation,
         };
       },
-      setBaseline(view) {
+      setBaseline(view, { silent = false } = {}) {
         const aspect = getAspect();
         if (view && isModelViewValid(view, aspect)) {
+          if (viewsEqual(baseline, view)) return;
           baseline = cloneView(view);
-          if (!draft) notify();
+          if (!draft && !silent) notify();
         }
       },
       update(nextOrUpdater) {
@@ -384,7 +385,7 @@
       if (!mode) return;
       if (handlers.shouldStart && !handlers.shouldStart(mode, event)) return;
       event.preventDefault?.();
-      target.setPointerCapture?.(event.pointerId);
+      try { target.setPointerCapture?.(event.pointerId); } catch {}
       const rect = target.getBoundingClientRect ? target.getBoundingClientRect() : { height: target.clientHeight || 168 };
       drag = {
         pointerId: event.pointerId,
@@ -413,7 +414,7 @@
       const id = drag.pointerId;
       const mode = drag.mode;
       drag = null;
-      if (target.hasPointerCapture?.(id)) target.releasePointerCapture?.(id);
+      try { if (target.hasPointerCapture?.(id)) target.releasePointerCapture?.(id); } catch {}
       handlers.onGestureEnd?.(mode, event);
     };
 

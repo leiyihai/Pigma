@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import vm from "node:vm";
+import { gzipSync } from "node:zlib";
 
 const viewSource = await readFile(new URL("../src-tauri/src/pigma_3d_view.js", import.meta.url), "utf8");
 const threeDSource = await readFile(new URL("../src-tauri/src/three_d.js", import.meta.url), "utf8");
@@ -297,4 +303,229 @@ test("three_d.js preserves upstream ligma/3d storage keys and wires pigmaView cl
   assert.match(threeDSource, /pigmaView\.bindViewportGestures/);
   assert.match(threeDSource, /pigmaView\.createDraftSession/);
   assert.doesNotMatch(threeDSource, /model-resource-backdrop/);
+});
+
+test("setBaseline avoids redundant notifications and prevents onChange recursion", () => {
+  const api = loadViewApi();
+  const initial = { position: [0, 0, 4], target: [0, 0, 0], fov: 40 };
+  let changes = 0;
+  let session;
+  session = api.createDraftSession(initial, {
+    aspect: 1,
+    onChange: (st) => {
+      changes++;
+      session.setBaseline(st.view);
+    },
+  });
+  session.setBaseline(initial);
+  assert.equal(changes, 0);
+
+  const next = { position: [1, 2, 5], target: [0, 0, 0], fov: 45 };
+  session.setBaseline(next, { silent: true });
+  assert.equal(changes, 0);
+  assert.deepEqual(plain(session.getCurrent()), next);
+
+  const another = { position: [2, 1, 5], target: [0, 0, 0], fov: 50 };
+  session.setBaseline(another);
+  assert.equal(changes, 1);
+});
+
+function findBrowser() {
+  if (process.env.CHROME) return process.env.CHROME;
+  for (const candidate of [
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return "msedge";
+}
+
+function packedAnimatedModel() {
+  const values = new Float32Array([-0.6, -0.5, 0, 0.6, -0.5, 0, 0, 0.6, 0, 0, 2, 0, 0, 0, 0.4, 0, 0]);
+  const data = Buffer.from(values.buffer);
+  const gltf = Buffer.from(JSON.stringify({
+    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.2, 0.5, 1, 1] }, doubleSided: true }],
+    buffers: [{ byteLength: data.length, uri: "data:application/octet-stream;base64," + data.toString("base64") }],
+    bufferViews: [[0, 36], [36, 8], [44, 24]].map(([byteOffset, byteLength]) => ({ buffer: 0, byteOffset, byteLength })),
+    accessors: ["VEC3", "SCALAR", "VEC3"].map((type, bufferView) => ({ bufferView, type, componentType: 5126, count: bufferView ? 2 : 3 })),
+    animations: [{ samplers: [{ input: 1, output: 2 }], channels: [{ sampler: 0, target: { node: 0, path: "translation" } }] }],
+  }));
+  const header = Buffer.from(JSON.stringify({ main: "test.gltf", files: [["test.gltf", gltf.length]] }));
+  const size = Buffer.alloc(4);
+  size.writeUInt32LE(header.length);
+  return gzipSync(Buffer.concat([size, header, gltf])).toString("base64");
+}
+
+test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second click closes cleanly with zero ghost overlays on zoom", async () => {
+  const profile = await mkdtemp(resolve(".pigma-3d-e2e-"));
+  const browser = spawn(findBrowser(), [
+    "--headless", "--no-sandbox", "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
+    "--force-device-scale-factor=1", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
+  ]);
+  const exited = once(browser, "exit");
+  let socket;
+  try {
+    let stderr = "";
+    const port = await new Promise((resolvePort, reject) => {
+      browser.on("error", reject);
+      exited.then(() => reject(new Error(stderr)), reject);
+      browser.stderr.on("data", (chunk) => {
+        stderr += chunk;
+        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/);
+        if (match) resolvePort(match[1]);
+      });
+    });
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    socket = new WebSocket(targets.find(({ type }) => type === "page").webSocketDebuggerUrl);
+    await once(socket, "open");
+    let reqId = 0;
+    const call = (method, params = {}) => new Promise((resolveCall, reject) => {
+      const id = ++reqId;
+      const onMsg = ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.id !== id) return;
+        clearTimeout(timer);
+        socket.removeEventListener("message", onMsg);
+        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+        else resolveCall(msg.result);
+      };
+      const timer = setTimeout(() => {
+        socket.removeEventListener("message", onMsg);
+        reject(new Error(`Timeout waiting for ${method}`));
+      }, 10000);
+      socket.addEventListener("message", onMsg);
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+    const run = async (expression) => {
+      const result = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+
+    const packed = packedAnimatedModel();
+    await run(`(() => {
+      window.__errors = [];
+      window.addEventListener("error", (e) => window.__errors.push(String(e.error || e.message)));
+      window.addEventListener("unhandledrejection", (e) => window.__errors.push(String(e.reason)));
+      const canvas = document.body.appendChild(document.createElement("canvas"));
+      canvas.width = 1000;
+      canvas.height = 700;
+      canvas.style.cssText = "display:block;width:1000px;height:700px;";
+      const toolbelt = document.body.appendChild(document.createElement("div"));
+      toolbelt.setAttribute("data-secondary-toolbelt", "true");
+      const bar = toolbelt.appendChild(document.createElement("div"));
+      const crop = bar.appendChild(document.createElement("button"));
+      crop.type = "button";
+      crop.innerHTML = '<svg><path d="M1.5.5V15h6V9"/></svg><span>裁剪</span>';
+
+      const data = {
+        "3d": JSON.stringify({ model: "tri", file: "tri.gltf", animPlay: true, animation: 0, hash: "saved", size: [240, 180], shading: "smooth", rx: 12, ry: -28 }),
+        "3d-model": "1",
+        "3d-model-0": ${JSON.stringify(packed)},
+      };
+      const model = {
+        id: "1:1", type: "RECTANGLE", width: 240, height: 180, visible: true, opacity: 1,
+        fills: [{ type: "IMAGE", imageHash: "saved", scaleMode: "FILL", visible: true }],
+        strokes: [], effects: [], cornerRadius: 0,
+        absoluteTransform: [[1, 0, 100], [0, 1, 80]],
+        absoluteBoundingBox: { x: 100, y: 80, width: 240, height: 180 },
+        absoluteRenderBounds: { x: 100, y: 80, width: 240, height: 180 },
+        getSharedPluginData: (_, key) => data[key] || "",
+        setSharedPluginData: (_, key, val) => { data[key] = val; },
+      };
+      const page = {
+        id: "0:1", type: "PAGE", selection: [model], children: [model],
+        backgrounds: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
+        findAllWithCriteria: () => [model],
+        on() {}, off() {},
+      };
+      model.parent = page;
+      window.figma = {
+        editorType: "figma",
+        get currentPage() { return page; },
+        viewport: { bounds: { x: 0, y: 0 }, zoom: 1 },
+        notify() {},
+        commitUndo() {},
+        createImage: () => ({ hash: "saved-next" }),
+        on() {}, off() {},
+      };
+    })()`);
+
+    // Inject BOTH pigma_3d_view.js and three_d.js exactly as three_d.rs::page_js() does
+    await run(viewSource);
+    await run(`new Function("location", "__LIGMA_3D__", ${JSON.stringify(threeDSource)})({ hostname: "www.figma.com" }, { on: true, rev: 1, session: 1 })`);
+
+    // Trigger MutationObserver so the "编辑 3D" bar button is inserted
+    await run(`(() => { const d = document.createElement("span"); document.body.appendChild(d); d.remove(); })()`);
+    const waitFor = async (expr, msg) => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (await run(expr)) return;
+        await sleep(50);
+      }
+      assert.fail(msg);
+    };
+    await waitFor(`!!document.querySelector("[data-ligma-3d-bar]")`, "Edit 3D button never appeared in image bar");
+
+    // 1. Exact user repro: click "编辑 3D" -> visible panel -> click "编辑 3D" again -> zoom -> 0 overlays immediately
+    await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
+    await waitFor(`(() => {
+      const p = document.querySelector('[data-ligma-3d="panel"]');
+      return !!p && p.offsetWidth > 0 && p.offsetHeight > 0 && !!p.querySelector('[data-pigma-camera-section]');
+    })()`, "3D edit panel with camera section did not appear after clicking Edit 3D");
+    await sleep(120);
+    await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
+    await waitFor(`!document.querySelector('[data-ligma-3d="panel"]')`, "3D edit panel did not close on second Edit 3D click");
+    for (const z of [2.5, 0.5, 3, 1]) {
+      await run(`window.figma.viewport.zoom = ${z};`);
+      await sleep(50);
+      const editorOverlays = await run(`[...document.querySelectorAll('[data-ligma-3d="overlay"]')].filter((el) => !el.querySelector('[data-ligma-3d="live-picture"]')).length`);
+      assert.equal(editorOverlays, 0, `Stale editor overlay remained after clean close at zoom=${z}`);
+    }
+
+    // 2. Re-open, orbit + right-drag pan (regression test for layerAspect scope), then close -> 0 overlays
+    await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
+    await waitFor(`!!document.querySelector('[data-ligma-3d="panel"] .preview')`, "3D edit panel did not reopen");
+    await run(`(() => {
+      const preview = document.querySelector('[data-ligma-3d="panel"] .preview');
+      preview.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 50, clientY: 50 }));
+      preview.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, pointerId: 1, clientX: 70, clientY: 60 }));
+      preview.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: 70, clientY: 60 }));
+      preview.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2, pointerId: 2, clientX: 50, clientY: 50 }));
+      preview.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 2, pointerId: 2, clientX: 65, clientY: 55 }));
+      preview.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 2, pointerId: 2, clientX: 65, clientY: 55 }));
+    })()`);
+    await sleep(100);
+    assert.deepEqual(await run("window.__errors"), [], "Opening panel and panning/orbiting must throw zero errors");
+
+    await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
+    await waitFor(`!document.querySelector('[data-ligma-3d="panel"]')`, "3D edit panel did not close after edits");
+    await waitFor(`[...document.querySelectorAll('[data-ligma-3d="overlay"]')].filter((el) => !el.querySelector('[data-ligma-3d="live-picture"]')).length === 0`, "Editor overlay did not clear after dirty close");
+
+    for (const z of [2.5, 0.5, 3, 1]) {
+      await run(`window.figma.viewport.zoom = ${z};`);
+      await sleep(50);
+      const editorOverlays = await run(`[...document.querySelectorAll('[data-ligma-3d="overlay"]')].filter((el) => !el.querySelector('[data-ligma-3d="live-picture"]')).length`);
+      assert.equal(editorOverlays, 0, `Stale editor overlay remained after dirty close at zoom=${z}`);
+    }
+    assert.deepEqual(await run("window.__errors"), [], "Closing panel and zooming must throw zero errors");
+  } finally {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ id: 0, method: "Browser.close" }));
+      await Promise.race([exited, sleep(1500)]);
+    }
+    socket?.close();
+    if (browser.pid && browser.exitCode === null) {
+      browser.kill();
+      await Promise.race([exited, sleep(1500)]);
+    }
+    browser.stdout.destroy();
+    browser.stderr.destroy();
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });

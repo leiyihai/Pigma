@@ -4679,6 +4679,14 @@
   let opening = null;
   // The editor last closed while its image was being made
   let closing = null;
+  const layerAspectOf = (current) => {
+    if (!current?.node || current.node.removed || !current.node.height) return 1;
+    return Math.max(0.01, current.node.width / current.node.height);
+  };
+  const viewFromSettings = (s, aspect = 1) =>
+    s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
+      ? s.cameraView
+      : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect);
   // `from` is the editor open before, on another layer, whose panel this one
   // takes the place of
   const open = async (node, from = null) => {
@@ -4726,15 +4734,6 @@
     const hidden = hiddenMark(node) === settings.hash;
     const hasClips = !!scene.rig?.animations?.length;
     if (hasClips && settings.animation >= scene.rig.animations.length) settings.animation = 0;
-    const layerAspect = () => {
-      const current = edit;
-      if (!current?.node || current.node.removed || !current.node.height) return 1;
-      return Math.max(0.01, current.node.width / current.node.height);
-    };
-    const viewFromSettings = (s, aspect = 1) =>
-      s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
-        ? s.cameraView
-        : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect);
     const initialAspect = node.removed || !node.height ? 1 : Math.max(0.01, node.width / node.height);
     edit = {
       node,
@@ -4752,11 +4751,11 @@
       lastAnimTick: 0,
       draftCamera: pigmaView.createDraftSession
         ? pigmaView.createDraftSession(viewFromSettings(settings, initialAspect), {
-            getAspect: layerAspect,
+            getAspect: () => layerAspectOf(edit),
             onApply: (committedView) => {
               const current = edit;
               if (!current || current.node !== node) return;
-              const derived = pigmaView.cameraViewToAngles(committedView, layerAspect());
+              const derived = pigmaView.cameraViewToAngles(committedView, layerAspectOf(current));
               if (!derived) return;
               change({
                 rx: derived.rx,
@@ -4780,8 +4779,15 @@
           })
         : null,
     };
-    build(edit);
-    if (from?.panel) for (const side of ["left", "top", "right"]) edit.panel.style[side] = from.panel.style[side];
+    try {
+      build(edit);
+    } catch (error) {
+      console.warn("Ligma 3D:", error);
+      close();
+      notify(figma, "无法打开 3D 编辑面板");
+      return;
+    }
+    if (from?.panel && edit.panel) for (const side of ["left", "top", "right"]) edit.panel.style[side] = from.panel.style[side];
     if (copied) {
       // Shown too, for the same reason as in `close`
       showImage(edit);
@@ -4798,9 +4804,15 @@
 
   const close = () => {
     const current = edit;
-    if (!current) return;
+    if (!current) {
+      cleanupOrphanedOverlays();
+      return;
+    }
     edit = null;
     clearTimeout(current.timer);
+    clearTimeout(current.refineTimer);
+    clearTimeout(current.presetTimer);
+    cancelAnimationFrame(current.previewFrame);
     // An image hidden under the model drawn over it is shown first, as its
     // own undo step: Figma may have ended a step of its own with it hidden,
     // as picking another layer or duplicating this one does, so undoing
@@ -4814,10 +4826,12 @@
     // Else once its image is made
     if (current.committing) closing = current;
     else release(current.scene);
-    closePicker(current);
-    clearTimeout(current.presetTimer);
-    current.panel.remove();
+    try { closePicker(current); } catch {}
+    try { current.unbindGestures?.(); } catch {}
+    try { current.panel?.remove(); } catch {}
+    current.panel = null;
     hideOverlay(current, 0);
+    cleanupOrphanedOverlays();
   };
 
   const change = (patch) => {
@@ -4978,7 +4992,7 @@
       current.committing = null;
       finished();
       if (!current.dirty && !current.again) showImage(current);
-      hideOverlay(current, 2500);
+      hideOverlay(current, current === edit ? 2500 : 0);
       if (current === edit) syncControls();
       if (current.again) {
         current.again = false;
@@ -5465,12 +5479,21 @@
     overlay.pixels = box.pixels;
     if (current.dirty || current.dragging) hideImage(current);
   };
+  const cleanupOrphanedOverlays = () => {
+    const owned = new Set();
+    if (edit?.overlay?.layer) owned.add(edit.overlay.layer);
+    if (closing?.overlay?.layer) owned.add(closing.overlay.layer);
+    for (const player of livePlayers.values()) {
+      if (player.overlay?.layer) owned.add(player.overlay.layer);
+    }
+    for (const el of document.querySelectorAll(`[${ROOT}="overlay"]`)) {
+      if (!owned.has(el)) el.remove();
+    }
+  };
   const hideOverlay = (current, delay) => {
     if (!current.overlay) return;
     clearTimeout(current.overlayTimer);
-    // The new image takes a moment to load in, so the overlay stays until
-    // it has
-    current.overlayTimer = setTimeout(() => {
+    const removeNow = () => {
       // Still ahead of the image: looked at again shortly, so it's never
       // left on the canvas once its editor's gone
       const open = current === edit;
@@ -5478,10 +5501,19 @@
         hideOverlay(current, 300);
         return;
       }
+      clearTimeout(current.overlay?.sharpen);
       cancelAnimationFrame(current.overlay?.frame);
-      current.overlay?.layer.remove();
+      try { current.overlay?.layer?.remove(); } catch {}
       current.overlay = null;
-    }, delay);
+      cleanupOrphanedOverlays();
+    };
+    if (delay <= 0 && !current.committing && current !== edit) {
+      removeNow();
+      return;
+    }
+    // The new image takes a moment to load in, so the overlay stays until
+    // it has
+    current.overlayTimer = setTimeout(removeNow, delay);
   };
   // A press let go anywhere ends a drag, as a slider pressed without moving
   // never says it changed
@@ -6122,7 +6154,7 @@
     // Dragging the preview turns the model with left-drag, pans camera draft with Shift+middle or right-drag
     if (pigmaView.bindViewportGestures && current.draftCamera) {
       let lastRollX = 0;
-      pigmaView.bindViewportGestures(preview, {
+      current.unbindGestures = pigmaView.bindViewportGestures(preview, {
         shouldStart: (mode, event) => {
           if (current.mode !== "object") return false;
           if (mode === "orbit" && event.altKey) lastRollX = event.clientX;
@@ -6147,19 +6179,15 @@
           const next = eulerOf(multiply(by, now));
           change(next);
           if (!current.draftCamera.isOpen()) {
-            current.draftCamera.setBaseline(pigmaView.anglesToCameraView(next.rx, next.ry, next.rz, s.scale, s.fov, layerAspect()));
+            current.draftCamera.setBaseline(pigmaView.anglesToCameraView(next.rx, next.ry, next.rz, s.scale, s.fov, layerAspectOf(current)), { silent: true });
           }
         },
         onPan: (dx, dy, height) => {
+          const aspect = layerAspectOf(current);
           if (!current.draftCamera.isOpen()) {
-            const s = current.settings;
-            current.draftCamera.open(
-              s.cameraView && pigmaView.isModelViewValid(s.cameraView, layerAspect())
-                ? s.cameraView
-                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, layerAspect()),
-            );
+            current.draftCamera.open(viewFromSettings(current.settings, aspect));
           }
-          current.draftCamera.pan(dx, dy, height, layerAspect());
+          current.draftCamera.pan(dx, dy, height, aspect);
         },
         onZoom: (deltaY) => {
           if (current.mode === "lights") zoomLights(current, Math.exp(-deltaY * 0.002));
@@ -6296,17 +6324,18 @@
       boxes.object.appendChild(cameraUI.element);
       current.cameraUI = cameraUI;
       current.syncCamera = () => {
-        const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
-        const s = current.settings;
-        if (!current.draftCamera.isOpen()) {
-          current.draftCamera.setBaseline(
-            s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
-              ? s.cameraView
-              : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
-          );
+        if (current._syncingCamera) return;
+        current._syncingCamera = true;
+        try {
+          const aspect = layerAspectOf(current);
+          if (!current.draftCamera.isOpen()) {
+            current.draftCamera.setBaseline(viewFromSettings(current.settings, aspect), { silent: true });
+          }
+          const st = current.draftCamera.getState();
+          cameraUI.sync(st.view, st);
+        } finally {
+          current._syncingCamera = false;
         }
-        const st = current.draftCamera.getState();
-        cameraUI.sync(st.view, st);
       };
       current.syncCamera();
     }
@@ -7930,6 +7959,11 @@
           }
         } catch {}
       }
+    }
+    if (closing?.overlay && figma) {
+      try {
+        positionOverlay(closing);
+      } catch {}
     }
     if (figma && livePlayers.size > 0) {
       // One layer drawn a frame, in turn, each no more often than the
