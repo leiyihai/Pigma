@@ -17,6 +17,48 @@
     }
   };
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  // Safe inline fallbacks keep standalone loading (e.g. test-3d-playback.mjs) working
+  const pigmaView = (() => {
+    if (window.__pigma3dView) return window.__pigma3dView;
+    const isModelViewValid = (view, aspect = 1) => {
+      if (!view || !Array.isArray(view.position) || !Array.isArray(view.target) || view.position.length !== 3 || view.target.length !== 3) return false;
+      if (!Number.isFinite(aspect) || aspect <= 0 || !Number.isFinite(view.fov) || view.fov < 1 || view.fov > 179) return false;
+      if (![...view.position, ...view.target].every((v) => Number.isFinite(v) && Math.abs(v) <= 1e12)) return false;
+      const dist = Math.hypot(view.position[0] - view.target[0], view.position[1] - view.target[1], view.position[2] - view.target[2]);
+      return Number.isFinite(dist) && dist > 1e-5;
+    };
+    const anglesToCameraView = (rx = 12, ry = -28, _rz = 0, scale = 100, fov = 40, aspect = 1) => {
+      const fovRad = (clamp(fov, 1, 179) * Math.PI) / 180;
+      const narrow = aspect < 1 ? 2 * Math.atan(Math.tan(fovRad / 2) * aspect) : fovRad;
+      const distance = (1.04 / Math.sin(narrow / 2)) * (100 / clamp(scale || 100, 10, 400));
+      const rxRad = (rx * Math.PI) / 180;
+      const ryRad = (ry * Math.PI) / 180;
+      return {
+        position: [-distance * Math.cos(rxRad) * Math.sin(ryRad), distance * Math.sin(rxRad), distance * Math.cos(rxRad) * Math.cos(ryRad)],
+        target: [0, 0, 0],
+        fov: clamp(fov, 1, 179),
+      };
+    };
+    const cameraViewToAngles = (view, aspect = 1) => {
+      if (!isModelViewValid(view, aspect)) return null;
+      const [ox, oy, oz] = [view.position[0] - view.target[0], view.position[1] - view.target[1], view.position[2] - view.target[2]];
+      const dist = Math.hypot(ox, oy, oz);
+      const fovRad = (clamp(view.fov, 1, 179) * Math.PI) / 180;
+      const narrow = aspect < 1 ? 2 * Math.atan(Math.tan(fovRad / 2) * aspect) : fovRad;
+      const scale = clamp(Math.round(((1.04 / Math.sin(narrow / 2)) / dist) * 100), 10, 400);
+      return {
+        rx: Math.round(Math.asin(clamp(oy / dist, -1, 1)) * (180 / Math.PI) * 10) / 10,
+        ry: Math.round(Math.atan2(-ox, oz) * (180 / Math.PI) * 10) / 10,
+        fov: Math.round(clamp(view.fov, 1, 179) * 10) / 10,
+        scale,
+      };
+    };
+    const computeAutoFrame = (bounds, aspect = 1, fov = 40) => {
+      const center = bounds?.center ?? [0, 0, 0];
+      return { ...anglesToCameraView(12, -28, 0, 100, fov, aspect), target: [...center] };
+    };
+    return { isModelViewValid, anglesToCameraView, cameraViewToAngles, computeAutoFrame, panModelView: (v) => v, orbitModelView: (v) => v, zoomModelView: (v) => v, createDraftSession: null, bindViewportGestures: null, buildCameraSection: null };
+  })();
   const notify = (figma, message, timeout = 3000) => {
     try {
       return figma.notify(message, { timeout });
@@ -2224,6 +2266,13 @@
           delete out.texture;
         }
         else out[key] = /^#[\da-f]{6}$/i.test(saved[key] ?? "") ? saved[key] : value;
+      }
+      if (saved.cameraView && pigmaView.isModelViewValid(saved.cameraView, 1)) {
+        out.cameraView = {
+          position: [...saved.cameraView.position],
+          target: [...saved.cameraView.target],
+          fov: Number(saved.cameraView.fov),
+        };
       }
       return out;
     } catch {
@@ -4677,6 +4726,16 @@
     const hidden = hiddenMark(node) === settings.hash;
     const hasClips = !!scene.rig?.animations?.length;
     if (hasClips && settings.animation >= scene.rig.animations.length) settings.animation = 0;
+    const layerAspect = () => {
+      const current = edit;
+      if (!current?.node || current.node.removed || !current.node.height) return 1;
+      return Math.max(0.01, current.node.width / current.node.height);
+    };
+    const viewFromSettings = (s, aspect = 1) =>
+      s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
+        ? s.cameraView
+        : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect);
+    const initialAspect = node.removed || !node.height ? 1 : Math.max(0.01, node.width / node.height);
     edit = {
       node,
       settings,
@@ -4691,6 +4750,35 @@
       mode: from?.mode,
       previewPlaying: hasClips && settings.animation >= 0 && !!settings.animPlay,
       lastAnimTick: 0,
+      draftCamera: pigmaView.createDraftSession
+        ? pigmaView.createDraftSession(viewFromSettings(settings, initialAspect), {
+            getAspect: layerAspect,
+            onApply: (committedView) => {
+              const current = edit;
+              if (!current || current.node !== node) return;
+              const derived = pigmaView.cameraViewToAngles(committedView, layerAspect());
+              if (!derived) return;
+              change({
+                rx: derived.rx,
+                ry: derived.ry,
+                scale: derived.scale,
+                fov: clamp(derived.fov, 5, 120),
+                cameraView: committedView,
+              });
+              commit(current);
+            },
+            onCancel: () => {
+              if (!edit || edit.node !== node) return;
+              edit.syncCamera?.();
+              drawPreview();
+            },
+            onChange: () => {
+              if (!edit || edit.node !== node) return;
+              edit.syncCamera?.();
+              drawPreview();
+            },
+          })
+        : null,
     };
     build(edit);
     if (from?.panel) for (const side of ["left", "top", "right"]) edit.panel.style[side] = from.panel.style[side];
@@ -6031,46 +6119,94 @@
     hint.className = "hint";
     current.hint = hint;
 
-    // Dragging the preview turns the model as After Effects' orbit tool
-    // does: across for Y, down for X, and with Alt (Option) around Z
-    preview.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || current.mode !== "object") return;
-      event.preventDefault();
-      preview.setPointerCapture(event.pointerId);
-      current.dragging = true;
-      let [lastX, lastY] = [event.clientX, event.clientY];
-      const move = (moved) => {
-        const [dx, dy] = [moved.clientX - lastX, moved.clientY - lastY];
-        [lastX, lastY] = [moved.clientX, moved.clientY];
-        // Turned about the view's own axes, so the model always follows the
-        // pointer, however it's turned already
-        const s = current.settings;
-        const now = multiply(rotation("z", s.rz), multiply(rotation("x", s.rx), rotation("y", s.ry)));
-        const by = moved.altKey ? rotation("z", -dx * 0.5) : multiply(rotation("y", dx * 0.5), rotation("x", dy * 0.5));
-        change(eulerOf(multiply(by, now)));
-      };
-      const up = () => {
-        preview.removeEventListener("pointermove", move);
-        preview.removeEventListener("pointerup", up);
-        preview.removeEventListener("pointercancel", up);
-        current.dragging = false;
-        if (current.dirty) schedule();
-      };
-      preview.addEventListener("pointermove", move);
-      preview.addEventListener("pointerup", up);
-      preview.addEventListener("pointercancel", up);
-    });
-    preview.addEventListener(
-      "wheel",
-      (event) => {
+    // Dragging the preview turns the model with left-drag, pans camera draft with Shift+middle or right-drag
+    if (pigmaView.bindViewportGestures && current.draftCamera) {
+      let lastRollX = 0;
+      pigmaView.bindViewportGestures(preview, {
+        shouldStart: (mode, event) => {
+          if (current.mode !== "object") return false;
+          if (mode === "orbit" && event.altKey) lastRollX = event.clientX;
+          return true;
+        },
+        shouldZoom: () => true,
+        onGestureStart: () => {
+          current.dragging = true;
+        },
+        onOrbit: (dx, dy, event) => {
+          if (event.altKey) {
+            const s = current.settings;
+            const now = multiply(rotation("z", s.rz), multiply(rotation("x", s.rx), rotation("y", s.ry)));
+            const rollDx = event.clientX - lastRollX;
+            lastRollX = event.clientX;
+            change(eulerOf(multiply(rotation("z", -rollDx * 0.5), now)));
+            return;
+          }
+          const s = current.settings;
+          const now = multiply(rotation("z", s.rz), multiply(rotation("x", s.rx), rotation("y", s.ry)));
+          const by = multiply(rotation("y", dx * 0.5), rotation("x", dy * 0.5));
+          const next = eulerOf(multiply(by, now));
+          change(next);
+          if (!current.draftCamera.isOpen()) {
+            current.draftCamera.setBaseline(pigmaView.anglesToCameraView(next.rx, next.ry, next.rz, s.scale, s.fov, layerAspect()));
+          }
+        },
+        onPan: (dx, dy, height) => {
+          if (!current.draftCamera.isOpen()) {
+            const s = current.settings;
+            current.draftCamera.open(
+              s.cameraView && pigmaView.isModelViewValid(s.cameraView, layerAspect())
+                ? s.cameraView
+                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, layerAspect()),
+            );
+          }
+          current.draftCamera.pan(dx, dy, height, layerAspect());
+        },
+        onZoom: (deltaY) => {
+          if (current.mode === "lights") zoomLights(current, Math.exp(-deltaY * 0.002));
+          else change({ scale: clamp(Math.round(current.settings.scale * Math.exp(-deltaY * 0.002)), 10, 400) });
+        },
+        onGestureEnd: () => {
+          current.dragging = false;
+          if (current.dirty) schedule();
+        },
+      });
+    } else {
+      preview.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || current.mode !== "object") return;
         event.preventDefault();
-        event.stopPropagation();
-        // In Lights mode it zooms the view instead, out to lights far away
-        if (current.mode === "lights") zoomLights(current, Math.exp(-event.deltaY * 0.002));
-        else change({ scale: clamp(Math.round(current.settings.scale * Math.exp(-event.deltaY * 0.002)), 10, 400) });
-      },
-      { passive: false },
-    );
+        preview.setPointerCapture(event.pointerId);
+        current.dragging = true;
+        let [lastX, lastY] = [event.clientX, event.clientY];
+        const move = (moved) => {
+          const [dx, dy] = [moved.clientX - lastX, moved.clientY - lastY];
+          [lastX, lastY] = [moved.clientX, moved.clientY];
+          const s = current.settings;
+          const now = multiply(rotation("z", s.rz), multiply(rotation("x", s.rx), rotation("y", s.ry)));
+          const by = moved.altKey ? rotation("z", -dx * 0.5) : multiply(rotation("y", dx * 0.5), rotation("x", dy * 0.5));
+          change(eulerOf(multiply(by, now)));
+        };
+        const up = () => {
+          preview.removeEventListener("pointermove", move);
+          preview.removeEventListener("pointerup", up);
+          preview.removeEventListener("pointercancel", up);
+          current.dragging = false;
+          if (current.dirty) schedule();
+        };
+        preview.addEventListener("pointermove", move);
+        preview.addEventListener("pointerup", up);
+        preview.addEventListener("pointercancel", up);
+      });
+      preview.addEventListener(
+        "wheel",
+        (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (current.mode === "lights") zoomLights(current, Math.exp(-event.deltaY * 0.002));
+          else change({ scale: clamp(Math.round(current.settings.scale * Math.exp(-event.deltaY * 0.002)), 10, 400) });
+        },
+        { passive: false },
+      );
+    }
     preview.addEventListener("dblclick", () => {
       if (current.mode === "object") change({ rx: DEFAULTS.rx, ry: DEFAULTS.ry, rz: DEFAULTS.rz });
       else zoomLights(current, null);
@@ -6109,6 +6245,71 @@
     current.animationBox = boxes.object.appendChild(document.createElement("div"));
     current.animationBox.className = "animation-box";
     buildAnimation(current);
+    if (pigmaView.buildCameraSection && current.draftCamera) {
+      const cameraUI = pigmaView.buildCameraSection({
+        onAutoFrame: () => {
+          const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
+          const bounds = current.scene ? { center: current.scene.center, radius: current.scene.radius } : null;
+          if (!current.draftCamera.isOpen()) {
+            const s = current.settings;
+            current.draftCamera.open(
+              s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
+                ? s.cameraView
+                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
+            );
+          }
+          current.draftCamera.autoFrame(bounds, aspect, current.settings.fov);
+        },
+        onReset: () => {
+          const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
+          const bounds = current.scene ? { center: current.scene.center, radius: current.scene.radius } : null;
+          if (!current.draftCamera.isOpen()) {
+            const s = current.settings;
+            current.draftCamera.open(
+              s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
+                ? s.cameraView
+                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
+            );
+          }
+          current.draftCamera.reset(bounds, aspect, DEFAULTS.fov);
+        },
+        onApply: () => current.draftCamera.apply(),
+        onCancel: () => current.draftCamera.cancel(),
+        onFieldChange: (field, index, value) => {
+          const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
+          if (!current.draftCamera.isOpen()) {
+            const s = current.settings;
+            current.draftCamera.open(
+              s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
+                ? s.cameraView
+                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
+            );
+          }
+          current.draftCamera.update((draft) => {
+            if (field === "fov") return { ...draft, fov: value };
+            const next = [...draft[field]];
+            next[index] = value;
+            return { ...draft, [field]: next };
+          });
+        },
+      });
+      boxes.object.appendChild(cameraUI.element);
+      current.cameraUI = cameraUI;
+      current.syncCamera = () => {
+        const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
+        const s = current.settings;
+        if (!current.draftCamera.isOpen()) {
+          current.draftCamera.setBaseline(
+            s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
+              ? s.cameraView
+              : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
+          );
+        }
+        const st = current.draftCamera.getState();
+        cameraUI.sync(st.view, st);
+      };
+      current.syncCamera();
+    }
     current.materials = boxes.object.appendChild(document.createElement("div"));
     current.materials.className = "materials";
     buildMaterials(current);
@@ -6271,11 +6472,12 @@
       change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay });
     });
 
-    // Keys typed here stay out of Figma's shortcuts, but Escape closes
+    // Keys typed here stay out of Figma's shortcuts, Escape cancels camera draft before closing
     panel.addEventListener("keydown", (event) => {
       event.stopPropagation();
       if (event.key === "Escape") {
         event.preventDefault();
+        if (current.draftCamera?.handleKeyDown(event)) return;
         if (current.picker) closePicker(current);
         else if (current.expanded) setExpanded(current, false);
         else close();
@@ -6859,6 +7061,7 @@
     if (!edit) return;
     placeLamp(edit);
     edit.syncAnimation?.();
+    edit.syncCamera?.();
     edit.syncTexture?.();
     edit.syncLights?.();
     for (const { control, range, number, swatch, box, buttons, select, readout, row, get } of edit.fields) {
@@ -7890,6 +8093,46 @@
     [${ROOT}="panel"] .row.toggle { display: flex; gap: 8px; color: var(--color-text-secondary, #b3b3b3); cursor: pointer; }
     [${ROOT}="panel"] .row.toggle input { margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
     [${ROOT}="panel"] .animation-box { margin-bottom: 4px; }
+    [${ROOT}="panel"] .pigma-camera-section { margin: 4px 0 6px; padding: 6px 0 8px; border-top: 1px solid var(--color-border, #444); border-bottom: 1px solid var(--color-border, #444); }
+    [${ROOT}="panel"] .pigma-camera-head { padding: 0 0 4px; margin-right: 0; }
+    [${ROOT}="panel"] .pigma-camera-title { font-weight: 550; }
+    [${ROOT}="panel"] .pigma-camera-actions, [${ROOT}="panel"] .pigma-camera-draft-buttons { display: flex; align-items: center; gap: 4px; }
+    [${ROOT}="panel"] .pigma-chip-btn {
+      height: 24px; padding: 0 7px; border: 1px solid var(--color-border, #444); border-radius: 5px;
+      background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: inherit; cursor: pointer; white-space: nowrap;
+    }
+    [${ROOT}="panel"] .pigma-chip-btn:hover:not(:disabled) { background: var(--color-bg-hover, #444); }
+    [${ROOT}="panel"] .pigma-chip-btn.primary { border-color: transparent; background: var(--color-bg-brand, #0d99ff); color: #fff; }
+    [${ROOT}="panel"] .pigma-chip-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    [${ROOT}="panel"] .pigma-camera-draft-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 0; padding: 4px 6px;
+      border-radius: 5px; background: var(--color-bg-selected, rgb(13 153 255 / 0.14)); border: 1px solid var(--color-border-selected, #0d99ff);
+    }
+    [${ROOT}="panel"] .pigma-camera-draft-hint { color: var(--color-text, #fff); font-size: 11px; white-space: nowrap; }
+    [${ROOT}="panel"] .pigma-camera-error {
+      margin: 4px 0; padding: 4px 6px; border-radius: 5px; font-size: 11px; line-height: 15px;
+      color: var(--color-text-danger, #f24822); background: rgb(242 72 34 / 0.12); border: 1px solid rgb(242 72 34 / 0.35);
+    }
+    [${ROOT}="panel"] .pigma-camera-advanced-toggle {
+      display: flex; align-items: center; justify-content: space-between; width: 100%; height: 24px; padding: 0 4px; margin: 2px -4px 0;
+      border: 0; border-radius: 5px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; cursor: pointer;
+    }
+    [${ROOT}="panel"] .pigma-camera-advanced-toggle:hover { background: var(--color-bg-hover, #383838); color: var(--color-text, #fff); }
+    [${ROOT}="panel"] .pigma-camera-advanced-toggle svg { transition: transform 120ms ease-out; }
+    [${ROOT}="panel"] .pigma-camera-advanced-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+    [${ROOT}="panel"] .pigma-camera-advanced { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    [${ROOT}="panel"] .pigma-camera-group-label { margin-bottom: 3px; color: var(--color-text-secondary, #b3b3b3); font-size: 11px; }
+    [${ROOT}="panel"] .pigma-axis-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    [${ROOT}="panel"] .pigma-axis-cell {
+      display: flex; align-items: center; gap: 3px; height: 24px; padding: 0 4px; border-radius: 5px;
+      background: var(--color-bg-secondary, #383838); border: 1px solid transparent; box-sizing: border-box;
+    }
+    [${ROOT}="panel"] .pigma-axis-cell:focus-within { border-color: var(--color-border-selected, #0d99ff); }
+    [${ROOT}="panel"] .pigma-axis-cell > span { color: var(--color-text-tertiary, #8a8a8a); font-size: 10px; font-weight: 600; flex: none; }
+    [${ROOT}="panel"] .pigma-axis-input { height: 22px; padding: 0; background: none !important; border: 0 !important; text-align: right; min-width: 0; }
+    [${ROOT}="panel"] .pigma-camera-fov-row { grid-template-columns: 76px 1fr 16px 0; height: 24px; }
+    [${ROOT}="panel"] .pigma-fov-unit { color: var(--color-text-tertiary, #8a8a8a); text-align: center; }
+    [${ROOT}="panel"] .pigma-camera-gesture-hint { color: var(--color-text-tertiary, #8a8a8a); font-size: 10px; line-height: 14px; }
     [${ROOT}="panel"] .anim-play-row { display: flex; align-items: center; gap: 6px; height: 28px; }
     [${ROOT}="panel"] .anim-play-btn { flex: none; width: 24px; height: 24px; border-radius: 5px; background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); }
     [${ROOT}="panel"] .anim-play-btn:hover { background: var(--color-bg-hover, #444); }
