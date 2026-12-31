@@ -2129,7 +2129,10 @@
   const PICKER = '[data-testid="paint-picker-v2-modal"]';
   const LABEL = '[class*="image_settings_modal--colorAdjustLabel"]';
   const SLIDER = '[role="slider"], input[type="range"]';
-  const LABELS = ["Exposure", "Shadows"];
+  const LABEL_PAIRS = [
+    ["Exposure", "Shadows"],
+    ["曝光", "阴影"],
+  ];
   const visible = (node) => node.getClientRects().length > 0;
   const around = (start, holds) => {
     for (let node = start.parentElement; node && node !== document.body; node = node.parentElement) {
@@ -2152,8 +2155,10 @@
     const walker = document.createTreeWalker(picker, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       const label = text.parentElement;
-      if (text.data.trim() !== LABELS[0] || !label || !visible(label) || ours(label)) continue;
-      const box = around(label, (node) => node.textContent.includes(LABELS[1]));
+      const trimmed = text.data.trim();
+      const pair = LABEL_PAIRS.find(([first]) => first === trimmed);
+      if (!pair || !label || !visible(label) || ours(label)) continue;
+      const box = around(label, (node) => node.textContent.includes(pair[1]));
       if (box) return box;
     }
     return null;

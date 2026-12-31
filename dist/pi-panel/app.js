@@ -65,6 +65,41 @@ function createStopIcon(doc) {
   return svg;
 }
 
+function createCollapsePanelIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-header-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl(doc, 'rect', {
+      x: 2,
+      y: 2.5,
+      width: 12,
+      height: 11,
+      rx: 2,
+      stroke: 'currentColor',
+      'stroke-width': '1.3',
+    }),
+    svgEl(doc, 'path', {
+      d: 'M10 2.5v11',
+      stroke: 'currentColor',
+      'stroke-width': '1.3',
+    }),
+    svgEl(doc, 'path', {
+      d: 'M5.5 6l2 2-2 2',
+      stroke: 'currentColor',
+      'stroke-width': '1.3',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
+}
+
 if (typeof window !== 'undefined') {
   window.applyTheme = applyTheme;
 }
@@ -93,6 +128,7 @@ export function mountPiPanel({
   sendButton,
   stopButton = null,
   newSessionButton = null,
+  collapseButton = null,
   attachButton = null,
   draftInput,
   statusRoot = null,
@@ -1103,6 +1139,15 @@ export function mountPiPanel({
     stopButton.addEventListener('click', requestAbort);
   }
   newSessionButton?.addEventListener('click', () => requestNewSession());
+  if (collapseButton) {
+    if (collapseButton.children.length === 0 && !collapseButton.textContent?.trim()) {
+      collapseButton.append(createCollapsePanelIcon(doc));
+    }
+    collapseButton.addEventListener('click', () => {
+      if (!host) return;
+      host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'hide_panel' }));
+    });
+  }
   attachButton?.addEventListener('click', () => {
     if (!host || !canComposeSlash() || stopping || pendingPick) return;
     const requestId = nextId('pick');
@@ -1791,6 +1836,7 @@ function init() {
     sendButton: document.querySelector('.pi-send') || document.querySelector('button[aria-label="发送"]'),
     stopButton: document.querySelector('.pi-stop'),
     newSessionButton: document.querySelector('button[aria-label="新建会话"]'),
+    collapseButton: document.querySelector('[data-role="collapse-panel"]') || document.querySelector('button[aria-label="收起 Pi 面板"]'),
     attachButton: document.querySelector('[data-role="attach-btn"]'),
     draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),
     statusRoot: document.querySelector('.pi-status-bar'),

@@ -30,7 +30,7 @@
 //!
 //! The picker, its buttons and the Fill and Stroke sections' rows are found
 //! by Figma's test ids and class names as seen on 2026-10-29. The sliders
-//! also by seven of them in one box, or by Figma's English labels
+//! also by seven of them in one box, or by Figma's English or Chinese labels
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,7 +53,10 @@ const PAGE_JS: &str = r##"(() => {
   const MAC = navigator.userAgent.includes("Mac");
   // Figma's names for the sliders, in the picker's order
   const FILTERS = ["exposure", "contrast", "saturation", "temperature", "tint", "highlights", "shadows"];
-  const LABELS = ["Exposure", "Contrast", "Saturation", "Temperature", "Tint", "Highlights", "Shadows"];
+  const LABEL_PAIRS = [
+    ["Exposure", "Shadows"],
+    ["曝光", "阴影"],
+  ];
 
   // What was copied, for every tab: `{ filters, armed }`, armed until
   // something else is copied, so Cmd+Shift+V pastes it
@@ -188,7 +191,7 @@ const PAGE_JS: &str = r##"(() => {
   };
   // The image picker's sliders on screen: the smallest box around their
   // labels (`image_settings_modal--colorAdjustLabel`), around seven
-  // sliders, or around the first and last of Figma's English labels
+  // sliders, or around the first and last of Figma's English or Chinese labels
   const LABEL = '[class*="image_settings_modal--colorAdjustLabel"]';
   const SLIDER = '[role="slider"], input[type="range"]';
   const adjustments = () => {
@@ -203,8 +206,10 @@ const PAGE_JS: &str = r##"(() => {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       const label = text.parentElement;
-      if (text.data.trim() !== LABELS[0] || !label || !visible(label)) continue;
-      const box = around(label, (node) => node.textContent.includes(LABELS[LABELS.length - 1]));
+      const trimmed = text.data.trim();
+      const pair = LABEL_PAIRS.find(([first]) => first === trimmed);
+      if (!pair || !label || !visible(label)) continue;
+      const box = around(label, (node) => node.textContent.includes(pair[1]));
       if (box) return box;
     }
     return null;

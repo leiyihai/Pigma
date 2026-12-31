@@ -5,8 +5,7 @@
   const isLocal = ['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost'].includes(location.origin);
   if (!isFigma && !isLocal) return;
 
-  // Keep Ligma internal hook words untouched: "Free" (ai_actions.rs), "Pencil" (lasso.rs),
-  // and adjustment slider labels (adjustments.rs).
+  // Keep Ligma internal hook words untouched: "Free" (ai_actions.rs) and "Pencil" (lasso.rs)
   const labels = new Map(Object.entries({
     // Navigation, sidebar & tabs
     File: '文件', Agents: '智能助手', Assets: '资源', Tools: '工具', Variables: '变量',
@@ -47,6 +46,9 @@
     Pen: '钢笔', Text: '文字', Hand: '抓手', Comment: '评论', Section: '分区', Slice: '切片',
     Boolean: '布尔运算',
 
+    // Image fill mode & adjustment sliders (adjustments.rs & color_adjustments.js match both EN/ZH)
+    Custom: '自定义', Exposure: '曝光', Contrast: '对比度', Temperature: '色温', Tint: '色调',
+    Highlights: '高光', Shadows: '阴影',
     // Image action bar (Figma + Ligma)
     Crop: '裁剪', 'Crop image': '裁剪图片',
     'Copy adjustments': '复制调整', 'Paste adjustments': '粘贴调整',

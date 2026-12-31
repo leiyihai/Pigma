@@ -125,6 +125,21 @@
       div[data-pigma-pi-resizer][data-dragging="true"]::after {
         background: var(--color-bg-brand, #0d99ff);
       }
+      [data-pigma-pi-collapsing="true"] {
+        transition: width 200ms cubic-bezier(0.2, 0, 0, 1),
+                    min-width 200ms cubic-bezier(0.2, 0, 0, 1),
+                    max-width 200ms cubic-bezier(0.2, 0, 0, 1),
+                    opacity 180ms ease !important;
+        overflow: hidden !important;
+      }
+      [data-pigma-pi-collapsed="true"] {
+        width: 0 !important;
+        min-width: 0 !important;
+        max-width: 0 !important;
+        opacity: 0 !important;
+        overflow: hidden !important;
+        pointer-events: none !important;
+      }
       @media (prefers-reduced-motion: reduce) {
         button[data-pigma-pi-btn][data-pi-running="true"] .pigma-pi-arc {
           animation: none;
@@ -132,8 +147,10 @@
         button[data-pigma-pi-btn] .pigma-pi-ring,
         button[data-pigma-pi-btn] .pigma-pi-dot,
         button[data-pigma-pi-btn],
-        div[data-pigma-pi-resizer]::after {
-          transition: none;
+        div[data-pigma-pi-resizer]::after,
+        [data-pigma-pi-collapsing="true"],
+        [data-pigma-pi-collapsed="true"] {
+          transition: none !important;
         }
       }
     `;
@@ -204,6 +221,134 @@
   let synced = false;
   let dragging = false;
   let dragAnchorRight = 0;
+  let collapsedPanel = null;
+  let collapsedByPi = false;
+  let coexisting = false;
+  let collapsedWidth = 0;
+  let savedPanelStyles = null;
+  let panelAnimTimer = 0;
+
+  const prefersReducedMotion = () => {
+    try {
+      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return false;
+    }
+  };
+
+  const clearPanelAnimTimer = () => {
+    if (panelAnimTimer) {
+      clearTimeout(panelAnimTimer);
+      panelAnimTimer = 0;
+    }
+  };
+
+  const capturePanelStyles = el => ({
+    width: el.style.width,
+    minWidth: el.style.minWidth,
+    maxWidth: el.style.maxWidth,
+    opacity: el.style.opacity,
+    overflow: el.style.overflow,
+    pointerEvents: el.style.pointerEvents,
+  });
+
+  const restorePanelStyles = (el, saved) => {
+    if (!el || !saved) return;
+    el.style.width = saved.width;
+    el.style.minWidth = saved.minWidth;
+    el.style.maxWidth = saved.maxWidth;
+    el.style.opacity = saved.opacity;
+    el.style.overflow = saved.overflow;
+    el.style.pointerEvents = saved.pointerEvents;
+  };
+
+  const collapseRightPanel = panel => {
+    if (!panel || !panel.isConnected) return;
+    const rect = panel.getBoundingClientRect();
+    const width = Math.max(0, Math.round(rect.width));
+    if (width <= 0) return;
+    clearPanelAnimTimer();
+    collapsedPanel = panel;
+    collapsedByPi = true;
+    coexisting = false;
+    collapsedWidth = width;
+    savedPanelStyles = capturePanelStyles(panel);
+    const reduced = prefersReducedMotion();
+    if (!reduced) {
+      panel.setAttribute('data-pigma-pi-collapsing', 'true');
+      panel.style.width = `${width}px`;
+      panel.style.minWidth = `${width}px`;
+      panel.style.maxWidth = `${width}px`;
+      panel.style.opacity = '1';
+      // Force layout so the browser transitions from the current width to 0
+      void panel.offsetWidth;
+    }
+    panel.setAttribute('data-pigma-pi-collapsed', 'true');
+    if (reduced) {
+      panel.removeAttribute('data-pigma-pi-collapsing');
+      return;
+    }
+    panelAnimTimer = setTimeout(() => {
+      panelAnimTimer = 0;
+      if (collapsedPanel === panel && collapsedByPi) {
+        panel.removeAttribute('data-pigma-pi-collapsing');
+      }
+    }, 220);
+  };
+
+  const restoreRightPanel = () => {
+    clearPanelAnimTimer();
+    const panel = collapsedPanel;
+    const saved = savedPanelStyles;
+    const width = collapsedWidth;
+    const shouldRestore = collapsedByPi && panel && panel.isConnected;
+    collapsedPanel = null;
+    collapsedByPi = false;
+    coexisting = false;
+    collapsedWidth = 0;
+    savedPanelStyles = null;
+    if (!shouldRestore) {
+      if (panel) {
+        panel.removeAttribute('data-pigma-pi-collapsed');
+        panel.removeAttribute('data-pigma-pi-collapsing');
+        restorePanelStyles(panel, saved);
+      }
+      return;
+    }
+    const reduced = prefersReducedMotion();
+    panel.removeAttribute('data-pigma-pi-collapsed');
+    if (reduced) {
+      panel.removeAttribute('data-pigma-pi-collapsing');
+      restorePanelStyles(panel, saved);
+      return;
+    }
+    panel.setAttribute('data-pigma-pi-collapsing', 'true');
+    panel.style.width = `${width}px`;
+    panel.style.minWidth = `${width}px`;
+    panel.style.maxWidth = `${width}px`;
+    panel.style.opacity = '1';
+    panelAnimTimer = setTimeout(() => {
+      panelAnimTimer = 0;
+      panel.removeAttribute('data-pigma-pi-collapsing');
+      restorePanelStyles(panel, saved);
+    }, 220);
+  };
+
+  const releaseCollapsedForCoexist = () => {
+    clearPanelAnimTimer();
+    const panel = collapsedPanel;
+    const saved = savedPanelStyles;
+    if (panel) {
+      panel.removeAttribute('data-pigma-pi-collapsed');
+      panel.removeAttribute('data-pigma-pi-collapsing');
+      restorePanelStyles(panel, saved);
+    }
+    collapsedPanel = null;
+    collapsedByPi = false;
+    coexisting = true;
+    collapsedWidth = 0;
+    savedPanelStyles = null;
+  };
 
   const observeSize = new ResizeObserver(() => schedule());
 
@@ -334,6 +479,7 @@
     observeSize.disconnect();
     watched = [];
     button.setAttribute('aria-pressed', 'false');
+    restoreRightPanel();
     signal('hide');
   };
 
@@ -345,8 +491,8 @@
     for (const node of watched) observeSize.observe(node);
   };
 
-  const measure = (rightPanel, btnRect) => {
-    const hasRightPanel = Boolean(rightPanel);
+  const measure = (rightPanel, btnRect, ignoreRightPanel = false) => {
+    const hasRightPanel = Boolean(rightPanel) && !ignoreRightPanel;
     const rpRect = hasRightPanel ? rightPanel.getBoundingClientRect() : null;
     const anchorRight = hasRightPanel ? Math.floor(rpRect.left) : Math.floor(innerWidth);
     const y = 0;
@@ -391,7 +537,14 @@
       syncResizer(null);
       return;
     }
-    const bounds = measure(rightPanel, btnRect);
+    // Allow coexistence if the user manually reopens the Properties Panel while Pi is open
+    if (collapsedByPi && !coexisting) {
+      if (rightPanel && (rightPanel !== collapsedPanel || !rightPanel.hasAttribute('data-pigma-pi-collapsed'))) {
+        releaseCollapsedForCoexist();
+      }
+    }
+    const effectiveRightPanel = collapsedByPi ? null : rightPanel;
+    const bounds = measure(effectiveRightPanel, btnRect, collapsedByPi);
     if (!bounds) {
       stop();
       return;
@@ -419,16 +572,19 @@
     if (document.body && resizer.parentElement !== document.body) document.body.append(resizer);
     const btnRect = positionButton(helpBtn);
     const rightPanel = findRightPanel();
-    const bounds = measure(rightPanel, btnRect);
+    const bounds = measure(rightPanel, btnRect, Boolean(rightPanel));
     if (!bounds) return;
     open = true;
     last = bounds.join(',');
     button.setAttribute('aria-pressed', 'true');
+    if (rightPanel) collapseRightPanel(rightPanel);
     watchNodes([helpBtn, rightPanel]);
     syncResizer(bounds);
     signal('open', bounds);
   };
   window.__pigmaPiToggle = toggle;
+  window.__pigmaPiHide = stop;
+  window.__pigmaPiState = () => ({ open, collapsedByPi, coexisting });
 
   button.addEventListener('click', event => {
     if (!event.isTrusted) return;
@@ -458,7 +614,7 @@
     preferredWidth = nextWidth;
     const helpBtn = findHelpButton();
     const btnRect = positionButton(helpBtn);
-    const bounds = measure(findRightPanel(), btnRect);
+    const bounds = measure(collapsedByPi ? null : findRightPanel(), btnRect, collapsedByPi);
     if (!bounds) return;
     syncResizer(bounds);
     if (bounds.join(',') !== last) {

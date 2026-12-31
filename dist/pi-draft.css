@@ -246,6 +246,16 @@ header, .pi-header {
   display: block;
 }
 
+.pi-collapse-panel {
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-collapse-panel {
+    transition: none;
+  }
+}
+
 .pi-new-session:not(.pi-icon-btn) {
   padding: 3px 8px;
   font-size: 11px;

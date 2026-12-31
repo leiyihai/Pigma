@@ -165,6 +165,21 @@ pub fn toggle_active(app: &AppHandle) {
     let _ = webview.eval("window.__pigmaPiToggle?.()");
 }
 
+pub(super) fn hide_active(app: &AppHandle) {
+    let Some(state) = app.try_state::<Owner>() else {
+        return;
+    };
+    let Some(id) = state.0.lock().unwrap().tab else {
+        return;
+    };
+    if let Some(tab) = crate::tabs::scriptable(app, id) {
+        if tab.eval("window.__pigmaPiHide?.()").is_ok() {
+            return;
+        }
+    }
+    hide(app, id);
+}
+
 pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     if url.scheme() != "https"
         || !url.username().is_empty()

@@ -201,6 +201,7 @@ trait PanelTransport: Send + Sync + 'static {
         None
     }
     fn on_indicator_changed(&self, _state: PiIndicatorState) {}
+    fn hide_panel(&self) {}
     fn copy_text(&self, _text: &str) -> bool {
         false
     }
@@ -285,6 +286,10 @@ impl PanelTransport for TauriPanelTransport {
 
     fn on_indicator_changed(&self, state: PiIndicatorState) {
         super::broadcast_indicator(&self.app, state);
+    }
+
+    fn hide_panel(&self) {
+        super::hide_active(&self.app);
     }
 
     fn session_dir(&self) -> Result<PathBuf, String> {
@@ -1177,6 +1182,9 @@ impl PiChatSession {
             Some("abort") => {
                 let request_id = env.request_id.unwrap_or_default();
                 self.handle_abort_command(request_id);
+            }
+            Some("hide_panel") => {
+                self.transport.hide_panel();
             }
             Some("new_session") => {
                 let request_id = env.request_id.unwrap_or_default();

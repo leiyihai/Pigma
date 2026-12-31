@@ -60,6 +60,7 @@
   let panelEl = null;
   let lastNativeBar = null;
   let isFallbackMode = false;
+  let isDucked = false;
   let lastRenderKey = "";
 
   const core = () => window.PigmaImageMatting || null;
@@ -734,27 +735,57 @@
     return { editable: true, count, allPureImages, singleValid };
   };
 
-  const TRIGGER_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="7.5" width="15" height="11" rx="2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M9 7.5V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1.5M4.5 12h15M10.5 12v2h3v-2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const isToolbeltMenuOpen = () => {
+    const isVisibleEl = (el) => {
+      if (!el || !el.isConnected) return false;
+      if (el.hidden || el.getAttribute?.("aria-hidden") === "true") return false;
+      if (el.closest?.(`[${PANEL_ATTR}], [${TRIGGER_ATTR}], [${BAR_ITEM_ATTR}]`)) return false;
+      if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
+      const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+      if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) {
+        return false;
+      }
+      const r = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+      return !r || (r.width > 0 && r.height > 0);
+    };
 
-  const TOOL_ICONS = {
-    "white-bg": `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5" stroke="currentColor" stroke-width="1.35" stroke-dasharray="2.2 2.2"/><path d="M12 8l3.5 4-3.5 4-3.5-4L12 8z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`,
-    effect: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4.5l1.6 4.9 4.9 1.6-4.9 1.6L12 17.5l-1.6-4.9-4.9-1.6 4.9-1.6L12 4.5z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M18.5 5v2.5M17.25 6.25h2.5M5.5 16.5v2M4.5 17.5h2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`,
-    split: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="6" height="6" rx="1.4" stroke="currentColor" stroke-width="1.35"/><rect x="13.5" y="4.5" width="6" height="6" rx="1.4" stroke="currentColor" stroke-width="1.35"/><rect x="4.5" y="13.5" width="6" height="6" rx="1.4" stroke="currentColor" stroke-width="1.35"/><rect x="13.5" y="13.5" width="6" height="6" rx="1.4" stroke="currentColor" stroke-width="1.35"/></svg>`,
-    invert: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.2" stroke="currentColor" stroke-width="1.35"/><path d="M12 4.8a7.2 7.2 0 0 1 0 14.4V4.8z" fill="currentColor"/></svg>`,
-    outline: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke="currentColor" stroke-width="1.6"/><rect x="8" y="8" width="8" height="8" rx="1.2" stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.8 1.5"/></svg>`,
-    hollow: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5" stroke="currentColor" stroke-width="1.35"/><circle cx="12" cy="12" r="3.4" stroke="currentColor" stroke-width="1.35" stroke-dasharray="2 1.6"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>`,
-    "nine-slice": `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2" stroke="currentColor" stroke-width="1.35"/><path d="M9.5 4.5v15M14.5 4.5v15M4.5 9.5h15M4.5 14.5h15" stroke="currentColor" stroke-width="1.15"/></svg>`,
-    back: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14.5 6.5L9 12l5.5 5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    const toolbelt = document.querySelector(TOOLBELT_SELECTOR);
+    if (toolbelt) {
+      for (const expanded of toolbelt.querySelectorAll('[aria-expanded="true"]')) {
+        if (isVisibleEl(expanded)) return true;
+      }
+    }
+
+    const vh = Number(window.innerHeight) || 0;
+    const menuSelectors = '[role="menu"], [role="listbox"], [data-testid*="dropdown"], [data-testid*="menu-content"]';
+    for (const menu of document.querySelectorAll(menuSelectors)) {
+      if (!isVisibleEl(menu)) continue;
+      if (menu.closest?.('[data-testid="paint-picker-v2-modal"]')) continue;
+      const r = typeof menu.getBoundingClientRect === "function" ? menu.getBoundingClientRect() : null;
+      if (!r) return true;
+      if (r.width >= 40 && r.height >= 24 && (vh === 0 || r.bottom >= vh - 280)) {
+        return true;
+      }
+    }
+    return false;
   };
+
+  const TRIGGER_ICON = `<svg width="24" height="24" fill="none" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="7.5" width="15" height="11" rx="2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M9 7.5V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1.5M4.5 12h15M10.5 12v2h3v-2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
   const BAR_TOOL_ICONS = {
     "white-bg": `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-dasharray="2.2 2.2"/><path d="M12 8l3.5 4-3.5 4-3.5-4L12 8z" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linejoin="round"/></svg>`,
     effect: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4.5l1.6 4.9 4.9 1.6-4.9 1.6L12 17.5l-1.6-4.9-4.9-1.6 4.9-1.6L12 4.5z" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linejoin="round"/><path d="M18.5 5v2.5M17.25 6.25h2.5M5.5 16.5v2M4.5 17.5h2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-linecap="round"/></svg>`,
     split: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="13.5" y="4.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="4.5" y="13.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="13.5" y="13.5" width="6" height="6" rx="1.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/></svg>`,
     invert: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M12 5a7 7 0 0 1 0 14V5z" fill="var(--fpl-icon-color, var(--color-icon))"/></svg>`,
-    outline: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.45"/><rect x="8" y="8" width="8" height="8" rx="1.2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.15" stroke-dasharray="1.8 1.5"/></svg>`,
+    outline: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><rect x="8" y="8" width="8" height="8" rx="1.2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1" stroke-dasharray="1.8 1.5"/></svg>`,
     hollow: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><circle cx="12" cy="12" r="3.4" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2" stroke-dasharray="2 1.6"/><circle cx="12" cy="12" r="1" fill="var(--fpl-icon-color, var(--color-icon))"/></svg>`,
-    "nine-slice": `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M9.5 4.5v15M14.5 4.5v15M4.5 9.5h15M4.5 14.5h15" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.1"/></svg>`,
+    "nine-slice": `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1.2"/><path d="M9.5 4.5v15M14.5 4.5v15M4.5 9.5h15M4.5 14.5h15" stroke="var(--fpl-icon-color, var(--color-icon))" stroke-width="1"/></svg>`,
+  };
+
+  // Match the native image action bar's 24x24 optical frame and stroke weight
+  const TOOL_ICONS = {
+    ...BAR_TOOL_ICONS,
+    back: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14.5 6.5L9 12l5.5 5.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   };
 
   const pigmaToolDefs = (sel) => {
@@ -1210,12 +1241,26 @@
     const shouldShow = showSubbar || showLigmaDrawer || isFallbackMode;
     if (!shouldShow) {
       panel.hidden = true;
+      isDucked = false;
+      delete panel.dataset.pigmaDucked;
       lastRenderKey = "";
       if (!nativeFound && !isFallbackMode) {
         drawerOpen = false;
         activeSubbar = null;
       }
       return;
+    }
+
+    // Duck immediately when a bottom Figma toolbar menu or popover is open
+    if (isFallbackMode && isToolbeltMenuOpen()) {
+      panel.hidden = true;
+      isDucked = true;
+      panel.dataset.pigmaDucked = "true";
+      return;
+    }
+    if (isDucked) {
+      isDucked = false;
+      delete panel.dataset.pigmaDucked;
     }
 
     const modeKey = showSubbar ? "subbar" : showLigmaDrawer ? "ligma-drawer" : "fallback";
@@ -1267,8 +1312,8 @@
         });
         if (svg) {
           const clone = svg.cloneNode(true);
-          clone.setAttribute("width", "18");
-          clone.setAttribute("height", "18");
+          clone.setAttribute("width", "24");
+          clone.setAttribute("height", "24");
           proxyBtn.classList.add("has-icon");
           proxyBtn.prepend(clone);
         }
@@ -1402,24 +1447,25 @@
       gap: 2px;
       height: 40px;
       box-sizing: border-box;
-      padding: 0 6px;
+      padding: 0 4px;
       border-radius: 13px;
       background: var(--color-bg, #ffffff);
       color: var(--color-text, rgba(0, 0, 0, 0.9));
       box-shadow: var(--elevation-200-canvas, 0 2px 14px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.08));
       border: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
-      font: 500 11px/16px var(--ligma-font, Inter), system-ui, -apple-system, "Segoe UI", sans-serif;
+      font: var(--ligma-regular, 450) 11px/16px var(--ligma-font, Inter), system-ui, -apple-system, "Segoe UI", sans-serif;
+      letter-spacing: 0.005em;
       white-space: nowrap;
     }
     [${PANEL_ATTR}="panel"] .pigma-it-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      height: 28px;
+      gap: 2px;
+      height: 32px;
       padding: 0 8px;
       border: 0;
-      border-radius: 6px;
+      border-radius: 5px;
       background: transparent;
       color: var(--color-text, rgba(0, 0, 0, 0.9));
       font: inherit;
@@ -1427,11 +1473,18 @@
       white-space: nowrap;
     }
     [${PANEL_ATTR}="panel"] .pigma-it-btn.has-icon {
-      padding: 0 8px 0 6px;
+      padding: 0 8px 0 4px;
+      gap: 0;
     }
     [${PANEL_ATTR}="panel"] .pigma-it-btn svg {
+      width: 24px;
+      height: 24px;
       flex-shrink: 0;
       color: var(--fpl-icon-color, var(--color-icon, currentColor));
+    }
+    [${PANEL_ATTR}="panel"] .pigma-it-btn.subtle svg {
+      width: 16px;
+      height: 16px;
     }
     [${PANEL_ATTR}="panel"] .pigma-it-btn:hover:not(:disabled) {
       background: var(--color-bg-hover, rgba(0, 0, 0, 0.06));
@@ -1536,7 +1589,12 @@
       return !target.closest(`[${PANEL_ATTR}]`) && !target.closest(`[${TRIGGER_ATTR}]`) && !target.closest(`[${BAR_ITEM_ATTR}]`);
     });
     if (relevant) scheduleSync();
-  }).observe(document, { childList: true, subtree: true });
+  }).observe(document, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-expanded", "hidden", "style", "class", "data-state"],
+  });
   // Poll briefly during early Figma boot until `window.figma` finishes attaching.
   const bootTimer = setInterval(() => {
     attachFigmaListeners();
@@ -1557,6 +1615,7 @@
       activeSubbar,
       busy: !!busyJob,
       fallback: isFallbackMode,
+      ducked: isDucked,
       sessionState: JSON.parse(JSON.stringify(sessionState)),
     }),
   };
