@@ -67,7 +67,7 @@
     }
   };
   const mainCanvas = () =>
-    [...document.querySelectorAll('canvas:not([data-ligma-3d="live-picture"] canvas, [data-ligma-3d="live-raster"])')].reduce(
+    [...document.querySelectorAll('canvas:not([data-ligma-3d="panel"] canvas, [data-ligma-3d="overlay"] canvas)')].reduce(
       (best, canvas) => (canvas.offsetWidth * canvas.offsetHeight > (best ? best.offsetWidth * best.offsetHeight : 0) ? canvas : best),
       null,
     );
@@ -4626,9 +4626,7 @@
   };
   const presetOf = (settings) => PRESETS.find(({ settings: preset }) => Object.entries(preset).every(([key, value]) => JSON.stringify(settings[key]) === JSON.stringify(value)));
 
-  // The open editor: `{ node, settings, scene, panel, preview, overlay,
-  // dirty, committing, hash, stored }`. `stored` is the settings as last
-  // read or written, so an undo that changes only them is still seen
+  // Model edits stay in this session until applied to the layer
   let edit = null;
   const storedSettings = (node) => {
     try {
@@ -4638,52 +4636,20 @@
     }
   };
 
-  // The hash of the image an editor hid while the model was drawn over
-  // it, kept on the layer, so a copy made meanwhile, or the layer after an
-  // undo, shows it again once its editor opens
-  const HIDDEN = "3d-hidden";
-  const hiddenMark = (node) => {
-    try {
-      return node.getSharedPluginData(PLUGIN, HIDDEN);
-    } catch {
-      return "";
-    }
-  };
-  // The layers whose image was hidden, the last few, for an undo that
-  // hides it again once its editor's closed (see `tick`)
-  const hiddenOnce = new Set();
-  const markHidden = (node, hash) => {
-    try {
-      if (!node.removed && node.getSharedPluginData(PLUGIN, HIDDEN) !== hash) node.setSharedPluginData(PLUGIN, HIDDEN, hash);
-    } catch {}
-    if (!hash) return;
-    hiddenOnce.delete(node);
-    hiddenOnce.add(node);
-    if (hiddenOnce.size > 20) hiddenOnce.delete(hiddenOnce.values().next().value);
-  };
-  // Shows the image the editor hid, on a layer it isn't open on
+  // Recover baked fills hidden by older versions of the editor
   const unhide = (node) => {
     try {
-      const hash = node.getSharedPluginData(PLUGIN, HIDDEN);
+      const hash = node.getSharedPluginData(PLUGIN, "3d-hidden");
       if (!hash || !Array.isArray(node.fills)) return;
-      if (node.fills.some((paint) => paint.type === "IMAGE" && paint.imageHash === hash && paint.visible === false)) {
+      if (node.fills.some((paint) => (paint.type === "IMAGE" && paint.imageHash === hash && paint.visible === false))) {
         node.fills = node.fills.map((paint) => (paint.type === "IMAGE" && paint.imageHash === hash ? { ...paint, visible: true } : paint));
       }
-      node.setSharedPluginData(PLUGIN, HIDDEN, "");
-    } catch {}
-  };
-
-  const commitUndo = (figma) => {
-    try {
-      figma.commitUndo();
+      node.setSharedPluginData(PLUGIN, "3d-hidden", "");
     } catch {}
   };
 
   const ROOT = "data-ligma-3d";
-  // The layer whose editor is loading its model, so it's opened once
   let opening = null;
-  // The editor last closed while its image was being made
-  let closing = null;
   const layerAspectOf = (current) => {
     if (!current?.node || current.node.removed || !current.node.height) return 1;
     return Math.max(0.01, current.node.width / current.node.height);
@@ -4707,33 +4673,18 @@
       cameraView: st.view,
     };
   };
-  // `from` is the editor open before, on another layer, whose panel this one
-  // takes the place of
-  const open = async (node, from = null) => {
+  const open = async (node, trigger) => {
     const figma = api();
-    if (!figma || !state.on || opening) return;
-    let settings = settingsOf(node);
+    if (!figma || !state.on || opening || edit?.applying) return;
+    const settings = settingsOf(node);
     if (!settings) return;
-    // A copy of `from`'s layer made while it was being changed has the
-    // image from before, hidden, and takes the changes it was made with
-    const copied = !!from && !from.staged && settings.model === from.settings.model && hiddenMark(node) === settings.hash;
-    if (copied) settings = { ...structuredClone(from.settings), hash: settings.hash, size: settings.size };
-    // Read with them, so an undo while it loads is taken in once it's open
-    let stored = storedSettings(node);
     if (!STREAMS) return notify(figma, REASONS.streams);
     close();
+    unhide(node);
+    const stored = storedSettings(node);
     opening = node;
     let scene;
     try {
-      // Closed on it with an image still being made, it's read once that's
-      // kept or failed, so it opens with the model and settings kept
-      const before = closing;
-      if (before?.node === node && before.committing) {
-        while (before.committing) await before.committing;
-        settings = settingsOf(node);
-        stored = storedSettings(node);
-        if (!settings || node.removed) return;
-      }
       scene = await sceneOf(node, settings);
     } catch (error) {
       console.warn("Ligma 3D:", error);
@@ -4742,18 +4693,12 @@
     } finally {
       opening = null;
     }
-    // Turned off, or another layer picked, while it loaded. Another 3D layer
-    // picked has the editor in its place, as it would once open
-    if (!state.on || node.removed || selectedModel(figma) !== node) {
-      const next = state.on && selectedModel(figma);
-      if (next && next !== node) open(next, from);
+    if (!state.on || node.removed || selectedModel(figma) !== node || stored !== storedSettings(node)) {
+      release(scene);
       return;
     }
-    close();
-    stopLive(node.id);
-    const hidden = hiddenMark(node) === settings.hash;
-    const hasClips = !!scene.rig?.animations?.length;
-    if (hasClips && settings.animation >= scene.rig.animations.length) settings.animation = 0;
+    const clips = scene.rig?.animations ?? [];
+    if (settings.animation >= clips.length) settings.animation = clips.length ? 0 : -1;
     const initialAspect = node.removed || !node.height ? 1 : Math.max(0.01, node.width / node.height);
     edit = {
       node,
@@ -4764,36 +4709,17 @@
       dirty: false,
       committing: null,
       dragging: false,
-      timer: 0,
-      hidden,
-      mode: from?.mode,
-      previewPlaying: hasClips && settings.animation >= 0 && !!settings.animPlay,
+      trigger,
+      previewPlaying: !!clips[settings.animation]?.duration,
+      previewTime: settings.animTime,
       lastAnimTick: 0,
       draftCamera: pigmaView.createDraftSession
         ? pigmaView.createDraftSession(viewFromSettings(settings, initialAspect), {
             getAspect: () => layerAspectOf(edit),
-            onApply: (committedView) => {
-              const current = edit;
-              if (!current || current.node !== node) return;
-              const derived = pigmaView.cameraViewToAngles(committedView, layerAspectOf(current));
-              if (!derived) return;
-              change({
-                rx: derived.rx,
-                ry: derived.ry,
-                scale: derived.scale,
-                fov: clamp(derived.fov, 5, 120),
-                cameraView: committedView,
-              });
-              commit(current);
-            },
-            onCancel: () => {
-              if (!edit || edit.node !== node) return;
-              edit.syncCamera?.();
-              drawPreview();
-            },
             onChange: () => {
               if (!edit || edit.node !== node) return;
-              edit.syncCamera?.();
+              syncControls();
+              edit.syncActions?.();
               drawPreview();
             },
           })
@@ -4807,83 +4733,70 @@
       notify(figma, "无法打开 3D 编辑面板");
       return;
     }
-    if (from?.panel && edit.panel) for (const side of ["left", "top", "right"]) edit.panel.style[side] = from.panel.style[side];
-    if (copied) {
-      // Shown too, for the same reason as in `close`
-      showImage(edit);
-      commitUndo(figma);
-      edit.dirty = true;
-      showOverlay();
-      schedule();
-    } else {
-      showImage(edit);
-      if (edit.previewPlaying) showOverlay();
-    }
+    edit.closeButton.focus({ preventScroll: true });
     drawPreview();
   };
 
-  const close = () => {
+  const close = (restoreFocus = false) => {
     const current = edit;
-    if (!current) {
-      cleanupOrphanedOverlays();
-      return;
-    }
+    if (!current) return;
     edit = null;
-    current.previewPlaying = false;
-    clearTimeout(current.timer);
     clearTimeout(current.refineTimer);
     clearTimeout(current.presetTimer);
     cancelAnimationFrame(current.previewFrame);
-    // An image hidden under the model drawn over it is shown first, as its
-    // own undo step: Figma may have ended a step of its own with it hidden,
-    // as picking another layer or duplicating this one does, so undoing
-    // the new image lands on the old one rather than an empty layer
-    if (current.hidden) {
-      showImage(current);
-      const figma = api();
-      if (figma) commitUndo(figma);
+    current.resizeObserver?.disconnect();
+    if (!current.committing) release(current.scene);
+    closePicker(current);
+    current.unbindGestures?.();
+    current.panel?.remove();
+    if (restoreFocus && current.trigger?.isConnected) current.trigger.focus({ preventScroll: true });
+    syncLiveNow(api());
+  };
+
+  const applyEditor = async (current) => {
+    if (edit !== current || current.applying || current.draftCamera?.isValid() === false) return;
+    current.applying = true;
+    closePicker(current);
+    current.syncActions();
+    await current.fileQueue;
+    if (edit !== current) return;
+    const changed = current.dirty || current.draftCamera?.isDirty() || current.node.width !== current.settings.size?.[0] || current.node.height !== current.settings.size?.[1];
+    const made = !changed || await commit(current, previewSettingsOf(current));
+    if (edit !== current) return;
+    if (made) close(true);
+    else {
+      current.applying = false;
+      current.syncActions();
+      current.applyButton.focus({ preventScroll: true });
     }
-    if (current.dirty) commit(current);
-    // Else once its image is made
-    if (current.committing) closing = current;
-    else release(current.scene);
-    try { closePicker(current); } catch {}
-    try { current.unbindGestures?.(); } catch {}
-    try { current.panel?.remove(); } catch {}
-    current.panel = null;
-    hideOverlay(current, 0);
-    cleanupOrphanedOverlays();
-    if (!current.committing) syncLiveNow(api());
   };
 
   const change = (patch) => {
-    if (!edit) return;
     const current = edit;
+    if (!current) return;
+    const camera = current.draftCamera;
+    if (!("cameraView" in patch) && ["rx", "ry", "scale"].some((key) => key in patch) && (camera?.isOpen() || current.settings.cameraView)) {
+      const aspect = layerAspectOf(current);
+      const angles = { ...previewSettingsOf(current), ...patch };
+      const view = pigmaView.anglesToCameraView(angles.rx, angles.ry, angles.rz, angles.scale, angles.fov, aspect);
+      const target = angles.cameraView?.target ?? [0, 0, 0];
+      view.position = view.position.map((value, i) => value + target[i]);
+      view.target = target;
+      if (camera?.isOpen() && camera.isValid()) camera.update(view);
+      patch = { ...patch, cameraView: view };
+    }
     Object.assign(current.settings, patch);
+    if ("animTime" in patch) current.previewTime = patch.animTime;
     current.dirty = true;
-    current.failed = false;
-    // While it's moving, Enhanced casts fewer rays, as Eevee draws fewer
-    // samples while the view moves, and in full once it's still
     current.moved = performance.now();
     clearTimeout(current.refineTimer);
-    current.refineTimer = setTimeout(() => {
-      if (edit !== current) return;
-      drawPreview();
-      if (current.overlay) showOverlay();
-    }, QUICK_FOR + 30);
+    current.refineTimer = setTimeout(() => { if (edit === current) drawPreview(); }, QUICK_FOR + 30);
     syncControls();
     drawPreview();
-    showOverlay();
-    schedule();
+    if (["animation", "animSpeed", "animPlay", "animTime"].some((key) => key in patch)) syncLiveNow(api(), false);
   };
   const QUICK_FOR = 150;
-  const quick = (current) => !!current.previewPlaying || performance.now() - (current.moved ?? 0) < QUICK_FOR;
-  const schedule = () => {
-    const current = edit;
-    clearTimeout(current.timer);
-    if (current.dragging) return;
-    current.timer = setTimeout(() => commit(current), 450);
-  };
+  const quick = (current) => !!current.previewPlaying || current.dragging || performance.now() - (current.moved ?? 0) < QUICK_FOR;
 
   // The paint showing the model's image: the one last made, else the top
   // image
@@ -4891,52 +4804,19 @@
     const index = fills.findIndex((paint) => paint.type === "IMAGE" && paint.imageHash === hash);
     return index < 0 ? fills.findLastIndex((paint) => paint.type === "IMAGE") : index;
   };
-  // While the model's drawn over its layer, the image it was is hidden, so
-  // it doesn't show through around the model as it turns. It's shown again
-  // with the new image, in the same undo step
-  const setImageVisible = (current, visible) => {
-    const { node } = current;
-    try {
-      if (node.removed || !Array.isArray(node.fills)) return false;
-      const index = paintIndex(node.fills, current.hash);
-      if (index < 0 || (node.fills[index].visible !== false) !== visible) return false;
-      node.fills = node.fills.map((paint, i) => (i === index ? { ...paint, visible: !visible } : paint));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  // `hidden` only once the overlay hid it, so an image hidden in Figma
-  // stays hidden
-  const hideImage = (current) => {
-    if (current.hidden) return;
-    current.hidden = setImageVisible(current, true);
-    if (current.hidden) markHidden(current.node, current.hash);
-  };
-  const showImage = (current) => {
-    if (!current.hidden) return;
-    current.hidden = false;
-    setImageVisible(current, false);
-    markHidden(current.node, "");
-  };
-
-  // Makes the image again and puts it in the layer's fill in place of the
-  // last one, with what it was made with, as one undo step. Says whether
-  // the image was made
-  const commit = async (current) => {
-    if (current.committing) {
-      current.again = true;
-      return true;
-    }
+  // Bake and store the explicit draft, or rebake the saved view after a resize
+  const commit = async (current, view = current.settings) => {
     const figma = api();
     const { node } = current;
     if (!figma || node.removed) return false;
-    current.dirty = false;
-    let finished;
-    let made = false;
-    current.committing = new Promise((done) => (finished = done));
+    const stored = storedSettings(node);
+    if (current.stored !== undefined && current.stored !== stored) {
+      notify(figma, "图层已更改，请重新打开 3D 编辑");
+      return false;
+    }
+    current.committing = true;
     try {
-      const settings = { ...current.settings };
+      const settings = { ...view };
       const { staged, scene } = current;
       // With `fit`, the layer takes the scale, around its middle
       const grow = fitGrowth(settings);
@@ -4946,11 +4826,9 @@
       const png = await renderer.png(scene, settings, ...imageSize(width, height, settings.resolution));
       if (node.removed) return false;
       if (!png) throw new Error("No image");
-      // Resized while it was drawn: made again for the new size, rather
-      // than putting the layer back to the old one
-      if (node.width !== before || node.height !== beforeHeight) {
-        current.again = true;
-        return true;
+      if (node.width !== before || node.height !== beforeHeight || stored !== storedSettings(node)) {
+        notify(figma, "图层已更改，请重新打开 3D 编辑");
+        return false;
       }
       const hash = figma.createImage(png).hash;
       delete settings.hash;
@@ -4975,86 +4853,29 @@
           [b, d, y - (b * dw + d * dh) / 2],
         ];
       }
-      current.settings.fitScale = settings.fitScale;
       const fills = Array.isArray(node.fills) ? node.fills.map((paint) => ({ ...paint })) : [];
       const index = paintIndex(fills, current.hash);
-      // Still hidden while it's being changed again, so the image doesn't
-      // flash up under the model drawn over it
-      const busy = current.dirty || current.dragging;
-      // Hidden in Figma, not by the overlay, it stays hidden. An image other
-      // than the one last made, hidden, is one the overlay hid whose new
-      // image never reached the file, so it's shown again
-      const leftover = index >= 0 && fills[index].imageHash !== current.hash;
-      const shown = index >= 0 && (current.hidden || leftover || fills[index].visible !== false);
       if (index < 0) fills.push({ type: "IMAGE", imageHash: hash, scaleMode: "FILL" });
-      else fills[index] = { ...fills[index], imageHash: hash, visible: shown && !busy };
+      else fills[index] = { ...fills[index], imageHash: hash };
       node.fills = fills;
-      current.hidden = busy && shown;
-      markHidden(node, current.hidden ? hash : "");
       node.setSharedPluginData(PLUGIN, SETTINGS, written);
-      current.stored = written;
-      if (current.staged === staged) current.staged = null;
-      current.hash = hash;
-      current.settings.hash = hash;
-      current.settings.size = [width, height];
       figma.commitUndo();
-      // Its files kept, the scene read with them is the layer's from now on
-      if (staged) remember(sceneKey(node, current.settings), scene);
-      made = true;
-      current.failed = false;
+      if (staged) {
+        remember(sceneKey(node, settings), scene);
+        stopLive(node.id);
+      }
+      return true;
     } catch (error) {
       console.warn("Ligma 3D:", error);
       notify(figma, error instanceof ModelError ? REASONS[error.message] : "无法更新模型图像");
-      // Still to be made while its editor's open, so the panel doesn't
-      // claim it was and closing tries again. Not made again on its own
-      // until something changes
-      if (current === edit) current.dirty = true;
-      current.failed = true;
+      return false;
     } finally {
-      current.committing = null;
-      finished();
-      if (!current.dirty && !current.again) showImage(current);
-      hideOverlay(current, current === edit ? 2500 : 0);
-      if (current === edit) syncControls();
-      if (current.again) {
-        current.again = false;
-        commit(current);
-      } else if (current !== edit) {
-        // Closed with files it couldn't save, the model's read again from
-        // what was
-        const key = sceneKey(node, current.settings);
-        if (current.staged && scenes.get(key) === current.scene) scenes.delete(key);
-        release(current.scene);
-      }
-      if (closing === current && !current.committing) {
-        closing = null;
-        syncLiveNow(api());
-      }
+      current.committing = false;
+      if (current !== edit) release(current.scene);
     }
-    return made;
   };
 
-  // While a control moves, the model is drawn over its layer on the canvas,
-  // until its image is made
-  const showOverlay = () => {
-    const current = edit;
-    const canvas = mainCanvas();
-    if (!current || !canvas) return;
-    clearTimeout(current.overlayTimer);
-    if (!current.overlay) {
-      const layer = document.createElement("div");
-      layer.setAttribute(ROOT, "overlay");
-      const picture = layer.appendChild(document.createElement("canvas"));
-      picture.style.setProperty("background", "none", "important");
-      canvas.after(layer);
-      current.overlay = { layer, picture, canvas, frame: 0 };
-    }
-    const overlay = current.overlay;
-    cancelAnimationFrame(overlay.frame);
-    overlay.frame = requestAnimationFrame(() => placeOverlay(current));
-  };
-  // Shared offscreen scratch canvas so `putImageData` output can be composited
-  // with `source-atop` against cached upper-layer occluders
+  // Reuse a scratch canvas when the renderer returns pixels instead of a GPU surface
   let overlayScratch = null;
   const getOverlayScratch = (width, height) => {
     if (!overlayScratch) {
@@ -5117,295 +4938,6 @@
       return null;
     }
   };
-  // Collects visible Figma layers overlapping `node` both BELOW (`below`) and
-  // ABOVE (`above`) it in Figma's exact bottom-to-top paint order, plus
-  // ancestor frames whose own fills paint behind `node`
-  const collectLayers = (node, grow = 1) => {
-    const below = [];
-    const above = [];
-    const ancestors = [];
-    const targetBox = nodeWorldBounds(node, grow);
-    if (!targetBox) return { below, above, ancestors };
-    try {
-      const chain = [];
-      for (let cur = node; cur && cur.parent && cur.parent.type !== "DOCUMENT"; cur = cur.parent) {
-        chain.push({ cur, parent: cur.parent });
-        if (cur.parent.type === "PAGE") break;
-      }
-      // Top-down for ancestor fills and below siblings so paint order is bottom-to-top
-      for (let step = chain.length - 1; step >= 0; step--) {
-        const { cur, parent } = chain[step];
-        const parentClip = parent.clipsContent && parent.absoluteBoundingBox ? intersectRect(ancestorClipRect(parent), parent.absoluteBoundingBox) : ancestorClipRect(parent);
-        if (parent.type !== "PAGE" && parent.absoluteBoundingBox && Array.isArray(parent.fills) && parent.fills.some((f) => f.visible !== false)) {
-          ancestors.push({ node: parent, box: parent.absoluteBoundingBox, clip: ancestorClipRect(parent) });
-        }
-        const children = parent.children;
-        if (!Array.isArray(children)) continue;
-        const idx = children.indexOf(cur);
-        if (idx < 0) continue;
-        for (let i = 0; i < idx; i++) {
-          const sib = children[i];
-          if (!sib || sib.removed || sib.visible === false || sib.opacity === 0) continue;
-          const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
-          if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
-          if (!rectsOverlap(rBox, targetBox)) continue;
-          below.push({ node: sib, rBox, clip: parentClip });
-        }
-      }
-      // Bottom-up for above siblings so paint order is bottom-to-top
-      for (let step = 0; step < chain.length; step++) {
-        const { cur, parent } = chain[step];
-        const children = parent.children;
-        if (!Array.isArray(children)) continue;
-        const idx = children.indexOf(cur);
-        if (idx < 0) continue;
-        const parentClip = parent.clipsContent && parent.absoluteBoundingBox ? intersectRect(ancestorClipRect(parent), parent.absoluteBoundingBox) : ancestorClipRect(parent);
-        for (let i = idx + 1; i < children.length; i++) {
-          const sib = children[i];
-          if (!sib || sib.removed || sib.visible === false || sib.opacity === 0) continue;
-          if (livePlayers.has(sib.id)) continue;
-          const rBox = sib.absoluteRenderBounds ?? sib.absoluteBoundingBox;
-          if (!rBox || rBox.width <= 0 || rBox.height <= 0) continue;
-          if (!rectsOverlap(rBox, targetBox)) continue;
-          above.push({ node: sib, rBox, clip: parentClip });
-        }
-      }
-    } catch {}
-    return { below, above, ancestors };
-  };
-  const collectOccluders = (node, grow = 1) => collectLayers(node, grow).above;
-  const pageBackgroundCss = (figma) => {
-    try {
-      const bgs = figma?.currentPage?.backgrounds;
-      if (Array.isArray(bgs)) {
-        const solid = bgs.find((p) => p.visible !== false && p.type === "SOLID" && p.color);
-        if (solid) {
-          const { r, g, b } = solid.color;
-          const a = solid.opacity ?? 1;
-          return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
-        }
-      }
-    } catch {}
-    return "#f5f5f5";
-  };
-  const paintAncestorFills = async (ctx, figma, ancestors) => {
-    for (const { node, box, clip } of ancestors) {
-      const fills = node.fills;
-      if (!Array.isArray(fills)) continue;
-      ctx.save();
-      if (clip) {
-        ctx.beginPath();
-        ctx.rect(clip.x, clip.y, clip.width, clip.height);
-        ctx.clip();
-      }
-      ctx.beginPath();
-      ctx.rect(box.x, box.y, box.width, box.height);
-      ctx.clip();
-      const baseAlpha = node.opacity ?? 1;
-      for (const paint of fills) {
-        if (paint.visible === false) continue;
-        const alpha = baseAlpha * (paint.opacity ?? 1);
-        if (alpha <= 0) continue;
-        if (paint.type === "SOLID" && paint.color) {
-          const { r, g, b } = paint.color;
-          ctx.fillStyle = `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
-          ctx.fillRect(box.x, box.y, box.width, box.height);
-        } else if (paint.type === "IMAGE" && paint.imageHash && figma?.getImageByHash) {
-          try {
-            const bytes = await figma.getImageByHash(paint.imageHash)?.getBytesAsync();
-            const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
-            if (img) {
-              ctx.globalAlpha = alpha;
-              ctx.drawImage(img, box.x, box.y, box.width, box.height);
-              ctx.globalAlpha = 1;
-              try { img.close?.(); } catch {}
-            }
-          } catch {}
-        }
-      }
-      ctx.restore();
-    }
-  };
-  let selectionChangeRev = 0;
-  let lastSelectionKey = "";
-  const layerSignature = (node, settings, layers, width, height, needBg) => {
-    const [[a, c, e], [b, d, f]] = node.absoluteTransform;
-    const grow = fitGrowth(settings);
-    const parts = [
-      selectionChangeRev,
-      needBg ? "bg" : "fg",
-      a.toFixed(3), b.toFixed(3), c.toFixed(3), d.toFixed(3), e.toFixed(1), f.toFixed(1),
-      node.width.toFixed(1), node.height.toFixed(1), grow.toFixed(3),
-      Math.max(1, Math.round(width / 64)), Math.max(1, Math.round(height / 64)),
-    ];
-    if (needBg) {
-      for (const { node: anc, box } of layers.ancestors) {
-        parts.push(`A:${anc.id}:${(anc.opacity ?? 1).toFixed(2)}:${box.x.toFixed(1)},${box.y.toFixed(1)},${box.width.toFixed(1)},${box.height.toFixed(1)}`);
-      }
-      for (const { node: bNode, rBox } of layers.below) {
-        parts.push(`B:${bNode.id}:${(bNode.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
-      }
-    }
-    for (const { node: occ, rBox } of layers.above) {
-      parts.push(`F:${occ.id}:${(occ.opacity ?? 1).toFixed(2)}:${rBox.x.toFixed(1)},${rBox.y.toFixed(1)},${rBox.width.toFixed(1)},${rBox.height.toFixed(1)}`);
-    }
-    return parts.join("|");
-  };
-  // World-space -> overlay picture pixel-space 2x3 affine matrix for `fgCtx.setTransform`
-  const worldToOverlayMatrix = (node, grow, picW, picH) => {
-    const [[a, c, e], [b, d, f]] = node.absoluteTransform;
-    const det = a * d - b * c;
-    if (Math.abs(det) < 1e-8) return null;
-    const boxW = node.width * grow;
-    const boxH = node.height * grow;
-    if (boxW <= 0 || boxH <= 0) return null;
-    const ox = (node.width - boxW) / 2;
-    const oy = (node.height - boxH) / 2;
-    const sx = picW / (boxW * det);
-    const sy = picH / (boxH * det);
-    return [
-      d * sx,
-      -b * sy,
-      -c * sx,
-      a * sy,
-      ((-d * e + c * f) / det - ox) * (picW / boxW),
-      ((b * e - a * f) / det - oy) * (picH / boxH),
-    ];
-  };
-  const refreshOverlayLayers = (target, width, height, needBg = false) => {
-    const overlay = target?.overlay;
-    if (!overlay || !target.node || target.node.removed) return;
-    let layers;
-    let sig;
-    try {
-      const grow = fitGrowth(target.settings);
-      layers = collectLayers(target.node, grow);
-      if (!needBg && !layers.above.length) {
-        overlay.bgCanvas = null;
-        overlay.fgCanvas = null;
-        overlay.fgSig = "";
-        overlay.layersReady = true;
-        return;
-      }
-      sig = layerSignature(target.node, target.settings, layers, width, height, needBg);
-    } catch {
-      return;
-    }
-    if (overlay.fgSig === sig || overlay.fgPending === sig) return;
-    overlay.fgPending = sig;
-    const grow = fitGrowth(target.settings);
-    const boxW = target.node.width * grow;
-    const boxH = target.node.height * grow;
-    const pxPerWorld = Math.max(width / Math.max(1, boxW), height / Math.max(1, boxH));
-    const gen = (overlay.fgGen = (overlay.fgGen ?? 0) + 1);
-    const exportList = async (list) => {
-      const rendered = [];
-      for (const item of list) {
-        if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return null;
-        const maxSide = Math.max(item.rBox.width, item.rBox.height, 1);
-        const exportScale = clamp(Math.min(pxPerWorld, 2048 / maxSide), 0.25, 2);
-        try {
-          const bytes = await item.node.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: exportScale } });
-          if (overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return null;
-          const img = bytes?.length ? await bitmap(bytes, "image/png") : null;
-          if (img) rendered.push({ img, rBox: item.rBox, clip: item.clip });
-        } catch {}
-      }
-      return rendered;
-    };
-    (async () => {
-      const figma = api();
-      const [belowImgs, aboveImgs] = await Promise.all([
-        needBg ? exportList(layers.below) : Promise.resolve([]),
-        layers.above.length ? exportList(layers.above) : Promise.resolve([]),
-      ]);
-      if (!belowImgs || !aboveImgs || overlay.fgGen !== gen || target.node.removed || !overlay.layer.isConnected) return;
-      const mat = worldToOverlayMatrix(target.node, grow, width, height);
-      if (!mat) return;
-      let bg = null;
-      if (needBg) {
-        bg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
-        const bctx = bg.getContext("2d");
-        bctx.fillStyle = pageBackgroundCss(figma);
-        bctx.fillRect(0, 0, width, height);
-        bctx.setTransform(...mat);
-        await paintAncestorFills(bctx, figma, layers.ancestors);
-        for (const { img, rBox, clip } of belowImgs) {
-          bctx.save();
-          if (clip) {
-            bctx.beginPath();
-            bctx.rect(clip.x, clip.y, clip.width, clip.height);
-            bctx.clip();
-          }
-          bctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
-          bctx.restore();
-          try { img.close?.(); } catch {}
-        }
-        bctx.setTransform(1, 0, 0, 1, 0, 0);
-      }
-      let fg = null;
-      if (aboveImgs.length) {
-        fg = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : Object.assign(document.createElement("canvas"), { width, height });
-        const fctx = fg.getContext("2d");
-        fctx.setTransform(...mat);
-        for (const { img, rBox, clip } of aboveImgs) {
-          fctx.save();
-          if (clip) {
-            fctx.beginPath();
-            fctx.rect(clip.x, clip.y, clip.width, clip.height);
-            fctx.clip();
-          }
-          fctx.drawImage(img, rBox.x, rBox.y, rBox.width, rBox.height);
-          fctx.restore();
-          try { img.close?.(); } catch {}
-        }
-        fctx.setTransform(1, 0, 0, 1, 0, 0);
-      }
-      overlay.bgCanvas = bg;
-      overlay.fgCanvas = fg;
-      overlay.fgSig = sig;
-      overlay.fgPending = "";
-      overlay.layersReady = true;
-      // Repaint once immediately when the layer isn't already repainting at 30fps
-      if (target === edit && !target.previewPlaying && target.overlay === overlay) placeOverlay(target);
-    })().catch(() => {
-      if (overlay.fgPending === sig) overlay.fgPending = "";
-    });
-  };
-  const paintOverlayFrame = (target, drawn, width, height, needBg = false) => {
-    const overlay = target.overlay;
-    // While it plays, the layers around it are read again only now and
-    // then, as reading them through Figma's API every frame is slow
-    const size = `${width}x${height}`;
-    const now = performance.now();
-    const playing = needBg || !!target.previewPlaying;
-    if (!playing || overlay.layersSize !== size || now - (overlay.layersAt ?? 0) > 600) {
-      overlay.layersSize = size;
-      overlay.layersAt = now;
-      refreshOverlayLayers(target, width, height, needBg);
-    }
-    // In non-mutating live canvas mode, wait for bgCanvas so the underlying static frame never ghosts
-    if (needBg && !overlay.layersReady) return false;
-    const { picture } = overlay;
-    if (picture.width !== width || picture.height !== height) Object.assign(picture, { width, height });
-    const ctx = (overlay.context ??= picture.getContext("2d"));
-    ctx.globalCompositeOperation = "source-over";
-    ctx.clearRect(0, 0, width, height);
-    if (needBg && overlay.bgCanvas) {
-      ctx.drawImage(overlay.bgCanvas, 0, 0, width, height);
-      paintDrawn(ctx, drawn);
-      if (overlay.fgCanvas) ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
-    } else {
-      paintDrawn(ctx, drawn);
-      if (overlay.fgCanvas) {
-        ctx.globalCompositeOperation = "source-atop";
-        ctx.drawImage(overlay.fgCanvas, 0, 0, width, height);
-        ctx.globalCompositeOperation = "source-over";
-      }
-    }
-    return true;
-  };
-
   // Where the layer is on screen, and so where the picture goes. Done
   // every frame the view moves, without drawing the model again, so the
   // picture stays on the layer as the canvas pans and zooms
@@ -5483,71 +5015,8 @@
       return null;
     }
   };
-  // Draws the model into the picture, at the size the layer is on screen
-  const placeOverlay = (current) => {
-    const overlay = current.overlay;
-    const box = positionOverlay(current);
-    if (!box || !box.visible) return;
-    // Smaller while it's moving or playing, as it's drawn every frame
-    const moving = quick(current);
-    const [width, height] = frameSize(box, current.previewPlaying ? 768 : moving ? 1024 : 2048, 64);
-    const drawn = renderer.draw(current.scene, current.settings, width, height, 1, { quick: moving, direct: true });
-    if (!drawn) return;
-    // During live preview playback (when not dragging/committing), use non-mutating
-    // 3-layer compositing so web/other viewers always keep seeing the static frame
-    const nonMutating = current.previewPlaying && !current.dirty && !current.dragging;
-    paintOverlayFrame(current, drawn, width, height, nonMutating);
-    overlay.pixels = box.pixels;
-    if (current.dirty || current.dragging) hideImage(current);
-  };
-  const cleanupOrphanedOverlays = () => {
-    const owned = new Set();
-    if (edit?.overlay?.layer) owned.add(edit.overlay.layer);
-    if (closing?.overlay?.layer) owned.add(closing.overlay.layer);
-    for (const player of livePlayers.values()) {
-      if (player.overlay?.layer) owned.add(player.overlay.layer);
-    }
-    for (const el of document.querySelectorAll(`[${ROOT}="overlay"]`)) {
-      if (!owned.has(el)) el.remove();
-    }
-  };
-  const hideOverlay = (current, delay) => {
-    if (!current.overlay) return;
-    clearTimeout(current.overlayTimer);
-    const removeNow = () => {
-      // Still ahead of the image: looked at again shortly, so it's never
-      // left on the canvas once its editor's gone
-      const open = current === edit;
-      if (current.committing || (open && (current.dirty || current.dragging || current.previewPlaying))) {
-        hideOverlay(current, 300);
-        return;
-      }
-      clearTimeout(current.overlay?.sharpen);
-      cancelAnimationFrame(current.overlay?.frame);
-      try { current.overlay?.layer?.remove(); } catch {}
-      current.overlay = null;
-      cleanupOrphanedOverlays();
-    };
-    if (delay <= 0 && !current.committing && current !== edit) {
-      removeNow();
-      return;
-    }
-    // The new image takes a moment to load in, so the overlay stays until
-    // it has
-    current.overlayTimer = setTimeout(removeNow, delay);
-  };
-  // A press let go anywhere ends a drag, as a slider pressed without moving
-  // never says it changed
   for (const type of ["pointerup", "pointercancel"]) {
-    addEventListener(
-      type,
-      () => {
-        if (!edit?.dragging) return;
-        edit.dragging = false;
-        if (edit.dirty) schedule();
-      },
-      true,
-    );
+    addEventListener(type, () => { if (edit) edit.dragging = false; }, true);
   }
 
   const drawPreview = () => {
@@ -5570,7 +5039,7 @@
       }
       const [pixelWidth, pixelHeight] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
       if (preview.width !== pixelWidth || preview.height !== pixelHeight) Object.assign(preview, { width: pixelWidth, height: pixelHeight });
-      const viewSettings = previewSettingsOf(current);
+      const viewSettings = { ...previewSettingsOf(current), animTime: current.previewTime };
       const drawn = renderer.draw(current.scene, viewSettings, width * ratio, height * ratio, 1, { quick: quick(current), direct: true });
       const context = preview.getContext("2d");
       // Without a new picture, the last one stays rather than a blank
@@ -5664,7 +5133,7 @@
   // name, or "*" for the whole model) in place of any picked before for it,
   // or none without a file
   const slug = (key) => (key === "*" ? "all" : key.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "material");
-  const setTexture = async (current, key, file) => {
+  const setTexture = (current, key, file) => queueFiles(current, async () => {
     let bytes = null;
     let image = null;
     if (file) {
@@ -5677,36 +5146,47 @@
         return;
       }
     }
-    await queueFiles(current, async () => {
-      const textures = { ...current.settings.textures };
-      const before = textures[key];
-      delete textures[key];
-      let name = "";
-      const kept = await rewriteFiles(current, (files) => {
-        if (before && !Object.values(textures).includes(before)) files.delete(before);
-        if (!file) return;
-        // Numbered when it's taken, as two materials' names can make the
-        // same slug, or two files picked have the same name
-        const base = `texture-${slug(key)}-${baseName(file.name)}`;
-        const dot = base.lastIndexOf(".");
-        const [stem, ext] = dot > 0 ? [base.slice(0, dot), base.slice(dot)] : [base, ""];
-        name = base;
-        for (let n = 2; files.has(name); n++) name = `${stem} (${n})${ext}`;
-        files.set(name, bytes);
-      });
-      if (!kept || edit !== current) return;
-      current.staged = kept.packed;
-      if (name) {
-        textures[key] = name;
-        current.scene.picked.set(key, { name, bitmap: image });
-      } else current.scene.picked.delete(key);
-      change({ textures });
+    const textures = { ...current.settings.textures };
+    const before = textures[key];
+    delete textures[key];
+    let name = "";
+    const kept = await rewriteFiles(current, (files) => {
+      if (before && !Object.values(textures).includes(before)) files.delete(before);
+      if (!file) return;
+      // Numbered when it's taken, as two materials' names can make the
+      // same slug, or two files picked have the same name
+      const base = `texture-${slug(key)}-${baseName(file.name)}`;
+      const dot = base.lastIndexOf(".");
+      const [stem, ext] = dot > 0 ? [base.slice(0, dot), base.slice(dot)] : [base, ""];
+      name = base;
+      for (let n = 2; files.has(name); n++) name = `${stem} (${n})${ext}`;
+      files.set(name, bytes);
     });
-  };
+    if (!kept || edit !== current) {
+      image?.close?.();
+      return;
+    }
+    if (!current.staged) {
+      // A draft must not change the cached scene used by canvas playback
+      const scene = current.scene;
+      current.scene = {
+        ...scene,
+        picked: new Map(scene.picked),
+        meshes: scene.meshes.map((mesh) => mesh.anim ? { ...mesh, positions: mesh.positions.slice(), normals: mesh.normals.slice() } : mesh),
+      };
+      release(scene);
+    }
+    current.staged = kept.packed;
+    if (name) {
+      textures[key] = name;
+      current.scene.picked.set(key, { name, bitmap: image });
+    } else current.scene.picked.delete(key);
+    change({ textures });
+  });
 
   // An .mtl and textures, or a glTF's .bin and images, picked or dropped
   // after the model, kept with it, and the model read again with them
-  const addFiles = async (current, list) => {
+  const addFiles = (current, list) => queueFiles(current, async () => {
     const added = [];
     try {
       for (const file of list) {
@@ -5719,36 +5199,35 @@
       return;
     }
     if (!added.length) return;
-    await queueFiles(current, async () => {
-      const kept = await rewriteFiles(
-        current,
-        (files) => {
-          for (const [name, bytes] of added) files.set(name, bytes);
-        },
-        async (main, files) => {
-          try {
-            return (await parse(main, files)).scene;
-          } catch (error) {
-            console.warn("Ligma 3D:", error);
-            notify(api(), "无法使用这些文件读取模型");
-            return null;
-          }
-        },
-      );
-      if (!kept || edit !== current) return;
-      current.staged = kept.packed;
-      const scene = kept.checked;
-      scene.picked = new Map(current.scene.picked);
-      // The editor's alone until its image is made with it and its files
-      // are kept. The one before is let go of, unless it's the one kept
-      const before = current.scene;
-      current.scene = scene;
-      release(before);
-      buildMaterials(current);
-      change({});
-      notify(api(), `已添加 ${added.length} 个文件`, 2000);
-    });
-  };
+    const kept = await rewriteFiles(
+      current,
+      (files) => {
+        for (const [name, bytes] of added) files.set(name, bytes);
+      },
+      async (main, files) => {
+        try {
+          return (await parse(main, files)).scene;
+        } catch (error) {
+          console.warn("Ligma 3D:", error);
+          notify(api(), "无法使用这些文件读取模型");
+          return null;
+        }
+      },
+    );
+    if (!kept || edit !== current) return;
+    current.staged = kept.packed;
+    const scene = kept.checked;
+    scene.picked = new Map(current.scene.picked);
+    // The editor's alone until its image is made with it and its files
+    // are kept. The one before is let go of, unless it's the one kept
+    const before = current.scene;
+    current.scene = scene;
+    release(before);
+    buildMaterials(current);
+    buildAnimation(current);
+    change({});
+    notify(api(), `已添加 ${added.length} 个文件`, 2000);
+  });
 
   // The model's materials, at the top of the list, each a row drawn as one
   // of Figma's Fill section: a swatch, its name and texture, and buttons to
@@ -5917,7 +5396,6 @@
         current.previewPlaying = true;
         current.lastAnimTick = performance.now();
         change({ animation: next, animTime: 0 });
-        showOverlay();
       }
     });
 
@@ -5933,15 +5411,8 @@
       if (current.settings.animation < 0) return;
       current.previewPlaying = !current.previewPlaying;
       current.lastAnimTick = performance.now();
-      current.syncAnimation?.();
-      if (current.previewPlaying) {
-        showOverlay();
-      } else {
-        current.dirty = true;
-        drawPreview();
-        showOverlay();
-        schedule();
-      }
+      if (current.previewPlaying) current.syncAnimation?.();
+      else change({ animTime: current.previewTime });
     });
     range.addEventListener("pointerdown", () => {
       current.dragging = true;
@@ -5953,10 +5424,6 @@
     range.addEventListener("input", () => {
       const t = Math.max(0, parseFloat(range.value) || 0);
       change({ animTime: t });
-    });
-    range.addEventListener("change", () => {
-      current.dragging = false;
-      schedule();
     });
 
     const speedRow = box.appendChild(document.createElement("div"));
@@ -5978,23 +5445,15 @@
 
     const liveRow = box.appendChild(document.createElement("label"));
     liveRow.className = "row toggle";
-    liveRow.title = "关闭编辑面板后仍在 Pigma 画布上动态播放（导出或他人查看时为当前定格帧）";
+    liveRow.title = "仅在 Pigma 的画布上播放，导出时保留定格帧";
     const liveBox = liveRow.appendChild(Object.assign(document.createElement("input"), { type: "checkbox" }));
     liveRow.append("画布实时播放");
     liveBox.addEventListener("change", () => {
-      const on = liveBox.checked;
-      if (on) {
-        current.previewPlaying = true;
-        current.lastAnimTick = performance.now();
-        if (current.settings.animation < 0 && anims.length > 0) {
-          change({ animation: 0, animTime: 0, animPlay: true });
-        } else {
-          change({ animPlay: true });
-        }
-        showOverlay();
-      } else {
-        change({ animPlay: false });
-      }
+      if (liveBox.checked && current.settings.animation < 0) {
+        current.previewPlaying = !!anims[0].duration;
+        current.lastAnimTick = 0;
+        change({ animation: 0, animTime: 0, animPlay: true });
+      } else change({ animPlay: liveBox.checked });
     });
 
     current.syncAnimation = () => {
@@ -6007,7 +5466,7 @@
       liveBox.checked = !!current.settings.animPlay;
       if (!valid) return;
       const dur = Math.max(0.01, anims[idx].duration || 0);
-      const t = clamp(current.settings.animTime ?? 0, 0, dur);
+      const t = clamp(current.previewTime, 0, dur);
       range.max = String(dur);
       if (document.activeElement !== range) range.value = String(t);
       timeText.textContent = `${t.toFixed(1)}/${dur.toFixed(1)}s`;
@@ -6083,7 +5542,7 @@
     const panel = document.createElement("div");
     panel.setAttribute(ROOT, "panel");
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "3D 模型");
+    panel.setAttribute("aria-label", "编辑 3D 模型");
     const head = panel.appendChild(document.createElement("div"));
     head.className = "head";
     const headMark = head.appendChild(document.createElement("span"));
@@ -6091,16 +5550,21 @@
     headMark.innerHTML = ICONS.layer;
     const title = head.appendChild(document.createElement("div"));
     title.className = "title";
-    title.textContent = "3D 模型";
+    title.textContent = "编辑 3D 模型";
     const file = head.appendChild(document.createElement("div"));
     file.className = "file";
     file.textContent = current.settings.file ?? "";
-    file.title = current.settings.file ?? "";
-    const closeButton = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "关闭", innerHTML: ICONS.close }));
-    closeButton.setAttribute("aria-label", "关闭");
-    closeButton.addEventListener("click", () => close());
+    file.title = file.textContent;
+    const closeButton = head.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: "取消并关闭", innerHTML: ICONS.close }));
+    closeButton.setAttribute("aria-label", closeButton.title);
+    closeButton.addEventListener("click", () => close(true));
+    current.closeButton = closeButton;
 
-    const stage = panel.appendChild(document.createElement("div"));
+    const workspace = panel.appendChild(document.createElement("div"));
+    workspace.className = "workspace";
+    const viewport = workspace.appendChild(document.createElement("div"));
+    viewport.className = "viewport";
+    const stage = viewport.appendChild(document.createElement("div"));
     stage.className = "stage";
     current.mode ??= "object";
     current.light ??= 0;
@@ -6111,9 +5575,9 @@
     const gizmo = stage.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "svg"));
     gizmo.setAttribute("class", "gizmo");
     current.gizmo = gizmo;
-    // Object or Lights: what dragging in the preview moves, and which
-    // controls show
-    const modes = stage.appendChild(document.createElement("div"));
+    const inspector = workspace.appendChild(document.createElement("div"));
+    inspector.className = "inspector";
+    const modes = inspector.appendChild(document.createElement("div"));
     modes.className = "modes";
     modes.setAttribute("role", "radiogroup");
     modes.setAttribute("aria-label", "编辑模式");
@@ -6161,8 +5625,6 @@
         change({ rx: DEFAULTS.rx, ry: DEFAULTS.ry, rz: DEFAULTS.rz, scale: DEFAULTS.scale, fov: DEFAULTS.fov });
       }
     });
-    // Larger, in the middle of the screen, for finer control over the
-    // model and its lights
     const expand = stageActions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon stage-btn expand" }));
     expand.addEventListener("click", () => setExpanded(current, !current.expanded));
     current.expandButton = expand;
@@ -6201,13 +5663,12 @@
         lamp.removeEventListener("pointercancel", up);
         stage.classList.remove("lighting");
         current.dragging = false;
-        if (current.dirty) schedule();
       };
       lamp.addEventListener("pointermove", move);
       lamp.addEventListener("pointerup", up);
       lamp.addEventListener("pointercancel", up);
     });
-    const hint = panel.appendChild(document.createElement("div"));
+    const hint = viewport.appendChild(document.createElement("div"));
     hint.className = "hint";
     current.hint = hint;
 
@@ -6226,36 +5687,31 @@
         },
         onOrbit: (dx, dy, event) => {
           if (event.altKey) {
-            const s = current.settings;
+            const s = previewSettingsOf(current);
             const now = multiply(rotation("z", s.rz), multiply(rotation("x", s.rx), rotation("y", s.ry)));
             const rollDx = event.clientX - lastRollX;
             lastRollX = event.clientX;
             change(eulerOf(multiply(rotation("z", -rollDx * 0.5), now)));
             return;
           }
-          const s = current.settings;
+          const s = previewSettingsOf(current);
           const now = multiply(rotation("z", s.rz), multiply(rotation("x", s.rx), rotation("y", s.ry)));
           const by = multiply(rotation("y", dx * 0.5), rotation("x", dy * 0.5));
-          const next = eulerOf(multiply(by, now));
-          change(next);
-          if (!current.draftCamera.isOpen()) {
-            current.draftCamera.setBaseline(pigmaView.anglesToCameraView(next.rx, next.ry, next.rz, s.scale, s.fov, layerAspectOf(current)), { silent: true });
-          }
+          change(eulerOf(multiply(by, now)));
         },
         onPan: (dx, dy, height) => {
           const aspect = layerAspectOf(current);
           if (!current.draftCamera.isOpen()) {
             current.draftCamera.open(viewFromSettings(current.settings, aspect));
           }
-          current.draftCamera.pan(dx, dy, height, aspect);
+          current.draftCamera.pan(dx, dy, current.view?.height ?? height, aspect);
         },
         onZoom: (deltaY) => {
           if (current.mode === "lights") zoomLights(current, Math.exp(-deltaY * 0.002));
-          else change({ scale: clamp(Math.round(current.settings.scale * Math.exp(-deltaY * 0.002)), 10, 400) });
+          else change({ scale: clamp(Math.round(previewSettingsOf(current).scale * Math.exp(-deltaY * 0.002)), 10, 400) });
         },
         onGestureEnd: () => {
           current.dragging = false;
-          if (current.dirty) schedule();
         },
       });
     } else {
@@ -6278,7 +5734,6 @@
           preview.removeEventListener("pointerup", up);
           preview.removeEventListener("pointercancel", up);
           current.dragging = false;
-          if (current.dirty) schedule();
         };
         preview.addEventListener("pointermove", move);
         preview.addEventListener("pointerup", up);
@@ -6312,7 +5767,7 @@
       }
       if (current.mode !== "object") return;
       const by = event.shiftKey ? 15 : 5;
-      const s = current.settings;
+      const s = previewSettingsOf(current);
       const turns = { ArrowLeft: [0, -by], ArrowRight: [0, by], ArrowUp: [-by, 0], ArrowDown: [by, 0] };
       if (turns[event.key]) {
         const [dx, dy] = turns[event.key];
@@ -6325,7 +5780,8 @@
       event.preventDefault();
     });
 
-    const scroller = panel.appendChild(document.createElement("div"));
+    const scroller = inspector.appendChild(document.createElement("div"));
+    current.scroller = scroller;
     scroller.className = "controls";
     current.fields = [];
     const boxes = { object: scroller.appendChild(document.createElement("div")), lights: scroller.appendChild(document.createElement("div")) };
@@ -6335,44 +5791,27 @@
     buildAnimation(current);
     if (pigmaView.buildCameraSection && current.draftCamera) {
       const cameraUI = pigmaView.buildCameraSection({
-        onAutoFrame: () => {
-          const aspect = layerAspectOf(current);
-          const bounds = { center: [0, 0, 0], radius: 1 };
-          if (!current.draftCamera.isOpen()) {
-            current.draftCamera.open(viewFromSettings(current.settings, aspect));
-          }
-          current.draftCamera.autoFrame(bounds, aspect, current.settings.fov);
-        },
-        onReset: () => {
-          const aspect = layerAspectOf(current);
-          const bounds = { center: [0, 0, 0], radius: 1 };
-          if (!current.draftCamera.isOpen()) {
-            current.draftCamera.open(viewFromSettings(current.settings, aspect));
-          }
-          current.draftCamera.reset(bounds, aspect, DEFAULTS.fov);
-        },
-        onApply: () => current.draftCamera.apply(),
-        onCancel: () => current.draftCamera.cancel(),
-        onScrubStart: () => {
-          current.dragging = true;
-        },
-        onScrubEnd: () => {
-          current.dragging = false;
-          if (current.dirty) schedule();
-        },
+        globalActions: true,
+        onScrubStart: () => { current.dragging = true; },
+        onScrubEnd: () => { current.dragging = false; },
         onFieldChange: (field, index, value) => {
           const aspect = layerAspectOf(current);
-          if (field === "fov" && !current.draftCamera.isOpen() && Number.isFinite(value) && value >= 5 && value <= 120) {
-            const nextFov = clamp(Math.round(value * 10) / 10, 5, 120);
-            change({ fov: nextFov });
-            current.draftCamera.setBaseline(viewFromSettings(current.settings, aspect), { silent: true });
-            return;
-          }
-          if (!current.draftCamera.isOpen()) {
-            current.draftCamera.open(viewFromSettings(current.settings, aspect));
-          }
-          current.draftCamera.update((draft) => {
-            if (field === "fov") return { ...draft, fov: value };
+          const camera = current.draftCamera;
+          if (!camera.isOpen()) camera.open(viewFromSettings(current.settings, aspect));
+          camera.update((draft) => {
+            if (field === "fov") {
+              const from = current.lastValidFov ?? viewFromSettings(current.settings, aspect).fov;
+              if (!Number.isFinite(value)) return { ...draft, fov: value };
+              // Adjust the camera distance so changing the lens doesn't resize a fitted layer
+              const distanceAt = (fov) => pigmaView.anglesToCameraView(0, 0, 0, 100, fov, aspect).position[2];
+              const ratio = distanceAt(value) / distanceAt(from);
+              current.lastValidFov = value;
+              return {
+                ...draft,
+                fov: value,
+                position: draft.position.map((v, i) => draft.target[i] + (v - draft.target[i]) * ratio),
+              };
+            }
             const next = [...draft[field]];
             next[index] = value;
             return { ...draft, [field]: next };
@@ -6390,6 +5829,7 @@
             current.draftCamera.setBaseline(viewFromSettings(current.settings, aspect), { silent: true });
           }
           const st = current.draftCamera.getState();
+          if (Number.isFinite(st.view?.fov)) current.lastValidFov = st.view.fov;
           cameraUI.sync(st.view, st);
         } finally {
           current._syncingCamera = false;
@@ -6401,7 +5841,10 @@
     current.materials.className = "materials";
     buildMaterials(current);
     buildLightList(current, boxes.lights);
-    const valueOf = (control) => (control.get ? control.get(current.settings) : current.settings[control.key]);
+    const valueOf = (control) => {
+      const view = previewSettingsOf(current);
+      return control.get ? control.get(view) : view[control.key];
+    };
     const apply = (control, value) => change(control.patch ? control.patch(value, current.settings) : { [control.key]: value });
     for (const control of [...CONTROLS, ...LIGHT_CONTROLS]) {
       const controls = boxes[control.mode ?? "object"];
@@ -6497,17 +5940,12 @@
           range.removeEventListener("pointerup", up);
           range.removeEventListener("pointercancel", up);
           current.dragging = false;
-          if (current.dirty) schedule();
         };
         range.addEventListener("pointermove", move);
         range.addEventListener("pointerup", up);
         range.addEventListener("pointercancel", up);
       });
       range.addEventListener("input", () => set(+range.value));
-      range.addEventListener("change", () => {
-        current.dragging = false;
-        schedule();
-      });
       number.addEventListener("change", () => set(parseFloat(number.value)));
       number.addEventListener("keydown", (event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -6533,7 +5971,6 @@
           label.removeEventListener("pointercancel", up);
           label.removeEventListener("lostpointercapture", up);
           current.dragging = false;
-          if (current.dirty) schedule();
         };
         label.addEventListener("pointermove", move);
         label.addEventListener("pointerup", up);
@@ -6559,90 +5996,76 @@
     // Everything but the texture, animation clip and how scaling frames the model
     reset.addEventListener("click", () => {
       const { fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay } = current.settings;
-      change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay });
+      current.draftCamera?.cancel();
+      change({ ...DEFAULTS, fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay, cameraView: null });
     });
 
-    // Keys typed here stay out of Figma's shortcuts, Escape cancels camera draft before closing
+    const cancel = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text dialog-cancel", textContent: "取消" }));
+    const applyButton = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text dialog-apply", textContent: "应用" }));
+    cancel.addEventListener("click", () => close(true));
+    applyButton.addEventListener("click", () => applyEditor(current));
+    current.applyButton = applyButton;
+    current.syncActions = () => {
+      const busy = !!current.applying;
+      applyButton.disabled = busy || current.draftCamera?.isValid() === false;
+      applyButton.textContent = busy ? "正在应用…" : "应用";
+      reset.disabled = cancel.disabled = closeButton.disabled = busy;
+      workspace.inert = busy;
+      panel.setAttribute("aria-busy", String(busy));
+    };
+
+    // This is a floating dialog: the canvas outside remains interactive
     panel.addEventListener("keydown", (event) => {
       event.stopPropagation();
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (current.draftCamera?.handleKeyDown(event)) return;
-        if (current.picker) closePicker(current);
-        else if (current.expanded) setExpanded(current, false);
-        else close();
-      }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (current.applying) return;
+      if (current.picker) closePicker(current);
+      else if (current.expanded) setExpanded(current, false);
+      else close(true);
     });
     for (const type of ["pointerdown", "mousedown", "wheel", "copy", "paste", "cut"]) panel.addEventListener(type, (event) => event.stopPropagation());
 
-    // Moved by its head
     head.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || event.target.closest("button")) return;
+      if (event.button !== 0 || event.target.closest("button") || current.applying) return;
       event.preventDefault();
       head.setPointerCapture(event.pointerId);
       const box = panel.getBoundingClientRect();
-      const [startX, startY] = [event.clientX - box.left, event.clientY - box.top];
+      const startX = event.clientX - box.left;
+      const startY = event.clientY - box.top;
       const move = (moved) => {
-        panel.style.left = `${clamp(moved.clientX - startX, 0, innerWidth - box.width)}px`;
-        panel.style.top = `${clamp(moved.clientY - startY, 0, innerHeight - 40)}px`;
-        panel.style.right = "auto";
-        if (current.expanded) {
-          placeStage(current);
-          drawPreview();
-        }
-      };
-      const up = () => {
-        head.removeEventListener("pointermove", move);
-        head.removeEventListener("pointerup", up);
+        const left = clamp(moved.clientX - startX, 0, Math.max(0, innerWidth - box.width));
+        const top = clamp(moved.clientY - startY, 0, Math.max(0, innerHeight - box.height));
+        panel.style.setProperty("--panel-x", `${left - (innerWidth - box.width) / 2}px`);
+        panel.style.setProperty("--panel-y", `${top - (innerHeight - box.height) / 2}px`);
       };
       head.addEventListener("pointermove", move);
-      head.addEventListener("pointerup", up);
+      head.addEventListener("lostpointercapture", () => head.removeEventListener("pointermove", move), { once: true });
     });
 
-    // Over the canvas's top right, left of the properties panel
-    const box = mainCanvas()?.getBoundingClientRect();
-    if (box) {
-      panel.style.top = `${Math.max(8, box.top + 12)}px`;
-      panel.style.right = `${Math.max(8, innerWidth - box.right + 12)}px`;
-    }
     document.body.append(panel);
     current.panel = panel;
-    setExpanded(current, !!current.expanded);
+    current.resizeObserver = new ResizeObserver(() => { if (edit === current) drawPreview(); });
+    current.resizeObserver.observe(stage);
+    current.syncActions();
+    setExpanded(current, false);
     setMode(current, current.mode);
   };
 
-  // In the middle of the room the panel leaves on the screen, on whichever
-  // side of it has more
-  const placeStage = (current) => {
-    const { stage, panel } = current;
-    if (!stage) return;
-    if (!current.expanded || !panel) {
-      for (const key of ["left", "top", "width", "height"]) stage.style.removeProperty(key);
-      return;
-    }
-    const box = panel.getBoundingClientRect();
-    const [before, after] = [box.left - 16, innerWidth - box.right - 16];
-    const [from, to] = before >= after ? [16, box.left - 16] : [box.right + 16, innerWidth - 16];
-    const height = clamp(innerHeight - 96, 200, 840);
-    const width = clamp(Math.min(to - from, height * 1.5), 200, 1260);
-    Object.assign(stage.style, { left: `${from + Math.max(0, (to - from - width) / 2)}px`, top: `${(innerHeight - height) / 2}px`, width: `${width}px`, height: `${height}px` });
-  };
   addEventListener("resize", () => {
-    if (!edit?.expanded) return;
-    placeStage(edit);
-    drawPreview();
+    if (!edit?.panel) return;
+    closePicker(edit);
+    edit.panel.style.removeProperty("--panel-x");
+    edit.panel.style.removeProperty("--panel-y");
   });
   const setExpanded = (current, expanded) => {
     current.expanded = expanded;
-    current.stage?.classList.toggle("expanded", expanded);
-    placeStage(current);
+    current.panel.classList.toggle("preview-only", expanded);
     const button = current.expandButton;
-    if (button) {
-      button.innerHTML = expanded ? ICONS.collapse : ICONS.expand;
-      button.title = expanded ? "收起放大预览" : "放大预览";
-      button.setAttribute("aria-label", button.title);
-      button.setAttribute("aria-pressed", String(expanded));
-    }
+    button.innerHTML = expanded ? ICONS.collapse : ICONS.expand;
+    button.title = expanded ? "显示参数" : "放大预览";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(expanded));
     drawPreview();
   };
 
@@ -6710,8 +6133,7 @@
       const value = hsvToHex(hsv);
       if (value !== get()) set(value);
     };
-    // Dragged in the square or along the hue, held as a drag so the image
-    // isn't made until it's let go
+    // Use the fast preview renderer during a color drag
     const drag = (area, move) => {
       area.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) return;
@@ -6730,7 +6152,6 @@
           area.removeEventListener("pointerup", up);
           area.removeEventListener("pointercancel", up);
           current.dragging = false;
-          if (current.dirty) schedule();
         };
         area.addEventListener("pointermove", at);
         area.addEventListener("pointerup", up);
@@ -6875,6 +6296,7 @@
       current.lightsZoom = LIGHTS_ZOOM;
       current.fitLights = true;
     }
+    if (current.mode !== mode && current.scroller) current.scroller.scrollTop = 0;
     current.mode = mode;
     for (const [each, button] of Object.entries(current.modeButtons ?? {})) {
       button.setAttribute("aria-checked", String(each === mode));
@@ -7123,7 +6545,6 @@
       gizmo.removeEventListener("pointerup", up);
       gizmo.removeEventListener("pointercancel", up);
       current.dragging = false;
-      if (current.dirty) schedule();
     };
     gizmo.addEventListener("pointermove", move);
     gizmo.addEventListener("pointerup", up);
@@ -7154,9 +6575,10 @@
     edit.syncCamera?.();
     edit.syncTexture?.();
     edit.syncLights?.();
+    const view = previewSettingsOf(edit);
     for (const { control, range, number, swatch, box, buttons, select, readout, row, get } of edit.fields) {
-      if (row && control.visible) row.hidden = !control.visible(edit.settings, edit);
-      const value = get ? get(edit.settings) : control.get ? control.get(edit.settings) : edit.settings[control.key];
+      if (row && control.visible) row.hidden = !control.visible(view, edit);
+      const value = get ? get(view) : control.get ? control.get(view) : view[control.key];
       if (select) {
         if (select.value !== value) select.value = value;
         continue;
@@ -7164,7 +6586,7 @@
       if (buttons) {
         buttons.forEach((button, i) => button.setAttribute("aria-checked", String(control.choices[i].value === value)));
         try {
-          if (readout) readout.textContent = control.readout(edit.settings, edit.node);
+          if (readout) readout.textContent = control.readout(view, edit.node);
         } catch {}
         continue;
       }
@@ -7235,8 +6657,9 @@
         event.stopImmediatePropagation();
         const target = selectedModel(api());
         if (!target) return;
-        if (edit?.node === target) close();
-        else open(target);
+        if (edit?.node === target) {
+          if (!edit.applying) close(true);
+        } else if (!edit?.applying) open(target, button);
       });
     }
     if (crop.previousElementSibling !== button) crop.before(button);
@@ -7489,22 +6912,16 @@
       }).catch(() => {});
     }
   };
-  const liveMeetsEditor = (target, current) => {
-    if (!current || current.node.removed) return false;
-    const bounds = nodeWorldBounds(current.node, fitGrowth(current.settings));
-    return !bounds || rectsOverlap(target, bounds) || rectsOverlap(target, current.node.absoluteRenderBounds);
-  };
   const liveDemand = (figma, player) => {
     const { node, overlay } = player;
     const page = figma.currentPage;
     if (page.id !== livePage?.id || !state.on || document.hidden || !overlay.layer.isConnected
-      || !overlay.canvas.isConnected || node.removed || !liveVisible(node) || edit?.node.id === node.id || closing?.node.id === node.id
-      || storedSettings(node) !== player.stored) return null;
+      || !overlay.canvas.isConnected || node.removed || !liveVisible(node) || storedSettings(node) !== player.stored) return null;
     const { zoom, bounds } = figma.viewport;
     const dpr = devicePixelRatio || 1;
     const scale = zoom * dpr;
     const rect = node.absoluteBoundingBox;
-    if (!rect || liveMeetsEditor(rect, edit) || liveMeetsEditor(rect, closing)) return null;
+    if (!rect) return null;
     const { x, y, width, height } = rect;
     // Anchor the raster to the device grid, not to the fractional model edge
     const phase = (at) => Math.round((at - Math.floor(at)) * 1e6) % 1e6 / 1e6;
@@ -7732,10 +7149,9 @@
     if (document.hidden) invalidateLive();
   });
 
-  let lastLiveScan = 0;
-  let lastFullScan = 0;
+  let lastLiveScan = -Infinity;
+  let lastFullScan = -Infinity;
   let lastLivePage = "";
-  let lastLiveEdit = null;
   let knownModels = [];
   // The page's 3D layers, found by Figma by their data where it can, as
   // walking every layer of a large page through the API is slow
@@ -7752,15 +7168,8 @@
     if (pageId !== lastLivePage) {
       stopAllLive();
       lastLivePage = pageId;
-      lastLiveScan = 0;
-      lastFullScan = 0;
-    }
-    // An editor opened or closed, as on a layer just placed, looks again at once
-    const editing = edit?.node ?? null;
-    if (editing !== lastLiveEdit) {
-      lastLiveEdit = editing;
-      lastLiveScan = 0;
-      lastFullScan = 0;
+      lastLiveScan = -Infinity;
+      lastFullScan = -Infinity;
     }
     if (now - lastLiveScan < 700) return;
     lastLiveScan = now;
@@ -7776,15 +7185,17 @@
       knownModels = nodes;
       lastFullScan = now;
     } else nodes = knownModels;
+    if (edit && !nodes.includes(edit.node)) nodes = [...nodes, edit.node];
     const wanted = new Map();
     for (const node of nodes) {
       if (node.removed) continue;
-      // Recover any 3D layer left hidden in Figma by an earlier session or crash
-      if (full && edit?.node !== node && closing?.node !== node) {
-        unhide(node);
+      if (full) unhide(node);
+      if (node.visible === false) continue;
+      let settings = settingsOf(node);
+      if (settings && edit?.node === node) {
+        const { animation, animPlay, animSpeed, animTime } = edit.settings;
+        settings = { ...settings, animation, animPlay, animSpeed, animTime };
       }
-      if (node.visible === false || edit?.node === node) continue;
-      const settings = settingsOf(node);
       if (!settings?.animPlay || settings.animation < 0) continue;
       if (wanted.size >= MAX_LIVE) break;
       wanted.set(node.id, { node, settings });
@@ -7811,6 +7222,10 @@
             invalidateLivePlayer(existing);
           }
         }
+        if (existing.settings.animation !== settings.animation || existing.settings.animTime !== settings.animTime) {
+          existing.time = settings.animTime;
+          existing.lastTick = now;
+        }
         existing.node = node;
         existing.settings = settings;
         existing.stored = stored;
@@ -7833,11 +7248,11 @@
       invalidateLiveOverlaps(player);
       sceneOf(node, settings)
         .then((scene) => {
-          if (livePlayers.get(id) !== player || node.removed || edit?.node === node) {
+          if (livePlayers.get(id) !== player || node.removed) {
             release(scene);
             return;
           }
-          if (!scene.rig?.animations?.length) {
+          if (!scene.rig?.animations?.[player.settings.animation]?.duration) {
             stopLive(id);
             return;
           }
@@ -7862,16 +7277,15 @@
     }
   };
 
-  const syncLiveNow = (figma) => {
+  const syncLiveNow = (figma, full = true) => {
     if (!figma || !state.on) return;
-    lastLiveScan = 0;
-    lastFullScan = 0;
+    lastLiveScan = -Infinity;
+    if (full) lastFullScan = -Infinity;
     scanLiveAnimations(figma);
     watchLivePage(livePlayers.size ? figma : null);
   };
 
-  // Closes the editor once its layer isn't selected, takes in an undo or redo, and makes the image again once the
-  // layer's resized
+  // Cancel the draft on selection or document changes, and rebake resized layers
   const tick = () => {
     const figma = state.on && api();
     if (!figma) {
@@ -7880,62 +7294,13 @@
       watchLivePage(null);
       return;
     }
-    // An undo back to a step Figma ended while the editor had the image
-    // hidden, as picking another layer does, shows it again. Not undone
-    // with the next undo, which goes on past that step
-    for (const node of hiddenOnce) {
-      if (node.removed) hiddenOnce.delete(node);
-      else if (edit?.node !== node && closing?.node !== node) unhide(node);
-    }
-    try {
-      const selKey = (figma.currentPage?.selection ?? []).map((n) => n.id).join(",");
-      if (selKey !== lastSelectionKey) {
-        lastSelectionKey = selKey;
-        selectionChangeRev++;
-      }
-    } catch {}
     scanLiveAnimations(figma);
     watchLivePage(livePlayers.size ? figma : null);
-    const current = edit;
-    if (current) {
-      if (current.node.removed || selectedModel(figma) !== current.node) {
-        // Another 3D layer picked, as a copy just made of this one, has the
-        // editor in its place
-        const next = selectedModel(figma);
-        close();
-        if (next) open(next, current);
-        return;
-      }
-      if (!current.committing && !current.dirty && !current.dragging) {
-        const stored = storedSettings(current.node);
-        const saved = stored !== current.stored && settingsOf(current.node);
-        current.stored = stored;
-        if (saved) {
-          current.settings = saved;
-          current.hash = saved.hash;
-          const picked = Object.fromEntries([...current.scene.picked].map(([key, { name }]) => [key, name]));
-          if (JSON.stringify(saved.textures) !== JSON.stringify(picked)) {
-            scenes.delete(sceneKey(current.node, saved));
-            sceneOf(current.node, saved)
-              .then((scene) => {
-                if (edit !== current) return;
-                const before = current.scene;
-                current.scene = scene;
-                release(before);
-                buildMaterials(current);
-                syncControls();
-                drawPreview();
-              })
-              .catch(() => {});
-          }
-          syncControls();
-          drawPreview();
-        }
-      }
-      if (current.overlay) positionOverlay(current);
-    }
+    if (edit?.applying) return;
+    if (edit && (selectedModel(figma) !== edit.node || edit.stored !== storedSettings(edit.node))) close();
     const node = selectedModel(figma);
-    if (!node) return;
+    if (!node || edit?.node === node) return;
+    const stored = storedSettings(node);
     const saved = settingsOf(node);
     const [width, height] = saved?.size ?? [0, 0];
     if (!saved || (Math.abs(node.width - width) < 0.5 && Math.abs(node.height - height) < 0.5)) return;
@@ -7945,21 +7310,16 @@
       lastSize = size;
       return;
     }
-    if (current?.node === node) {
-      // Not tried again every tick once it's failed, until it's changed
-      if (!current.committing && !current.dragging && !current.failed) {
-        drawPreview();
-        commit(current);
-      }
-      return;
-    }
     // Resized without the editor open, tried once for each size
     if (resizing === node.id || failedSize === size) return;
     resizing = node.id;
     sceneOf(node, saved)
       .then((scene) => {
-        if (edit?.node === node || node.removed) return;
-        const quiet = { node, scene, settings: saved, hash: saved.hash, dirty: false, committing: null };
+        if (edit?.node === node || node.removed || stored !== storedSettings(node)) {
+          release(scene);
+          return;
+        }
+        const quiet = { node, scene, settings: saved, hash: saved.hash, stored };
         return commit(quiet);
       })
       .then((made) => {
@@ -7975,10 +7335,7 @@
     if (document.visibilityState === "visible") tick();
   }, 250);
 
-  // Keeps overlays synced as the canvas pans and zooms, and advances active
-  // 3D animations in both the editor panel and live canvas layers. While
-  // the canvas pans or zooms, frames are only moved with it, and drawn
-  // again once it settles, so Figma's own drawing isn't held up
+  // Preview playback is independent of canvas movement and layer compositing
   let liveView = "";
   let liveViewAt = 0;
   let liveTurn = 0;
@@ -7999,41 +7356,15 @@
       } catch {}
     }
     const current = edit;
-    if (current) {
-      if (current.previewPlaying && current.settings.animation >= 0 && !current.dragging) {
-        const anim = current.scene.rig?.animations?.[current.settings.animation];
-        if (anim && anim.duration > 0) {
-          const dt = current.lastAnimTick ? Math.min(0.1, (now - current.lastAnimTick) / 1000) : 0;
-          if (settling && current.overlay) positionOverlay(current);
-          else if (!current.lastAnimTick || now - current.lastAnimTick >= 33) {
-            current.lastAnimTick = now;
-            current.settings.animTime = ((current.settings.animTime ?? 0) + dt * (current.settings.animSpeed ?? 1)) % anim.duration;
-            current.syncAnimation?.();
-            drawPreview();
-            if (!current.overlay) showOverlay();
-            else placeOverlay(current);
-          }
-        }
-      } else if (current.overlay && figma) {
-        try {
-          const { bounds } = figma.viewport;
-          const [[, , e], [, , f]] = current.node.absoluteTransform;
-          const grow = fitGrowth(current.settings);
-          const view = `${bounds.x},${bounds.y},${figma.viewport.zoom},${e},${f},${current.node.width * grow},${current.node.height * grow}`;
-          const overlay = current.overlay;
-          if (view !== overlay.view) {
-            const box = positionOverlay(current);
-            // Drawn again sharper once zooming in has settled, not every step
-            clearTimeout(overlay.sharpen);
-            if (box && box.pixels > (overlay.pixels ?? 0) * 1.25) overlay.sharpen = setTimeout(() => current.overlay === overlay && placeOverlay(current), 150);
-          }
-        } catch {}
+    if (figma && current?.previewPlaying && !current.applying) {
+      const anim = current.scene.rig?.animations?.[current.settings.animation];
+      if (anim?.duration > 0 && now - current.lastAnimTick >= 33) {
+        const dt = current.lastAnimTick ? clamp((now - current.lastAnimTick) / 1000, 0, 0.1) : 0;
+        current.lastAnimTick = now;
+        current.previewTime = (current.previewTime + dt * current.settings.animSpeed) % anim.duration;
+        current.syncAnimation?.();
+        drawPreview();
       }
-    }
-    if (closing?.overlay && figma) {
-      try {
-        positionOverlay(closing);
-      } catch {}
     }
     if (figma && livePlayers.size > 0) {
       // One layer drawn a frame, in turn, each no more often than the
@@ -8045,7 +7376,7 @@
       for (let k = 0; k < players.length; k++) {
         const [id, player] = players[(liveTurn + k) % players.length];
         if (player.loading || !player.scene || !player.overlay) continue;
-        if (player.node.removed || player.node.visible === false || edit?.node === player.node || !player.overlay.canvas.isConnected) {
+        if (player.node.removed || player.node.visible === false || !player.overlay.canvas.isConnected) {
           stopLive(id);
           continue;
         }
@@ -8103,17 +7434,33 @@
     [${ROOT}="overlay"] canvas, [${ROOT}="live-picture"] { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: none !important; }
     [${ROOT}="live-picture"] canvas { width: 100%; height: 100%; }
     [${ROOT}="panel"] {
-      position: fixed; z-index: 20; width: 272px; max-height: calc(100vh - 88px); display: flex; flex-direction: column; box-sizing: border-box;
-      border-radius: 12px; border: 1px solid var(--color-border, #444);
-      background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff);
-      box-shadow: var(--elevation-400-menu-panel, 0 8px 24px rgb(0 0 0 / 0.24), 0 2px 8px rgb(0 0 0 / 0.14));
-      font: 400 11px/16px var(--ligma-font, Inter), "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --editor-surface: var(--color-bg, #fff);
+      --editor-field: var(--color-bg-secondary, #f4f5f6);
+      --editor-rule: var(--color-border, #e2e4e7);
+      --editor-muted: var(--color-text-secondary, #606873);
+      --editor-accent: var(--color-bg-brand, #0d99ff);
+      position: fixed; z-index: 20; box-sizing: border-box;
+      inset: var(--panel-y, 0px) calc(-1 * var(--panel-x, 0px)) calc(-1 * var(--panel-y, 0px)) var(--panel-x, 0px);
+      margin: auto; width: min(960px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px));
+      display: grid; grid-template-rows: 50px minmax(0, 1fr) 58px;
+      border-radius: 12px; border: 1px solid var(--editor-rule);
+      background: var(--editor-surface); color: var(--color-text, #20242a);
+      box-shadow: var(--elevation-400-menu-panel, 0 12px 38px rgb(20 27 38 / 0.2), 0 2px 6px rgb(20 27 38 / 0.1));
+      font: 400 12px/17px var(--ligma-font, Inter), "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
       user-select: none;
     }
-    [${ROOT}="panel"] .head { display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 6px 0 12px; cursor: grab; border-bottom: 1px solid var(--color-border, #444); }
-    [${ROOT}="panel"] .head-mark { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--color-icon-secondary, var(--color-icon, #b3b3b3)); }
-    [${ROOT}="panel"] .title { font-weight: 600; white-space: nowrap; }
-    [${ROOT}="panel"] .file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-tertiary, var(--color-text-secondary, #b3b3b3)); }
+    [${ROOT}="panel"] .head { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 14px 0 16px; cursor: grab; touch-action: none; border-bottom: 1px solid var(--editor-rule); }
+    [${ROOT}="panel"] .head:active { cursor: grabbing; }
+    [${ROOT}="panel"] .head-mark { display: grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--editor-muted); }
+    [${ROOT}="panel"] .head-mark svg { width: 20px; height: 20px; }
+    [${ROOT}="panel"] .title { font-size: 14px; font-weight: 650; white-space: nowrap; }
+    [${ROOT}="panel"] .file { flex: 1; min-width: 0; padding-left: 10px; border-left: 1px solid var(--editor-rule); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--editor-muted); }
+    [${ROOT}="panel"] .file:empty { border: 0; }
+    [${ROOT}="panel"] .workspace { display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr) clamp(292px, 40%, 374px); }
+    [${ROOT}="panel"] .viewport { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; padding: 14px 16px 10px; background: var(--editor-field); }
+    [${ROOT}="panel"] .inspector { display: grid; min-width: 0; min-height: 0; grid-template-rows: 44px minmax(0, 1fr); border-left: 1px solid var(--editor-rule); }
+    [${ROOT}="panel"].preview-only .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    [${ROOT}="panel"].preview-only .inspector { display: none; }
     [${ROOT}="panel"] button.icon { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--color-icon, #fff); cursor: pointer; }
     [${ROOT}="panel"] button.icon:hover { background: var(--color-bg-hover, #383838); }
     [${ROOT}="panel"] .section.with-action { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 8px 0 4px; margin-right: -4px; box-sizing: content-box; }
@@ -8147,11 +7494,16 @@
     [${ROOT}="panel"] .texture .icon:hover { color: var(--color-icon, #fff); background: var(--color-bg-tertiary, #444); }
     [${ROOT}="panel"] .texture [hidden] { display: none; }
     [${ROOT}="panel"] .stage {
-      position: relative; margin: 10px 12px 4px; border-radius: 8px; overflow: hidden;
-      border: 1px solid var(--color-border, #444);
-      background: var(--color-bg-secondary, #383838);
+      --grid-ink: color-mix(in srgb, var(--color-text, #20242a) 8%, transparent);
+      position: relative; border-radius: 8px; overflow: hidden;
+      border: 1px solid var(--editor-rule);
+      background-color: var(--editor-surface);
+      background-image: linear-gradient(to right, var(--grid-ink) 1px, transparent 1px),
+                        linear-gradient(to bottom, var(--grid-ink) 1px, transparent 1px);
+      background-position: center;
+      background-size: 32px 32px;
     }
-    [${ROOT}="panel"] .gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; border-radius: 7px; }
+    [${ROOT}="panel"] .gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
     [${ROOT}="panel"] .lighting-mode .preview { cursor: default; }
     [${ROOT}="panel"] .gizmo .ray { stroke: rgb(255 255 255 / 0.35); stroke-width: 1; stroke-dasharray: 3 3; }
     [${ROOT}="panel"] .gizmo .beam { stroke: rgb(255 255 255 / 0.85); stroke-width: 1.5; stroke-linecap: round; }
@@ -8163,30 +7515,21 @@
     [${ROOT}="panel"] .gizmo .grab { stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: grab; }
     [${ROOT}="panel"] .gizmo .tip { pointer-events: all; cursor: grab; }
     [${ROOT}="panel"] .modes {
-      position: absolute; top: 6px; left: 6px; display: flex; gap: 2px; padding: 2px; border-radius: 7px;
-      background: color-mix(in srgb, var(--color-bg, #2c2c2c) 82%, transparent);
-      border: 1px solid var(--color-border, #444);
-      backdrop-filter: blur(8px);
+      display: flex; align-items: stretch; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--editor-rule);
     }
     [${ROOT}="panel"] .modes .mode-pill {
-      display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px 0 5px; border: 0; border-radius: 5px;
-      background: none; color: var(--color-text-secondary, #b3b3b3); font: 500 10px/14px inherit; cursor: pointer; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px 0; border: 0; border-bottom: 2px solid transparent;
+      background: none; color: var(--editor-muted); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
-    [${ROOT}="panel"] .modes .mode-pill svg { width: 14px; height: 14px; flex: none; }
-    [${ROOT}="panel"] .modes .mode-pill:hover { background: var(--color-bg-hover, #383838); color: var(--color-text, #fff); }
-    [${ROOT}="panel"] .modes .mode-pill[aria-checked="true"] { background: var(--color-bg-brand, #0d99ff); color: #fff; }
-    [${ROOT}="panel"] .modes .mode-pill[aria-checked="true"] svg { stroke: #fff; }
-    [${ROOT}="panel"] .modes .mode-pill:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
+    [${ROOT}="panel"] .modes .mode-pill svg { width: 18px; height: 18px; flex: none; }
+    [${ROOT}="panel"] .modes .mode-pill:hover { color: var(--color-text, #20242a); }
+    [${ROOT}="panel"] .modes .mode-pill[aria-checked="true"] { border-bottom-color: var(--editor-accent); color: var(--color-text, #20242a); }
     [${ROOT}="panel"] .stage-actions {
-      position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px;
-      background: color-mix(in srgb, var(--color-bg, #2c2c2c) 82%, transparent);
-      border: 1px solid var(--color-border, #444);
-      backdrop-filter: blur(8px);
+      position: absolute; top: 10px; right: 10px; display: flex; gap: 3px; padding: 3px;
+      border-radius: 8px; background: var(--editor-surface); border: 1px solid var(--editor-rule);
     }
-    [${ROOT}="panel"] .stage-btn { width: 22px !important; height: 22px !important; border-radius: 5px !important; color: var(--color-icon-secondary, var(--color-text-secondary, #b3b3b3)) !important; }
-    [${ROOT}="panel"] .stage-btn svg { width: 14px; height: 14px; }
-    [${ROOT}="panel"] .stage-btn:hover { background: var(--color-bg-hover, #383838) !important; color: var(--color-text, #fff) !important; }
-    [${ROOT}="panel"] .stage-btn:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
+    [${ROOT}="panel"] button.stage-btn { width: 28px; height: 28px; color: var(--editor-muted); }
+    [${ROOT}="panel"] .stage-btn svg { width: 18px; height: 18px; }
     [${ROOT}="panel"] .lighting-mode .lamp, [${ROOT}="panel"] .lighting-mode .ring { display: none; }
     [${ROOT}="panel"] .adds { display: flex; }
     [${ROOT}="panel"] .lights { display: flex; flex-direction: column; margin: 0 -6px 4px -4px; }
@@ -8277,23 +7620,32 @@
     [${ROOT}="panel"] .anim-play-row { display: flex; align-items: center; gap: 6px; height: 28px; }
     [${ROOT}="panel"] .anim-play-btn { flex: none; width: 24px; height: 24px; border-radius: 5px; background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); }
     [${ROOT}="panel"] .anim-play-btn:hover { background: var(--color-bg-hover, #444); }
-    [${ROOT}="panel"] .anim-range { flex: 1; min-width: 0; margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
+    [${ROOT}="panel"] .anim-range { flex: 1; }
     [${ROOT}="panel"] .anim-time { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, #b3b3b3); }
-    [${ROOT}="panel"] .preview {
-      display: block; width: 100%; height: 184px; cursor: grab; touch-action: none;
-      background: repeating-conic-gradient(var(--color-bg-secondary, #383838) 0 25%, var(--color-bg, #2c2c2c) 0 50%) 0 0 / 12px 12px;
-    }
+    [${ROOT}="panel"] .preview { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
     [${ROOT}="panel"] .preview:active { cursor: grabbing; }
-    [${ROOT}="panel"] .hint { padding: 2px 12px 8px; font-size: 10px; line-height: 14px; color: var(--color-text-tertiary, var(--color-text-secondary, #b3b3b3)); border-bottom: 1px solid var(--color-border, #444); }
+    [${ROOT}="panel"] .hint { padding-left: 1px; color: var(--editor-muted); font-size: 11px; line-height: 16px; }
     [${ROOT}="panel"] button:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .preview:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .gizmo .knob, [${ROOT}="panel"] .gizmo .grab, [${ROOT}="panel"] .gizmo .tip { touch-action: none; }
-    [${ROOT}="panel"] .controls { overflow-x: hidden; overflow-y: auto; padding: 2px 12px 10px; }
+    [${ROOT}="panel"] .controls { overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 4px 14px 16px 16px; }
     [${ROOT}="panel"] .section { padding: 10px 0 4px; font-weight: 600; color: var(--color-text, #fff); }
     [${ROOT}="panel"] .row { display: grid; grid-template-columns: 72px 1fr 48px 20px; align-items: center; gap: 6px; height: 28px; }
     [${ROOT}="panel"] .row.plain { grid-template-columns: 72px 1fr 48px 0; }
     [${ROOT}="panel"] .label { color: var(--color-text-secondary, #b3b3b3); cursor: ew-resize; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; touch-action: none; }
-    [${ROOT}="panel"] input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
+    [${ROOT}="panel"] input[type="range"] {
+      appearance: none; width: 100%; min-width: 0; height: 22px; margin: 0;
+      background: transparent; cursor: pointer;
+    }
+    [${ROOT}="panel"] input[type="range"]::-webkit-slider-runnable-track {
+      height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--editor-muted) 28%, var(--editor-surface));
+    }
+    [${ROOT}="panel"] input[type="range"]::-webkit-slider-thumb {
+      appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 50%; background: var(--editor-accent);
+    }
+    [${ROOT}="panel"] input[type="range"]:focus-visible { outline: 2px solid var(--editor-accent); border-radius: 4px; }
+    [${ROOT}="panel"] input[type="number"] { appearance: textfield; }
+    [${ROOT}="panel"] input[type="number"]::-webkit-inner-spin-button { appearance: none; margin: 0; }
     [${ROOT}="panel"] .number {
       width: 100%; height: 24px; box-sizing: border-box; padding: 0 6px; border: 1px solid transparent; border-radius: 5px; outline: none;
       background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: inherit; text-align: right; font-variant-numeric: tabular-nums;
@@ -8331,18 +7683,28 @@
     [${ROOT}="panel"] .preset[aria-pressed="true"] { color: var(--color-text, #fff); }
     [${ROOT}="panel"] .preset[aria-pressed="true"] canvas { box-shadow: 0 0 0 2px var(--color-border-selected, #0d99ff); }
     [${ROOT}="panel"] .preset:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
-    [${ROOT}="panel"] .stage.expanded {
-      position: fixed; z-index: 2; margin: 0;
-      box-sizing: border-box; border-radius: 12px; background: var(--color-bg, #2c2c2c);
-      box-shadow: var(--elevation-400-menu-panel, 0 8px 24px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.2));
+    [${ROOT}="panel"] .foot { display: flex; align-items: center; gap: 8px; padding: 0 16px; border-top: 1px solid var(--editor-rule); }
+    [${ROOT}="panel"] .dialog-cancel { margin-left: auto; }
+    [${ROOT}="panel"] button.text {
+      height: 32px; padding: 0 14px; border: 1px solid var(--editor-rule); border-radius: 6px;
+      background: none; color: inherit; font: inherit; font-weight: 550; cursor: pointer;
     }
-    [${ROOT}="panel"] .stage.expanded .preview { height: 100%; }
-    [${ROOT}="panel"] .stage.expanded .gizmo { border-radius: 11px; }
-    [${ROOT}="panel"] .stage.expanded .modes { top: 10px; left: 10px; }
-    [${ROOT}="panel"] .stage.expanded .stage-actions { top: 10px; right: 10px; }
-    [${ROOT}="panel"] .foot { display: flex; justify-content: flex-end; padding: 8px 12px 10px; border-top: 1px solid var(--color-border, #444); }
-    [${ROOT}="panel"] button.text { height: 24px; padding: 0 10px; border: 1px solid var(--color-border, #444); border-radius: 5px; background: none; color: var(--color-text, #fff); font: inherit; cursor: pointer; }
-    [${ROOT}="panel"] button.text:hover { background: var(--color-bg-hover, #383838); }
+    [${ROOT}="panel"] button.text:hover:not(:disabled) { background: var(--editor-field); }
+    [${ROOT}="panel"] button.dialog-apply {
+      min-width: 76px; background: color-mix(in srgb, var(--editor-accent) 75%, #000); color: #fff; border-color: transparent;
+    }
+    [${ROOT}="panel"] button.dialog-apply:hover:not(:disabled) { background: color-mix(in srgb, var(--editor-accent) 66%, #000); }
+    [${ROOT}="panel"] button.text:disabled { opacity: 0.5; cursor: default; }
+
+    @media (max-width: 660px) {
+      [${ROOT}="panel"] { width: calc(100vw - 20px); height: calc(100vh - 20px); grid-template-rows: 44px minmax(0, 1fr) 52px; }
+      [${ROOT}="panel"] .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 44%) minmax(0, 1fr); }
+      [${ROOT}="panel"] .inspector { border-left: 0; border-top: 1px solid var(--editor-rule); grid-template-rows: 38px minmax(0, 1fr); }
+      [${ROOT}="panel"] .viewport { padding: 8px 10px 6px; gap: 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [${ROOT}="panel"] .ring, [${ROOT}="panel"] .fold svg { transition: none; }
+    }
   `;
   const addStyle = () => {
     if (!style.isConnected && document.head) document.head.append(style);

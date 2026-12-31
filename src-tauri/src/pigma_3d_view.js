@@ -536,6 +536,7 @@
 
     const actions = head.appendChild(doc.createElement("div"));
     actions.className = "pigma-camera-actions";
+    actions.hidden = !!options.globalActions;
 
     const autoBtn = actions.appendChild(doc.createElement("button"));
     autoBtn.type = "button";
@@ -610,19 +611,24 @@
     const fovInputWrap = fovRow.appendChild(doc.createElement("div"));
     fovInputWrap.className = "pigma-fov-input-wrap";
     const fovInput = fovInputWrap.appendChild(doc.createElement("input"));
+    const fovMin = options.globalActions ? 5 : MIN_FOV;
+    const fovMax = options.globalActions ? 120 : MAX_FOV;
     fovInput.type = "number";
-    fovInput.min = String(MIN_FOV);
-    fovInput.max = String(MAX_FOV);
+    fovInput.min = String(fovMin);
+    fovInput.max = String(fovMax);
     fovInput.step = "1";
     fovInput.className = "number pigma-fov-input";
     fovInput.setAttribute("aria-label", "视场角");
-    fovInput.addEventListener("input", () => emitField("fov", 0, fovInput.value));
+    fovInput.addEventListener("input", () => {
+      const value = fovInput.value === "" ? NaN : Number(fovInput.value);
+      options.onFieldChange?.("fov", 0, value >= fovMin && value <= fovMax ? value : NaN);
+    });
     fovInput.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
       event.preventDefault?.();
       const cur = Number(fovInput.value);
       const base = Number.isFinite(cur) ? cur : DEFAULT_FOV;
-      const next = clamp(base + (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 10 : 1), MIN_FOV, MAX_FOV);
+      const next = clamp(base + (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 10 : 1), fovMin, fovMax);
       fovInput.value = roundDisplay(next);
       fovRange.value = String(clamp(next, 5, 120));
       options.onFieldChange?.("fov", 0, next);
@@ -725,9 +731,9 @@
     if (options.initialAdvanced) setAdvanced(true);
 
     const setDraftState = ({ open = false, dirty = false, valid = true, error = "" } = {}) => {
-      draftBar.hidden = !(open && dirty);
+      draftBar.hidden = !!options.globalActions || !(open && dirty);
       applyBtn.disabled = !valid;
-      const message = error || (!valid ? "请输入有效视角：坐标绝对值不超过 1e12，相机不能与目标重合，视场角须为 1–179°" : "");
+      const message = error || (!valid ? `请输入有效视角：坐标绝对值不超过 1e12，相机不能与目标重合，视场角须为 ${fovMin}–${fovMax}°` : "");
       errorEl.textContent = message;
       errorEl.hidden = !message;
     };

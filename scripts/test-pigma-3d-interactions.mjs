@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -382,7 +382,7 @@ function packedAnimatedModel() {
     buffers: [{ byteLength: data.length, uri: "data:application/octet-stream;base64," + data.toString("base64") }],
     bufferViews: [[0, 36], [36, 8], [44, 24]].map(([byteOffset, byteLength]) => ({ buffer: 0, byteOffset, byteLength })),
     accessors: ["VEC3", "SCALAR", "VEC3"].map((type, bufferView) => ({ bufferView, type, componentType: 5126, count: bufferView ? 2 : 3 })),
-    animations: [{ samplers: [{ input: 1, output: 2 }], channels: [{ sampler: 0, target: { node: 0, path: "translation" } }] }],
+    animations: [{ name: "idle", samplers: [{ input: 1, output: 2 }], channels: [{ sampler: 0, target: { node: 0, path: "translation" } }] }],
   }));
   const header = Buffer.from(JSON.stringify({ main: "test.gltf", files: [["test.gltf", gltf.length]] }));
   const size = Buffer.alloc(4);
@@ -390,7 +390,7 @@ function packedAnimatedModel() {
   return gzipSync(Buffer.concat([size, header, gltf])).toString("base64");
 }
 
-test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second click closes cleanly with zero ghost overlays on zoom", async () => {
+test("browser e2e: Edit 3D preview, canvas playback and gestures", async (t) => {
   const profile = await mkdtemp(resolve(".pigma-3d-e2e-"));
   const browser = spawn(findBrowser(), [
     "--headless", "--no-sandbox", "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
@@ -440,9 +440,13 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
     const packed = packedAnimatedModel();
     await run(`(() => {
       window.__errors = [];
+      window.__commits = 0;
       window.addEventListener("error", (e) => window.__errors.push(String(e.error || e.message)));
       window.addEventListener("unhandledrejection", (e) => window.__errors.push(String(e.reason)));
+      const style = document.head.appendChild(document.createElement("style"));
+      style.textContent = "body{margin:0;background:#e7e7e7;--color-bg:#fff;--color-bg-hover:#ebebeb;--color-bg-secondary:#f5f5f5;--color-bg-tertiary:#e6e6e6;--color-border:#dedfe0;--color-text:#1e1e1e;--color-icon:#1e1e1e;--color-text-secondary:#616161;--color-text-tertiary:#707070}";
       const canvas = document.body.appendChild(document.createElement("canvas"));
+      canvas.id = "figma-canvas";
       canvas.width = 1000;
       canvas.height = 700;
       canvas.style.cssText = "display:block;width:1000px;height:700px;";
@@ -454,7 +458,7 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       crop.innerHTML = '<svg><path d="M1.5.5V15h6V9"/></svg><span>裁剪</span>';
 
       const data = {
-        "3d": JSON.stringify({ model: "tri", file: "tri.gltf", animPlay: false, animation: -1, hash: "saved", size: [240, 180], shading: "unlit", rx: 0, ry: 0 }),
+        "3d": JSON.stringify({ model: "tri", file: "tri.gltf", animPlay: false, animation: 0, fit: false, hash: "saved", size: [240, 180], shading: "unlit", rx: 0, ry: 0 }),
         "3d-model": "1",
         "3d-model-0": ${JSON.stringify(packed)},
       };
@@ -482,7 +486,7 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
         get currentPage() { return page; },
         viewport: { bounds: { x: 0, y: 0 }, zoom: 1 },
         notify() {},
-        commitUndo() {},
+        commitUndo() { window.__commits++; },
         createImage: () => ({ hash: "saved-next" }),
         on() {}, off() {},
       };
@@ -504,7 +508,18 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
     };
     await waitFor(`!!document.querySelector("[data-ligma-3d-bar]")`, "Edit 3D button never appeared in image bar");
 
-    // 1. Exact user repro: click "编辑 3D" -> visible panel with live 3D preview -> click "编辑 3D" again -> zoom -> 0 overlays immediately
+    const panel = '[data-ligma-3d="panel"]';
+    const preview = panel + " .preview";
+    const liveFrame = '[data-ligma-3d="live-picture"] canvas';
+    const liveVisible = `document.querySelector('${liveFrame}')?.closest('[data-ligma-3d="overlay"]')?.style.visibility === "visible"`;
+    const saved = () => run('JSON.parse(window.__pluginData["3d"])');
+    const setLive = (on) => run(`(() => {
+      const box = document.querySelector('.animation-box input[type="checkbox"]');
+      box.checked = ${on};
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+
+    const initial = await saved();
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`(() => {
       const p = document.querySelector('[data-ligma-3d="panel"]');
@@ -517,7 +532,98 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       for (let i = 3; i < d.length; i += 4) if (d[i] > 10) return true;
       return false;
     })()`, "Embedded live 3D preview canvas never rendered non-blank pixels");
-    await sleep(120);
+    const sampleFrame = (selector) => run(`(() => {
+      const c = document.querySelector(${JSON.stringify(selector)});
+      if (!c?.width || !c.height) return null;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let sum = 0, count = 0;
+      for (let y = 0; y < c.height; y += 4) {
+        for (let x = 0; x < c.width; x += 4) {
+          if (d[(y * c.width + x) * 4 + 3] > 20) { sum += x; count++; }
+        }
+      }
+      return count ? sum / count : null;
+    })()`);
+    const assertPlayback = async (selector, message) => {
+      let before = null;
+      for (let i = 0; i < 10 && before === null; i++) {
+        before = await sampleFrame(selector);
+        if (before === null) await sleep(50);
+      }
+      assert.notEqual(before, null, "Playback surface is blank");
+      for (let i = 0; i < 10; i++) {
+        await sleep(80);
+        const after = await sampleFrame(selector);
+        if (after !== null && Math.abs(after - before) > 0.5) return;
+      }
+      assert.fail(message);
+    };
+    await t.test("saved idle animates in the editor with live canvas off", async () => {
+      assert.equal(await run("!!document.querySelector('.animation-box input[type=checkbox]:checked')"), false);
+      assert.equal(await run(`!!document.querySelector('${liveFrame}')`), false);
+      await assertPlayback(preview, "Idle preview pixels stayed frozen with live canvas off");
+    });
+    await t.test("preview and inspector use two columns, with actions below both", async () => {
+      const measure = () => run(`(() => {
+        const p = document.querySelector('${panel}');
+        const stage = p.querySelector('.stage').getBoundingClientRect();
+        const inspector = p.querySelector('.inspector').getBoundingClientRect();
+        const foot = p.querySelector('.foot').getBoundingClientRect();
+        return { left: stage.right < inspector.left, stacked: stage.bottom < inspector.top,
+          below: foot.top >= inspector.bottom, fits: foot.bottom <= innerHeight,
+          actions: [...p.querySelectorAll('.foot button')].map((b) => b.textContent) };
+      })()`);
+      assert.deepEqual(await measure(), { left: true, stacked: false, below: true, fits: true, actions: ["恢复默认", "取消", "应用"] });
+      if (process.env.PIGMA_3D_SCREENSHOT) {
+        const png = await call("Page.captureScreenshot", { format: "png" });
+        await writeFile(process.env.PIGMA_3D_SCREENSHOT, Buffer.from(png.data, "base64"));
+      }
+      try {
+        await call("Emulation.setDeviceMetricsOverride", { width: 500, height: 600, deviceScaleFactor: 1, mobile: false });
+        assert.deepEqual(await measure(), { left: false, stacked: true, below: true, fits: true, actions: ["恢复默认", "取消", "应用"] });
+      } finally {
+        await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      }
+    });
+
+    await t.test("zoom with editor open never positions a second model over the baked fill", async () => {
+      await setLive(true);
+      await waitFor(liveVisible, "Live canvas did not start while the editor was open");
+      assert.equal(await run(`document.querySelector('#figma-canvas').nextElementSibling?.matches('[data-ligma-3d="overlay"]')`), true);
+      await assertPlayback(liveFrame, "Live canvas pixels stayed frozen while the editor was open");
+      const { stacked, times } = await run(`(async () => {
+        const stacked = [];
+        const times = new Set();
+        const zooms = [2.5, 0.5, 3, 1.25];
+        const start = performance.now();
+        for (let i = 0; performance.now() - start < 850; i++) {
+          const zoom = zooms[i % zooms.length];
+          window.figma.viewport.zoom = zoom;
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const duplicate = [...document.querySelectorAll('[data-ligma-3d="overlay"] > canvas')].some((el) => {
+            if (getComputedStyle(el.parentElement).visibility === 'hidden' || !el.width || !el.height) return false;
+            const data = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
+            // A partially transparent frame cannot cover the underlying baked pose
+            return data[3] === 0 && data.some((value, i) => i % 4 === 3 && value > 0);
+          });
+          if (duplicate && window.__modelNode.fills[0].visible !== false) stacked.push(zoom);
+          times.add(document.querySelector('.anim-time').textContent);
+        }
+        window.figma.viewport.zoom = 1;
+        return { stacked, times: times.size };
+      })()`);
+      assert.deepEqual(stacked, [], "Both baked fill and a transparent editor frame were visible during zoom");
+      assert.ok(times > 1, "Zoom froze the separate editor preview");
+      await waitFor(liveVisible, "Live canvas did not recover after zoom settled");
+      await assertPlayback(liveFrame, "Live canvas stopped animating after zoom settled");
+      assert.equal(await run("window.__modelNode.fills[0].visible"), true, "Canvas playback changed the baked fill");
+      assert.deepEqual(await saved(), initial, "Previewing on canvas must not persist the draft");
+    });
+    await run(`(() => {
+      const select = document.querySelector('.animation-box select');
+      select.value = '-1';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`!document.querySelector('[data-ligma-3d="panel"]')`, "3D edit panel did not close on second Edit 3D click");
     for (const z of [2.5, 0.5, 3, 1]) {
@@ -527,7 +633,7 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       assert.equal(editorOverlays, 0, `Stale editor overlay remained after clean close at zoom=${z}`);
     }
 
-    // 2. Re-open, scrub FOV label (ew-resize drag), orbit + right-drag pan, check "画布实时播放" from static animation=-1
+    // Reopen with the saved values, not the previous draft
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`!!document.querySelector('[data-ligma-3d="panel"] .preview')`, "3D edit panel did not reopen");
 
@@ -543,7 +649,7 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
     const fovAfter = await run(`Number(document.querySelector('[data-pigma-camera-section] .pigma-fov-input').value)`);
     assert.ok(fovAfter > fovBefore, `FOV scrub drag did not react (before=${fovBefore}, after=${fovAfter})`);
 
-    // Test orbit + right-drag pan on the embedded live preview stage
+    // Orbit and pan also remain draft changes
     await run(`(() => {
       const preview = document.querySelector('[data-ligma-3d="panel"] .preview');
       preview.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 50, clientY: 50 }));
@@ -553,67 +659,50 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       preview.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 2, pointerId: 2, clientX: 65, clientY: 55 }));
       preview.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 2, pointerId: 2, clientX: 65, clientY: 55 }));
     })()`);
-    await sleep(80);
-    // Cancel camera pan draft so scale/fit stays clean, then check "画布实时播放" while animation === -1
-    await run(`document.querySelector('[data-pigma-camera-section] .pigma-camera-draft-buttons button')?.click()`);
-    await sleep(50);
+    assert.deepEqual(await saved(), initial);
+    await run(`document.querySelector('${panel} .dialog-cancel').click()`);
+    assert.deepEqual(await saved(), initial, "Cancel must discard the view and motion draft");
+    assert.equal(await run("window.__commits"), 0, "Opening and cancelling a draft must not create undo entries");
+
+    await run(`document.querySelector('[data-ligma-3d-bar]').click()`);
+    await waitFor(`!!document.querySelector('${preview}')`, "Editor did not reopen after Cancel");
+    assert.equal(await run(`Number(document.querySelector('.pigma-fov-input').value)`), fovBefore);
     await run(`(() => {
-      const box = document.querySelector('[data-ligma-3d="panel"] .animation-box .row.toggle input[type="checkbox"]');
-      if (!box) throw new Error("Missing 画布实时播放 checkbox");
-      box.checked = true;
-      box.dispatchEvent(new Event("change", { bubbles: true }));
+      const input = document.querySelector('.pigma-fov-input');
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
-    await sleep(100);
-    assert.deepEqual(await run("window.__errors"), [], "Opening panel, scrubbing FOV, panning/orbiting and enabling live playback must throw zero errors");
-
-    // 3. Close editor -> verify pluginData persisted animPlay:true + animation:0, zero editor ghost overlays, AND live canvas player animates!
-    await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
-    await waitFor(`!document.querySelector('[data-ligma-3d="panel"]')`, "3D edit panel did not close after edits");
-    await waitFor(`(() => {
-      const saved = JSON.parse(window.__pluginData["3d"] || "{}");
-      return saved.animPlay === true && saved.animation === 0;
-    })()`, "Checking 画布实时播放 on static animation=-1 did not persist animPlay:true and animation:0");
-    await waitFor(`[...document.querySelectorAll('[data-ligma-3d="overlay"]')].filter((el) => !el.querySelector('[data-ligma-3d="live-picture"]')).length === 0`, "Editor overlay did not clear after dirty close");
-
-    // Verify live canvas player starts and actually advances frames (not static)
-    await waitFor(`(() => {
-      const c = document.querySelector('[data-ligma-3d="live-picture"] canvas');
-      return !!c && c.width > 0 && c.height > 0 && c.closest('[data-ligma-3d="overlay"]')?.style.visibility === "visible";
-    })()`, "Live canvas playback overlay did not become visible after closing editor");
-    const sampleLiveFrame = () => run(`(() => {
-      const c = document.querySelector('[data-ligma-3d="live-picture"] canvas');
-      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-      let sum = 0;
-      for (let i = 0; i < d.length; i += 16) sum += d[i] + d[i + 1] + d[i + 2] + d[i + 3];
-      let weightedX = 0, count = 0;
-      for (let y = 0; y < c.height; y += 4) {
-        for (let x = 0; x < c.width; x += 4) {
-          const a = d[(y * c.width + x) * 4 + 3];
-          if (a > 20) { weightedX += x; count++; }
-        }
-      }
-      return { sum, count, cx: count ? weightedX / count : 0 };
+    assert.equal(await run(`document.querySelector('${panel} .dialog-apply').disabled`), true, "Invalid camera should block Apply");
+    await run(`(() => {
+      const input = document.querySelector('.pigma-fov-input');
+      input.value = '54';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const clip = document.querySelector('.animation-box select');
+      clip.value = '-1';
+      clip.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    const frame1 = await sampleLiveFrame();
-    assert.ok(frame1.count > 0, "Live canvas player rendered blank frame");
-    let animated = false;
-    for (let i = 0; i < 20; i++) {
-      await sleep(120);
-      const frame2 = await sampleLiveFrame();
-      if (frame2.count > 0 && Math.abs(frame2.cx - frame1.cx) > 0.5) {
-        animated = true;
-        break;
-      }
-    }
-    assert.equal(animated, true, "Live canvas playback remained static instead of animating frames");
+    await setLive(true);
+    await run(`document.querySelector('${panel} .dialog-apply').click()`);
+    await waitFor(`!document.querySelector('${panel}')`, "3D edit panel did not close after Apply");
+    const applied = await saved();
+    assert.equal(applied.fov, 54);
+    assert.equal(applied.scale, 100, "Changing the lens must not change the model scale");
+    assert.equal(applied.animPlay, true);
+    assert.equal(applied.animation, 0);
+    assert.equal(await run("window.__commits"), 1, "Applying view and playback should make one undo entry");
+    await waitFor(liveVisible, "Live canvas playback did not become visible after Apply");
+    await assertPlayback(liveFrame, "Live canvas playback remained static after Apply");
 
-    for (const z of [2.5, 0.5, 3, 1]) {
-      await run(`window.figma.viewport.zoom = ${z};`);
-      await sleep(50);
-      const editorOverlays = await run(`[...document.querySelectorAll('[data-ligma-3d="overlay"]')].filter((el) => !el.querySelector('[data-ligma-3d="live-picture"]')).length`);
-      assert.equal(editorOverlays, 0, `Stale editor overlay remained after dirty close at zoom=${z}`);
-    }
-    assert.deepEqual(await run("window.__errors"), [], "Closing panel and zooming must throw zero errors");
+    await run(`document.querySelector('[data-ligma-3d-bar]').click()`);
+    await waitFor(`!!document.querySelector('${preview}')`, "Editor did not reopen with saved live playback");
+    assert.equal(await run(liveVisible), true, "Opening the editor should not replace an active canvas player");
+    await setLive(false);
+    await waitFor(`!document.querySelector('${liveFrame}')`, "Turning off canvas playback should restore the baked fill");
+    await assertPlayback(preview, "Turning off canvas playback paused the editor preview");
+    await run(`document.querySelector('${panel} .dialog-cancel').click()`);
+    assert.deepEqual(await saved(), applied, "Cancelling must keep previously applied playback");
+    await waitFor(liveVisible, "Cancel did not restore the saved live canvas playback");
+    assert.deepEqual(await run("window.__errors"), [], "Editing, zooming, applying and cancelling must throw zero errors");
   } finally {
     if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ id: 0, method: "Browser.close" }));
