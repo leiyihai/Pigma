@@ -448,7 +448,8 @@ async function handleCreate(figma, core, node, rawMargins, params, codec) {
   if (!fill.imageHash) {
     return fail('IMAGE_UNREADABLE', '无法读取该图层的图片引用，未做修改');
   }
-  const mode = params.mode === undefined ? 'direct' : params.mode;
+  const rawMode = typeof params.mode === 'string' ? params.mode.trim() : params.mode;
+  const mode = rawMode === undefined || rawMode === null || rawMode === '' ? 'compact' : rawMode;
   if (mode !== 'direct' && mode !== 'compact') {
     return fail('INVALID_MODE', 'mode 仅支持 "direct" 或 "compact"');
   }

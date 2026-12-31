@@ -57,8 +57,8 @@ Pigma bundles the single-source `@myfigma/nine-slice` core into `src-tauri/bundl
 
 - `action`: `"create" | "upgrade" | "update"` (required)
 - `nodeId`: target layer or main component ID, supports `123:456` or `123-456` (required)
-- `margins`: `{ left, top, right, bottom }` non-negative pixel margins whose opposite sums stay below width/height (required)
-- `mode`: `"direct" | "compact"` (optional, `create` only, defaults to `"direct"`). For oversized, wide/tall buttons, bars, or panel backgrounds, prefer `"compact"` so stretchable regions are shrunk cleanly to a compact reusable base component; use `"direct"` only when preserving exact original pixel dimensions is explicitly required
+- `margins`: `{ left, top, right, bottom }` non-negative pixel margins whose opposite sums stay below width/height (required). Leave a small safe buffer (+4 to +8 px beyond the tightest corner arc, border stroke, bevel, or outer glow) rather than cutting right on the razor edge, while still keeping `left + right < width` and `top + bottom < height`
+- `mode`: `"compact" | "direct"` (optional, `create` only, defaults to `"compact"`). `"compact"` shrinks stretchable regions into a compact reusable base component; use `"direct"` only when preserving exact original pixel dimensions is explicitly required
 - `overlap`: `boolean` (optional, forced `false` in `compact` mode)
 - `name`: `string` (optional, `create` only)
 - `sessionId` / `fileName`: optional target file selector on the external MCP bridge (use `list_files` to inspect connected files)
@@ -66,8 +66,8 @@ Pigma bundles the single-source `@myfigma/nine-slice` core into `src-tauri/bundl
 ### Examples
 
 ```json
-{ "action": "create", "nodeId": "10:2", "margins": { "left": 16, "top": 12, "right": 16, "bottom": 12 }, "mode": "compact", "name": "Button Slice" }
-{ "action": "create", "nodeId": "10:1", "margins": { "left": 16, "top": 12, "right": 16, "bottom": 12 }, "mode": "direct", "name": "Exact-Size Card" }
-{ "action": "upgrade", "nodeId": "20:1", "margins": { "left": 10, "top": 10, "right": 10, "bottom": 10 } }
-{ "action": "update", "nodeId": "20:1", "margins": { "left": 15, "top": 12, "right": 15, "bottom": 12 } }
+{ "action": "create", "nodeId": "10:2", "margins": { "left": 20, "top": 16, "right": 20, "bottom": 16 }, "name": "Button Slice" }
+{ "action": "create", "nodeId": "10:1", "margins": { "left": 20, "top": 16, "right": 20, "bottom": 16 }, "mode": "direct", "name": "Exact-Size Card" }
+{ "action": "upgrade", "nodeId": "20:1", "margins": { "left": 14, "top": 14, "right": 14, "bottom": 14 } }
+{ "action": "update", "nodeId": "20:1", "margins": { "left": 18, "top": 16, "right": 18, "bottom": 16 } }
 ```

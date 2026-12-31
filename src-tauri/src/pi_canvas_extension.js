@@ -284,12 +284,13 @@ export default function (pi) {
   pi.registerTool({
     name: 'nine_slice',
     label: '九宫格组件',
-    description: '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update）。复用 @myfigma/nine-slice 单源核心并写入与 Power-Slice 兼容的 myfigma.nineSlice.v1 共享记录。处理过大、过宽或过高的按钮、长条、面板底图时，创建优先使用 mode="compact" 压缩可拉伸区域为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 mode="direct"。',
-    promptSnippet: '无弹窗创建、原位升级或更新 Figma 九宫格主组件（大尺寸/长条素材优先 compact 模式）。',
+    description: '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update）。复用 @myfigma/nine-slice 单源核心并写入与 Power-Slice 兼容的 myfigma.nineSlice.v1 共享记录。action="create" 默认使用 mode="compact"，将可拉伸区域压缩为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 mode="direct"。设置 margins 时不要卡在圆角、描边、斜切或外发光的极限边缘，建议外扩 +4 到 +8 px 安全冗余边距（同时保持 left + right < width、top + bottom < height）。',
+    promptSnippet: '无弹窗创建、原位升级或更新 Figma 九宫格主组件（create 默认 compact 模式，边距留少量安全冗余）',
     promptGuidelines: [
-      '需要对图片图层或主组件做九宫格切片时，直接调用 nine_slice 工具，无需让用户打开 Power-Slice 插件窗口。',
-      '普通图片用 action="create"；普通单图主组件用 action="upgrade"；已有九宫格主组件用 action="update"。',
-      '使用 action="create" 处理过大、过宽或过高的按钮、长条、弹窗/面板底图时，优先使用 mode="compact"，将可拉伸区域压缩成紧凑可复用的九宫格基础组件；仅当明确需要保留原始像素尺寸时才使用 mode="direct"。',
+      '需要对图片图层或主组件做九宫格切片时，直接调用 nine_slice 工具，无需让用户打开 Power-Slice 插件窗口',
+      '普通图片用 action="create"；普通单图主组件用 action="upgrade"；已有九宫格主组件用 action="update"',
+      '使用 action="create" 时默认就是 mode="compact"，会自动将可拉伸区域压缩成紧凑可复用的九宫格基础组件；仅当明确需要保留原始像素尺寸时才显式传 mode="direct"',
+      '设置 margins 时不要紧贴圆角弧度、边框描边、斜切或外发光的极限边界，建议在最紧视觉安全线外多留 +4 到 +8 px 的安全冗余边距，同时确保 left + right < width 且 top + bottom < height',
     ],
     parameters: Type.Object(
       {
@@ -306,12 +307,12 @@ export default function (pi) {
             right: Type.Number({ minimum: 0 }),
             bottom: Type.Number({ minimum: 0 }),
           },
-          { additionalProperties: false, description: '四边固定像素边距' },
+          { additionalProperties: false, description: '四边固定像素边距（非负数，保持 left + right < width、top + bottom < height；建议在最紧圆角、描边、斜切或外发光外多留 +4 到 +8 px 安全冗余，避免卡在极限边缘）' },
         ),
         mode: Type.Optional(Type.Union([
-          Type.Literal('direct'),
           Type.Literal('compact'),
-        ], { description: '仅 create 有效：compact 将可拉伸区域压缩为紧凑可复用基础组件（过大、过宽/过高的按钮、长条或面板底图优先使用）；direct 保留原始像素尺寸（默认，仅在明确要求保留原尺寸时使用）' })),
+          Type.Literal('direct'),
+        ], { default: 'compact', description: '仅 create 有效，默认 "compact"：compact 将可拉伸区域压缩为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 direct' })),
         overlap: Type.Optional(Type.Boolean({ description: '是否启用接缝微重叠（compact 模式下自动为 false）' })),
         name: Type.Optional(Type.String({ description: '仅 create 有效：新九宫格主组件名称' })),
       },

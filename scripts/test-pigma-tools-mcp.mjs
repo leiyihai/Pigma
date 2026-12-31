@@ -37,6 +37,10 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (parsed.tool === 'nine_slice') {
+      const effectiveMode = parsed.params.action === 'create' ? (parsed.params.mode || 'compact') : parsed.params.action;
+      const margins = parsed.params.margins;
+      const width = effectiveMode === 'compact' ? margins.left + 1 + margins.right : 120;
+      const height = effectiveMode === 'compact' ? margins.top + 1 + margins.bottom : 80;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         ok: true,
@@ -44,10 +48,10 @@ const server = http.createServer((req, res) => {
           ok: true,
           componentId: '99:1',
           name: parsed.params.name ?? 'Slice',
-          width: 120,
-          height: 80,
-          margins: parsed.params.margins,
-          mode: parsed.params.action === 'create' ? (parsed.params.mode ?? 'direct') : parsed.params.action,
+          width,
+          height,
+          margins,
+          mode: effectiveMode,
         },
       }));
       return;
@@ -97,13 +101,34 @@ try {
   const names = listRes.result.tools.map((t) => t.name);
   assert.ok(names.includes('list_files'));
   assert.ok(names.includes('nine_slice'));
+  const nineSliceTool = listRes.result.tools.find((t) => t.name === 'nine_slice');
+  assert.equal(nineSliceTool.inputSchema.properties.mode.default, 'compact');
+  assert.match(nineSliceTool.inputSchema.properties.mode.description, /默认.*compact/);
+  assert.match(nineSliceTool.inputSchema.properties.margins.description, /\+4.*\+8/);
 
   const filesRes = await rpc(3, 'tools/call', { name: 'list_files', arguments: {} });
   assert.equal(filesRes.result.isError, undefined);
   const filesJson = JSON.parse(filesRes.result.content[0].text);
   assert.equal(filesJson.files[0].sessionId, 'pigma-abc');
 
-  const createRes = await rpc(4, 'tools/call', {
+  const createDefaultRes = await rpc(4, 'tools/call', {
+    name: 'nine_slice',
+    arguments: {
+      action: 'create',
+      nodeId: '10:2',
+      margins: { left: 16, top: 12, right: 16, bottom: 12 },
+      name: 'Button',
+      sessionId: 'pigma-abc',
+    },
+  });
+  assert.equal(createDefaultRes.result.isError, undefined);
+  const createdDefault = JSON.parse(createDefaultRes.result.content[0].text);
+  assert.equal(createdDefault.mode, 'compact');
+  assert.equal(createdDefault.width, 33);
+  assert.equal(createdDefault.height, 25);
+  assert.equal(received[1].payload.params.mode, undefined);
+
+  const createDirectRes = await rpc(5, 'tools/call', {
     name: 'nine_slice',
     arguments: {
       action: 'create',
@@ -114,13 +139,17 @@ try {
       sessionId: 'pigma-abc',
     },
   });
-  assert.equal(createRes.result.isError, undefined);
-  const created = JSON.parse(createRes.result.content[0].text);
-  assert.equal(created.componentId, '99:1');
-  assert.equal(received[1].payload.sessionId, 'pigma-abc');
-  assert.equal(received[1].payload.params.action, 'create');
+  assert.equal(createDirectRes.result.isError, undefined);
+  const createdDirect = JSON.parse(createDirectRes.result.content[0].text);
+  assert.equal(createdDirect.componentId, '99:1');
+  assert.equal(createdDirect.mode, 'direct');
+  assert.equal(createdDirect.width, 120);
+  assert.equal(createdDirect.height, 80);
+  assert.equal(received[2].payload.sessionId, 'pigma-abc');
+  assert.equal(received[2].payload.params.action, 'create');
+  assert.equal(received[2].payload.params.mode, 'direct');
 
-  const errRes = await rpc(5, 'tools/call', {
+  const errRes = await rpc(6, 'tools/call', {
     name: 'nine_slice',
     arguments: {
       action: 'create',

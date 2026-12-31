@@ -24,7 +24,7 @@ const TOOLS = [
   {
     name: 'nine_slice',
     description:
-      '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update），复用 @myfigma/nine-slice 单源核心并写入 myfigma.nineSlice.v1 兼容记录。处理过大、过宽或过高的按钮、长条、面板底图时，优先使用 mode="compact" 压缩可拉伸区域为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 mode="direct"',
+      '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update），复用 @myfigma/nine-slice 单源核心并写入 myfigma.nineSlice.v1 兼容记录。action="create" 默认使用 mode="compact" 将可拉伸区域压缩为紧凑可复用基础组件，仅在明确要求保留原始像素尺寸时使用 mode="direct"。设置 margins 时不要卡在圆角、描边、斜切或外发光的极限边界，建议多留 +4 到 +8 px 安全冗余边距（同时保持 left + right < width、top + bottom < height）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -47,12 +47,13 @@ const TOOLS = [
           },
           required: ['left', 'top', 'right', 'bottom'],
           additionalProperties: false,
-          description: '四边固定像素边距（非负数，左右之和须小于宽、上下之和须小于高）',
+          description: '四边固定像素边距（非负数，左右之和须小于宽、上下之和须小于高；建议比最紧圆角、描边、斜切或外发光外扩 +4 到 +8 px 安全冗余，避免卡在极限边缘）',
         },
         mode: {
           type: 'string',
-          enum: ['direct', 'compact'],
-          description: '仅 create 有效：compact 将可拉伸区域压缩为紧凑可复用基础组件（过大、过宽/过高的按钮、长条或面板底图优先使用）；direct 保留原始像素尺寸（默认，仅在明确要求保留原尺寸时使用）',
+          enum: ['compact', 'direct'],
+          default: 'compact',
+          description: '仅 create 有效，默认 "compact"：compact 将可拉伸区域压缩为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 direct',
         },
         overlap: {
           type: 'boolean',

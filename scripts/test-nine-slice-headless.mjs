@@ -213,7 +213,7 @@ const { core, executeNineSlice } = loadRuntime();
   });
 }
 
-// 2. create (compact): compresses uniform solid image center to 1px and stores imageSize
+// 2. create (default compact & empty mode): omitting mode defaults to compact, compresses uniform center to 1px and forces overlap=false
 {
   const figma = createFakeFigma();
   const width = 40;
@@ -244,7 +244,6 @@ const { core, executeNineSlice } = loadRuntime();
       action: 'create',
       nodeId: '10:2',
       margins: { left: 8, top: 6, right: 8, bottom: 6 },
-      mode: 'compact',
       overlap: true,
     },
     {
@@ -254,7 +253,7 @@ const { core, executeNineSlice } = loadRuntime();
   );
 
   assert.equal(res.ok, true);
-  assert.equal(res.mode, 'compact');
+  assert.equal(res.mode, 'compact', 'omitted mode on create must default to compact');
   assert.equal(res.width, 8 + 1 + 8, 'uniform horizontal center collapses to 1px');
   assert.equal(res.height, 6 + 1 + 6, 'uniform vertical center collapses to 1px');
   assert.equal(src.removed, false);
@@ -263,6 +262,25 @@ const { core, executeNineSlice } = loadRuntime();
   const parsed = core.parseSliceGeometry(JSON.parse(comp.getSharedPluginData('myfigma_nine_slice', 'record')));
   assert.equal(parsed.overlap, false, 'compact mode forces overlap=false');
   assert.deepEqual(plain(parsed.imageSize), { width: 17, height: 13 });
+
+  const emptyModeRes = await executeNineSlice(
+    figma,
+    core,
+    {
+      action: 'create',
+      nodeId: '10:2',
+      margins: { left: 8, top: 6, right: 8, bottom: 6 },
+      mode: '',
+    },
+    {
+      decodeImage: async () => ({ width, height, data: rgba }),
+      encodePng: async (img) => new Uint8Array([img.width, img.height]),
+    },
+  );
+  assert.equal(emptyModeRes.ok, true);
+  assert.equal(emptyModeRes.mode, 'compact', 'empty mode on create must default to compact');
+  assert.equal(emptyModeRes.width, 17);
+  assert.equal(emptyModeRes.height, 13);
 }
 
 // 3. upgrade (root fill & single full-coverage child) + update (preserves componentId, canvas size, instances)
@@ -432,13 +450,30 @@ const { core, executeNineSlice } = loadRuntime();
     height: 60,
     fills: [{ type: 'IMAGE', imageHash: 'h-val', scaleMode: 'FILL' }],
   });
-  const rOverflow = await executeNineSlice(figma, core, {
+  const rOverflowDirect = await executeNineSlice(figma, core, {
     action: 'create',
     nodeId: '40:7',
     margins: { left: 50, top: 10, right: 50, bottom: 10 },
+    mode: 'direct',
   });
-  assert.equal(rOverflow.ok, false);
-  assert.equal(rOverflow.code, 'INVALID_MARGINS');
+  assert.equal(rOverflowDirect.ok, false);
+  assert.equal(rOverflowDirect.code, 'INVALID_MARGINS');
+
+  const rOverflowCompact = await executeNineSlice(
+    figma,
+    core,
+    {
+      action: 'create',
+      nodeId: '40:7',
+      margins: { left: 50, top: 10, right: 50, bottom: 10 },
+    },
+    {
+      decodeImage: async () => ({ width: 100, height: 60, data: new Uint8ClampedArray(100 * 60 * 4) }),
+      encodePng: async () => new Uint8Array([1]),
+    },
+  );
+  assert.equal(rOverflowCompact.ok, false);
+  assert.equal(rOverflowCompact.code, 'INVALID_MARGINS');
   assert.equal(figma._liveRects.length, 0, 'invalid calls must not create any slice rects');
 }
 
