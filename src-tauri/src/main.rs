@@ -39,6 +39,7 @@ mod mcp_clients;
 mod models;
 mod modules;
 mod new_home;
+mod nine_slice_bridge;
 mod notifications;
 mod objects;
 mod page_avatars;
@@ -234,6 +235,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
 /// Undoes what Ligma started or borrowed, before it quits. Also run when an
 /// update's installer quits Ligma
 fn shut_down(app: &tauri::AppHandle) {
+    nine_slice_bridge::shut_down();
     #[cfg(windows)]
     pi_panel::shut_down(app);
     if let Some(mut agent) = app.state::<FontAgent>().0.lock().unwrap().take() {
@@ -423,6 +425,7 @@ fn main() {
             app.manage(presence::start(app.handle(), &settings));
             game_mode::start(app.handle());
             notifications::start(app.handle());
+            nine_slice_bridge::start(app.handle());
 
             let window = tabs::build_window(app.handle(), tabs::MAIN, tauri::LogicalSize::new(1440.0, 900.0), true)?;
             let handle = app.handle().clone();

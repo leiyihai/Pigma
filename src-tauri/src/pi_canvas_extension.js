@@ -282,6 +282,50 @@ export default function (pi) {
   }
 
   pi.registerTool({
+    name: 'nine_slice',
+    label: '九宫格组件',
+    description: '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update）。复用 @myfigma/nine-slice 单源核心并写入与 Power-Slice 兼容的 myfigma.nineSlice.v1 共享记录。',
+    promptSnippet: '无弹窗创建、原位升级或更新 Figma 九宫格主组件。',
+    promptGuidelines: [
+      '需要对图片图层或主组件做九宫格切片时，直接调用 nine_slice 工具，无需让用户打开 Power-Slice 插件窗口。',
+      '普通图片用 action="create"（mode 可选 "direct" 或 "compact"）；普通单图主组件用 action="upgrade"；已有九宫格主组件用 action="update"。',
+    ],
+    parameters: Type.Object(
+      {
+        action: Type.Union([
+          Type.Literal('create'),
+          Type.Literal('upgrade'),
+          Type.Literal('update'),
+        ], { description: 'create 创建新九宫格组件；upgrade 原位升级单图主组件；update 更新已有九宫格主组件' }),
+        nodeId: Type.String({ description: '目标图层或主组件 ID（支持 123:456 或 123-456）' }),
+        margins: Type.Object(
+          {
+            left: Type.Number({ minimum: 0 }),
+            top: Type.Number({ minimum: 0 }),
+            right: Type.Number({ minimum: 0 }),
+            bottom: Type.Number({ minimum: 0 }),
+          },
+          { additionalProperties: false, description: '四边固定像素边距' },
+        ),
+        mode: Type.Optional(Type.Union([
+          Type.Literal('direct'),
+          Type.Literal('compact'),
+        ], { description: '仅 create 有效：direct 原图直出（默认），compact 紧凑压缩' })),
+        overlap: Type.Optional(Type.Boolean({ description: '是否启用接缝微重叠（compact 模式下自动为 false）' })),
+        name: Type.Optional(Type.String({ description: '仅 create 有效：新九宫格主组件名称' })),
+      },
+      { additionalProperties: false },
+    ),
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      const result = await callHost(ctx, signal, 'nine_slice', params);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+        details: {},
+      };
+    },
+  });
+
+  pi.registerTool({
     name: 'publish_generated_image',
     label: '交付生成图原件',
     description: '交付本轮生成、已落盘且位于项目工作区的 PNG/JPEG/WebP/GIF 原图。Pigma 只保存局部预览与原件引用。不要交付输入参考图、旧素材或 URL。',

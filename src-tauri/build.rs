@@ -27,10 +27,11 @@ fn main() {
 // by `tools/ligma-pi-panel/prepare-image-tools.mjs`. When absent (for example
 // during a clean patch check without pre-staged artifacts), write safe stubs so
 // `include_str!` in `pigma_image_tools.rs` still compiles.
-const PIGMA_IMAGE_TOOLS_FILES: [(&str, &str); 5] = [
+const PIGMA_IMAGE_TOOLS_FILES: [(&str, &str); 6] = [
     ("matting-core.js", "/* pigma-image-tools stub: matting-core.js */\n"),
     ("image-matting-code.js", "/* pigma-image-tools stub: image-matting-code.js */\n"),
     ("image-matting-ui.html", "<!doctype html><html><body></body></html>\n"),
+    ("nine-slice-core.js", "/* pigma-image-tools stub: nine-slice-core.js */\n"),
     ("nine-slice-code.js", "/* pigma-image-tools stub: nine-slice-code.js */\n"),
     ("nine-slice-ui.html", "<!doctype html><html><body></body></html>\n"),
 ];
