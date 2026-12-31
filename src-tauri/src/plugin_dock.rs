@@ -110,6 +110,8 @@ fn normalize_pinned_value(raw: &Value) -> Option<PinnedPlugin> {
     }
     let raw_id = obj
         .get("id")
+        .or_else(|| obj.get("pluginId"))
+        .or_else(|| obj.get("plugin_id"))
         .and_then(Value::as_str)
         .map(|s| clean_text(s, MAX_ID_LENGTH))
         .unwrap_or_default();
@@ -128,7 +130,7 @@ fn normalize_pinned_value(raw: &Value) -> Option<PinnedPlugin> {
         .get("source")
         .and_then(Value::as_str)
         .map(|s| clean_text(s, 16))
-        .filter(|s| s == "dev" || s == "saved")
+        .filter(|s| matches!(s.as_str(), "dev" | "saved" | "builtin"))
         .or_else(|| {
             if development == Some(true) || manifest.is_some() || id.starts_with("dev:") {
                 Some("dev".to_owned())
@@ -143,6 +145,8 @@ fn normalize_pinned_value(raw: &Value) -> Option<PinnedPlugin> {
         .filter(|s| !s.is_empty());
     let icon_url = obj
         .get("iconUrl")
+        .or_else(|| obj.get("icon_url"))
+        .or_else(|| obj.get("redirect_icon_url"))
         .and_then(Value::as_str)
         .map(safe_icon_url)
         .unwrap_or_default();
@@ -364,7 +368,7 @@ pub fn pin_entry(
     }
     let clean_source = source
         .map(|s| clean_text(s, 16))
-        .filter(|s| s == "dev" || s == "saved");
+        .filter(|s| matches!(s.as_str(), "dev" | "saved" | "builtin"));
     let clean_manifest = manifest
         .map(|s| clean_text(s, MAX_MANIFEST_LENGTH))
         .filter(|s| !s.is_empty());
@@ -396,8 +400,7 @@ pub fn pin_entry(
         return false;
     }
     let is_dev = clean_source.as_deref() == Some("dev")
-        || clean_manifest.is_some()
-        || id.starts_with("dev:");
+        || (clean_source.is_none() && (clean_manifest.is_some() || id.starts_with("dev:")));
     store.pinned.push(PinnedPlugin {
         id,
         name,
@@ -535,13 +538,17 @@ pub struct DevIconMeta {
 }
 
 /// Builds the local icon lookup tables (`byManifest`, `byId`, `byName`) for
-/// enabled dev plugins. Duplicate ids or names are excluded to avoid mismatches
+/// enabled dev plugins. Duplicate ids or names with conflicting icons are
+/// excluded to avoid mismatches
 pub fn build_local_icons(items: &[DevIconMeta]) -> Value {
-    let mut by_manifest: HashMap<String, String> = HashMap::new();
+    let mut loaded: Vec<(&DevIconMeta, String)> = Vec::new();
     let mut id_counts: HashMap<String, usize> = HashMap::new();
     let mut name_counts: HashMap<String, usize> = HashMap::new();
 
     for item in items {
+        let Some(data_url) = read_local_icon_for_manifest(&item.manifest) else {
+            continue;
+        };
         if let Some(id) = item
             .id
             .as_deref()
@@ -554,15 +561,14 @@ pub fn build_local_icons(items: &[DevIconMeta]) -> Value {
         if !name.is_empty() {
             *name_counts.entry(name).or_insert(0) += 1;
         }
+        loaded.push((item, data_url));
     }
 
+    let mut by_manifest: HashMap<String, String> = HashMap::new();
     let mut by_id: HashMap<String, String> = HashMap::new();
     let mut by_name: HashMap<String, String> = HashMap::new();
 
-    for item in items {
-        let Some(data_url) = read_local_icon_for_manifest(&item.manifest) else {
-            continue;
-        };
+    for (item, data_url) in loaded {
         by_manifest.insert(item.manifest.display().to_string(), data_url.clone());
         if let Some(id) = item
             .id
@@ -843,5 +849,52 @@ mod tests {
 
         assert!(unpin_entry(&mut store, "c"));
         assert_eq!(store.pinned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn normalize_supports_legacy_plugin_id_and_builtin_source() {
+        let raw = serde_json::json!({
+            "version": 1,
+            "pinned": [
+                {
+                    "pluginId": "figma-project-assets-image-matting",
+                    "name": "图片工具箱",
+                    "source": "builtin"
+                },
+                {
+                    "plugin_id": "saved-42",
+                    "name": "Figwright",
+                    "redirect_icon_url": "https://cdn.example.com/figwright.png"
+                }
+            ]
+        });
+        let store = normalize_store_value(&raw);
+        assert_eq!(store.pinned.len(), 2);
+        assert_eq!(store.pinned[0].id, "figma-project-assets-image-matting");
+        assert_eq!(store.pinned[0].source.as_deref(), Some("builtin"));
+        assert_eq!(store.pinned[1].id, "saved-42");
+        assert_eq!(store.pinned[1].icon_url, "https://cdn.example.com/figwright.png");
+    }
+
+    #[test]
+    fn build_local_icons_keeps_unique_icon_when_duplicate_entry_has_no_icon() {
+        let dir1 = temp_dir("dup-icon-with");
+        let dir2 = temp_dir("dup-icon-without");
+        let m1 = dir1.join("manifest.json");
+        let m2 = dir2.join("manifest.json");
+        fs::write(&m1, "{}").unwrap();
+        fs::write(&m2, "{}").unwrap();
+        fs::write(dir1.join("icon.png"), make_png(64, 64)).unwrap();
+
+        let icons = build_local_icons(&[
+            DevIconMeta { manifest: m1.clone(), id: Some("dup-id".into()), name: "SameName".into() },
+            DevIconMeta { manifest: m2, id: Some("dup-id".into()), name: "SameName".into() },
+        ]);
+        assert!(icons["byManifest"][m1.display().to_string()].as_str().is_some());
+        assert!(icons["byId"]["dup-id"].as_str().is_some());
+        assert!(icons["byName"]["samename"].as_str().is_some());
+
+        let _ = fs::remove_dir_all(&dir1);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }

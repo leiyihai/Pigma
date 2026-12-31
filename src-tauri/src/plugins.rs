@@ -182,6 +182,32 @@ fn save(app: &AppHandle, entries: &[Entry]) -> Result<(), String> {
 /// Origin of the links `PAGE_JS` opens to report a click
 pub const SIGNAL_HOST: &str = "plugins.ligma.invalid";
 
+struct BuiltinPlugin {
+    id: &'static str,
+    name: &'static str,
+    code: &'static str,
+    html: &'static str,
+}
+
+const BUILTIN_PLUGINS: &[BuiltinPlugin] = &[
+    BuiltinPlugin {
+        id: "figma-project-assets-image-matting",
+        name: "图片工具箱",
+        code: include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/image-matting-code.js")),
+        html: include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/image-matting-ui.html")),
+    },
+    BuiltinPlugin {
+        id: "figma-project-assets-nine-slice",
+        name: "Power-Slice",
+        code: include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/nine-slice-code.js")),
+        html: include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/nine-slice-ui.html")),
+    },
+];
+
+fn find_builtin(id: &str) -> Option<&'static BuiltinPlugin> {
+    BUILTIN_PLUGINS.iter().find(|plugin| plugin.id == id)
+}
+
 /// A secret for this run of Ligma, in `PAGE_JS` and every link it opens, so
 /// only that script can run or remove plugins: other frames, like plugin
 /// UIs, can open links too but can't read it
@@ -277,6 +303,21 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
             let known = load(app).into_iter().any(|entry| entry.enabled && Some(&entry.manifest) == manifest.as_ref());
             if let (true, Some(manifest)) = (known, manifest) {
                 run(app, tab, &manifest, param("command").filter(|command| !command.is_empty()));
+            }
+        }
+        "/run-builtin" => {
+            if let Some(id) = param("id") {
+                if let Some(builtin) = find_builtin(&id) {
+                    run_builtin(
+                        app,
+                        tab,
+                        builtin.id,
+                        builtin.name,
+                        builtin.code,
+                        builtin.html,
+                        param("command").filter(|command| !command.is_empty()),
+                    );
+                }
             }
         }
         "/remove" => {
@@ -1438,7 +1479,7 @@ const PAGE_JS: &str = r##"(() => {
     @media (prefers-reduced-motion: reduce) { #ligma-rail > button > div > * { transition: none; } }
     .ligma-rail-image { display: block; width: 24px; height: 24px; border-radius: 6px; object-fit: cover; }
     .ligma-dock-letter { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1; background: var(--color-bg-tertiary, rgba(127, 127, 127, 0.18)); color: var(--color-text, inherit); user-select: none; }
-    .ligma-dock-popover { position: fixed; z-index: 2147483000; width: 280px; max-height: 380px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)); background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); overflow: hidden; font-family: inherit; font-size: 12px; }
+    .ligma-dock-popover { position: fixed; z-index: 2147483000; width: 280px; max-height: 420px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)); background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); overflow: hidden; font-family: inherit; font-size: 12px; }
     .ligma-dock-header { display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px; border-bottom: 1px solid var(--color-border, rgba(127, 127, 127, 0.18)); }
     .ligma-dock-title { flex: 1; font-weight: 600; font-size: 12px; }
     .ligma-dock-action { padding: 2px 8px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)); border-radius: 5px; background: transparent; color: inherit; font-size: 11px; cursor: pointer; }
@@ -1446,7 +1487,7 @@ const PAGE_JS: &str = r##"(() => {
     .ligma-dock-search-wrap { padding: 8px 10px 6px; }
     .ligma-dock-search { width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.28)); background: var(--color-bg-secondary, rgba(127, 127, 127, 0.08)); color: inherit; font-size: 12px; outline: none; }
     .ligma-dock-search:focus { border-color: var(--color-border-selected, #0d99ff); }
-    .ligma-dock-list { flex: 1; overflow-y: auto; padding: 0 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+    .ligma-dock-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 8px; display: flex; flex-direction: column; gap: 2px; }
     .ligma-dock-item { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 6px; }
     .ligma-dock-item:hover { background: var(--color-bg-hover, rgba(127, 127, 127, 0.12)); }
     .ligma-dock-item-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -2026,32 +2067,73 @@ const PAGE_JS: &str = r##"(() => {
     }
     RAIL.separator = top.querySelector('[role="separator"]')?.className || RAIL.separator;
   };
+  const BUILTIN_PLUGINS = [
+    { id: "figma-project-assets-image-matting", name: "图片工具箱", editorTypes: ["figma"] },
+    { id: "figma-project-assets-nine-slice", name: "Power-Slice", editorTypes: ["figma"] },
+  ];
+  const normName = (value) => String(value ?? "").trim().toLowerCase();
+  const normPath = (value) => String(value ?? "").trim().replace(/\//g, "\\").toLowerCase();
   const firstChar = (name) => {
     const trimmed = String(name ?? "").trim();
     if (!trimmed) return "?";
     const ch = Array.from(trimmed)[0];
     return /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
   };
-  const localIconFor = (entry, resolvedDev) => {
-    const icons = dockState?.localIcons ?? {};
-    const manifest = resolvedDev?.manifest || entry?.manifest || "";
-    if (manifest && icons.byManifest?.[manifest]) return icons.byManifest[manifest];
-    const id = resolvedDev?.id || entry?.id || "";
-    if (id && icons.byId?.[id]) return icons.byId[id];
-    const nameKey = String(resolvedDev?.name || entry?.name || "").trim().toLowerCase();
-    if (nameKey && icons.byName?.[nameKey]) return icons.byName[nameKey];
+  const lookupManifestIcon = (byManifest, manifest) => {
+    if (!manifest || !byManifest) return "";
+    if (byManifest[manifest]) return byManifest[manifest];
+    const target = normPath(manifest);
+    for (const [key, value] of Object.entries(byManifest)) {
+      if (normPath(key) === target) return value;
+    }
     return "";
   };
-  const iconCandidates = (figmaIcon, localIcon) => {
+  const localIconFor = (entry, resolved) => {
+    const icons = dockState?.localIcons ?? {};
+    const resolvedDev = resolved?.kind === "dev" ? resolved.plugin : null;
+    const entryId = String(entry?.id ?? "").trim();
+    const manifestCandidates = [
+      resolvedDev?.manifest,
+      entry?.manifest,
+      entryId.startsWith("dev:") ? entryId.slice(4) : "",
+    ];
+    for (const manifest of manifestCandidates) {
+      const hit = lookupManifestIcon(icons.byManifest, manifest);
+      if (hit) return hit;
+    }
+    const idCandidates = [
+      resolvedDev?.id,
+      resolved?.kind === "saved" ? resolved.plugin.plugin_id : "",
+      resolved?.kind === "builtin" ? resolved.plugin.id : "",
+      entryId && !entryId.startsWith("name:") && !entryId.startsWith("dev:") ? entryId : "",
+    ];
+    for (const id of idCandidates) {
+      const key = String(id ?? "").trim();
+      if (key && icons.byId?.[key]) return icons.byId[key];
+    }
+    const nameCandidates = [
+      resolvedDev?.name,
+      resolved?.plugin?.name,
+      entry?.name,
+      entryId.startsWith("name:") ? entryId.slice(5) : "",
+    ];
+    for (const name of nameCandidates) {
+      const key = normName(name);
+      if (key && icons.byName?.[key]) return icons.byName[key];
+    }
+    return "";
+  };
+  const savedIconUrl = (plugin) => plugin?.redirect_icon_url || plugin?.icon_url || "";
+  const iconCandidates = (...urls) => {
     const list = [];
-    for (const url of [figmaIcon, localIcon]) {
+    for (const url of urls) {
       const value = typeof url === "string" ? url.trim() : "";
       if (value && !list.includes(value)) list.push(value);
     }
     return list;
   };
-  const createDockIcon = (name, figmaIcon, localIcon) => {
-    const queue = iconCandidates(figmaIcon, localIcon);
+  const createDockIcon = (name, ...urls) => {
+    const queue = iconCandidates(...urls);
     const makeLetter = () => {
       const letter = el("span", "ligma-dock-letter");
       letter.textContent = firstChar(name);
@@ -2110,61 +2192,73 @@ const PAGE_JS: &str = r##"(() => {
       run: () => callback(),
     }));
   };
-  const resolvePinned = (entry, devList, savedList) => {
-    const id = String(entry?.id ?? "");
-    const manifest = entry?.manifest ? String(entry.manifest) : "";
-    const nameLower = String(entry?.name ?? "").trim().toLowerCase();
+  const resolvePinned = (entry, devList, savedList, builtinList) => {
+    const id = String(entry?.id ?? "").trim();
+    const manifest = entry?.manifest ? String(entry.manifest).trim() : "";
+    const manifestNorm = normPath(manifest || (id.startsWith("dev:") ? id.slice(4) : ""));
+    const entryName = normName(entry?.name);
+    const idName = id.startsWith("name:") ? normName(id.slice(5)) : "";
+    const matchesName = (plugin) => {
+      const pName = normName(plugin?.name);
+      return !!pName && (pName === entryName || pName === idName);
+    };
+    // 1) Enabled local dev plugins (manifest, id, or trimmed case-insensitive name)
     const devMatch =
-      (manifest && devList.find((p) => p.manifest === manifest)) ||
-      (id && devList.find((p) => (p.id && p.id === id) || `dev:${p.manifest}` === id)) ||
-      (id.startsWith("name:") && devList.find((p) => p.name === id.slice(5))) ||
-      (entry?.source === "dev" && nameLower && devList.filter((p) => p.name.trim().toLowerCase() === nameLower).length === 1
-        ? devList.find((p) => p.name.trim().toLowerCase() === nameLower)
-        : null);
+      (manifestNorm && devList.find((p) => normPath(p.manifest) === manifestNorm)) ||
+      (id && devList.find((p) => (p.id && String(p.id) === id) || normPath(`dev:${p.manifest}`) === normPath(id))) ||
+      devList.find(matchesName) ||
+      null;
     if (devMatch) return { kind: "dev", plugin: devMatch };
+    // 2) Figma saved plugins (id or trimmed case-insensitive name)
     const savedMatch =
-      (id && savedList.find((p) => p.plugin_id === id)) ||
-      (id.startsWith("name:") && savedList.find((p) => p.name === id.slice(5))) ||
-      (entry?.source !== "dev" && nameLower && savedList.filter((p) => p.name.trim().toLowerCase() === nameLower).length === 1
-        ? savedList.find((p) => p.name.trim().toLowerCase() === nameLower)
-        : null);
+      (id && savedList.find((p) => String(p.plugin_id) === id)) ||
+      savedList.find(matchesName) ||
+      null;
     if (savedMatch) return { kind: "saved", plugin: savedMatch };
+    // 3) Pigma built-in plugins (id or trimmed case-insensitive name)
+    const builtins = builtinList ?? BUILTIN_PLUGINS;
+    const builtinMatch =
+      (id && builtins.find((p) => p.id === id)) ||
+      builtins.find(matchesName) ||
+      null;
+    if (builtinMatch) return { kind: "builtin", plugin: builtinMatch };
     return null;
   };
-  const dockCandidateId = (candidate) =>
-    candidate.kind === "dev" ? (candidate.plugin.id || `dev:${candidate.plugin.manifest}`) : candidate.plugin.plugin_id;
-  const isCandidatePinned = (candidate) => {
+  const dockCandidateId = (candidate) => {
+    if (candidate.kind === "dev") return candidate.plugin.id || `dev:${candidate.plugin.manifest}`;
+    if (candidate.kind === "builtin") return candidate.plugin.id;
+    return candidate.plugin.plugin_id;
+  };
+  const findPinnedForCandidate = (candidate) => {
     const pinned = dockState?.pinned ?? [];
     const cid = dockCandidateId(candidate);
-    if (candidate.kind === "dev") {
-      return pinned.some(
-        (entry) =>
-          entry.id === cid ||
-          (entry.manifest && entry.manifest === candidate.plugin.manifest) ||
-          entry.id === `dev:${candidate.plugin.manifest}` ||
-          (candidate.plugin.id && entry.id === candidate.plugin.id),
-      );
-    }
-    return pinned.some((entry) => entry.id === cid || entry.id === `name:${candidate.plugin.name}`);
+    const candName = normName(candidate.plugin.name);
+    return pinned.find((entry) => {
+      const entryId = String(entry.id ?? "").trim();
+      if (entryId === cid) return true;
+      if (candidate.kind === "dev") {
+        const candManifest = normPath(candidate.plugin.manifest);
+        if (entry.manifest && normPath(entry.manifest) === candManifest) return true;
+        if (entryId.startsWith("dev:") && normPath(entryId.slice(4)) === candManifest) return true;
+        if (candidate.plugin.id && entryId === String(candidate.plugin.id)) return true;
+      }
+      if (candName && (normName(entry.name) === candName || (entryId.startsWith("name:") && normName(entryId.slice(5)) === candName))) {
+        return true;
+      }
+      return false;
+    }) ?? null;
   };
+  const isCandidatePinned = (candidate) => !!findPinnedForCandidate(candidate);
   const togglePinCandidate = (candidate) => {
     const pinned = dockState?.pinned ?? [];
-    if (isCandidatePinned(candidate)) {
-      const cid = dockCandidateId(candidate);
-      const match = pinned.find((entry) =>
-        candidate.kind === "dev"
-          ? entry.id === cid || entry.manifest === candidate.plugin.manifest || entry.id === `dev:${candidate.plugin.manifest}`
-          : entry.id === cid || entry.id === `name:${candidate.plugin.name}`,
-      );
-      if (!match) return;
-      dockState.pinned = pinned.filter((entry) => entry.id !== match.id);
-      signal("dock-unpin", { id: match.id });
+    const existing = findPinnedForCandidate(candidate);
+    if (existing) {
+      dockState.pinned = pinned.filter((entry) => entry.id !== existing.id);
+      signal("dock-unpin", { id: existing.id });
     } else {
       const id = dockCandidateId(candidate);
-      const iconUrl =
-        candidate.kind === "saved" && /^https?:\/\//i.test(candidate.plugin.redirect_icon_url ?? "")
-          ? candidate.plugin.redirect_icon_url
-          : "";
+      const rawIcon = candidate.kind === "saved" ? savedIconUrl(candidate.plugin) : "";
+      const iconUrl = /^https?:\/\//i.test(rawIcon) ? rawIcon : "";
       const manifest = candidate.kind === "dev" ? candidate.plugin.manifest : "";
       const entry = {
         id,
@@ -2210,13 +2304,13 @@ const PAGE_JS: &str = r##"(() => {
     return button;
   };
   const dockPinnedButton = (core, entry, index, total, resolved) => {
-    const figmaIcon = resolved?.kind === "saved" ? resolved.plugin.redirect_icon_url : entry.iconUrl;
-    const localIcon = localIconFor(entry, resolved?.kind === "dev" ? resolved.plugin : null);
-    const icon = createDockIcon(entry.name, figmaIcon, localIcon);
+    const figmaIcon = resolved?.kind === "saved" ? savedIconUrl(resolved.plugin) : "";
+    const localIcon = localIconFor(entry, resolved);
+    const icon = createDockIcon(entry.name, figmaIcon, entry.iconUrl, localIcon);
     const problem = resolved?.kind === "dev" ? resolved.plugin.problem : null;
     const label = !resolved ? `${entry.name}（未找到或已失效）` : problem ? `${entry.name}（${problem}）` : entry.name;
     const getCommands = () => {
-      if (!resolved) return [];
+      if (!resolved || resolved.kind === "builtin") return [];
       return resolved.kind === "dev"
         ? devCommandEntries(resolved.plugin)
         : savedCommandEntries(core, resolved.plugin);
@@ -2229,6 +2323,11 @@ const PAGE_JS: &str = r##"(() => {
         if (!cmds.length) return run(resolved.plugin);
         const picked = pickDefaultCommand(cmds, entry.command);
         return picked ? picked.run() : run(resolved.plugin);
+      }
+      if (resolved.kind === "builtin") {
+        signal("run-builtin", { id: resolved.plugin.id, command: entry.command ?? "" });
+        closeActions();
+        return;
       }
       if (isWidget(resolved.plugin)) return insertWidget(core, resolved.plugin);
       const cmds = savedCommandEntries(core, resolved.plugin);
@@ -2305,36 +2404,62 @@ const PAGE_JS: &str = r##"(() => {
     dockPopoverAnchor?.classList.remove("ligma-open");
     dockPopoverAnchor = null;
   };
+  const positionDockPopover = () => {
+    if (!dockPopover || !dockPopoverAnchor) return;
+    const margin = 12;
+    const viewportHeight = Math.max(120, window.innerHeight || 800);
+    const viewportWidth = Math.max(320, window.innerWidth || 1200);
+    const maxHeight = Math.max(120, Math.min(420, viewportHeight - margin * 2));
+    dockPopover.style.maxHeight = `${maxHeight}px`;
+
+    const at = dockPopoverAnchor.getBoundingClientRect?.() ?? { top: 64, bottom: 96, right: 48 };
+    const size = dockPopover.getBoundingClientRect?.() ?? { height: maxHeight, width: 280 };
+    const popoverHeight = Math.min(maxHeight, size.height > 0 ? size.height : maxHeight);
+    const popoverWidth = size.width > 0 ? size.width : 280;
+
+    let top = at.top;
+    if (top + popoverHeight > viewportHeight - margin) {
+      const anchorBottom = Number.isFinite(at.bottom) ? at.bottom : at.top + 32;
+      top = Math.min(anchorBottom - popoverHeight, viewportHeight - popoverHeight - margin);
+    }
+    top = Math.max(margin, Math.min(top, viewportHeight - popoverHeight - margin));
+    const left = Math.max(margin, Math.min((at.right ?? 48) + 8, viewportWidth - popoverWidth - margin));
+    dockPopover.style.top = `${Math.round(top)}px`;
+    dockPopover.style.left = `${Math.round(left)}px`;
+  };
+  const candidateBadge = (candidate) =>
+    candidate.kind === "dev" ? "开发中" : candidate.kind === "builtin" ? "内置" : isWidget(candidate.plugin) ? "小组件" : "已保存";
   const renderDockPopoverList = () => {
     if (!dockPopoverList) return;
     const query = (dockPopoverSearch?.value ?? "").trim().toLowerCase();
     const filtered = lastDockCandidates.filter((candidate) => {
       if (!query) return true;
-      const badge = candidate.kind === "dev" ? "开发中" : isWidget(candidate.plugin) ? "小组件" : "已保存";
+      const badge = candidateBadge(candidate);
       return candidate.plugin.name.toLowerCase().includes(query) || badge.includes(query);
     });
     if (!filtered.length) {
       dockPopoverList.replaceChildren(Object.assign(el("div", "ligma-dock-empty"), { textContent: "未找到匹配的插件" }));
+      positionDockPopover();
       return;
     }
     dockPopoverList.replaceChildren(
       ...filtered.map((candidate) => {
         const item = el("div", "ligma-dock-item");
-        const figmaIcon = candidate.kind === "saved" ? candidate.plugin.redirect_icon_url : "";
+        const figmaIcon = candidate.kind === "saved" ? savedIconUrl(candidate.plugin) : "";
         const localIcon = localIconFor(
           {
             id: dockCandidateId(candidate),
             name: candidate.plugin.name,
             manifest: candidate.kind === "dev" ? candidate.plugin.manifest : "",
           },
-          candidate.kind === "dev" ? candidate.plugin : null,
+          candidate,
         );
         item.append(createDockIcon(candidate.plugin.name, figmaIcon, localIcon));
         const meta = el("div", "ligma-dock-item-meta");
         const nameEl = el("div", "ligma-dock-item-name");
         nameEl.textContent = candidate.plugin.name;
         const badgeEl = el("div", "ligma-dock-item-badge");
-        badgeEl.textContent = candidate.kind === "dev" ? "开发中" : isWidget(candidate.plugin) ? "小组件" : "已保存";
+        badgeEl.textContent = candidateBadge(candidate);
         meta.append(nameEl, badgeEl);
         const pinnedNow = isCandidatePinned(candidate);
         const btn = el("button", `ligma-dock-pin-btn${pinnedNow ? " is-pinned" : ""}`);
@@ -2348,6 +2473,7 @@ const PAGE_JS: &str = r##"(() => {
         return item;
       }),
     );
+    positionDockPopover();
   };
   const openDockPopover = (anchor) => {
     if (dockPopover && dockPopoverAnchor === anchor) {
@@ -2377,7 +2503,7 @@ const PAGE_JS: &str = r##"(() => {
     const searchWrap = el("div", "ligma-dock-search-wrap");
     dockPopoverSearch = Object.assign(el("input", "ligma-dock-search"), {
       type: "search",
-      placeholder: "搜索已保存或开发插件…",
+      placeholder: "搜索已保存、内置或开发插件…",
     });
     dockPopoverSearch.addEventListener("input", () => renderDockPopoverList());
     dockPopoverSearch.addEventListener("keydown", (e) => {
@@ -2396,15 +2522,12 @@ const PAGE_JS: &str = r##"(() => {
     dockPopoverList = el("div", "ligma-dock-list");
     dockPopover.append(header, searchWrap, dockPopoverList);
     document.body.append(dockPopover);
-    const at = anchor.getBoundingClientRect?.() ?? { top: 64, right: 48 };
-    const size = dockPopover.getBoundingClientRect?.() ?? { height: 320, width: 280 };
-    const top = Math.max(8, Math.min(at.top, (window.innerHeight ?? 800) - size.height - 8));
-    const left = Math.max(8, Math.min(at.right + 8, (window.innerWidth ?? 1200) - size.width - 8));
-    dockPopover.style.top = `${top}px`;
-    dockPopover.style.left = `${left}px`;
     renderDockPopoverList();
     dockPopoverSearch.focus?.();
   };
+  addEventListener("resize", () => {
+    if (dockPopover) positionDockPopover();
+  });
   addEventListener("pointerdown", (e) => {
     if (!dockPopover) return;
     if (dockPopover.contains(e.target) || dockPopoverAnchor?.contains(e.target)) return;
@@ -2445,9 +2568,18 @@ const PAGE_JS: &str = r##"(() => {
     }
     const types = railTypes();
     const devList = plugins.filter((plugin) => plugin.editorTypes.some((type) => types.includes(type)));
+    const devIds = new Set(devList.map((p) => p.id).filter(Boolean));
+    const devNames = new Set(devList.map((p) => normName(p.name)).filter(Boolean));
+    const builtinList = BUILTIN_PLUGINS.filter(
+      (plugin) =>
+        plugin.editorTypes.some((type) => types.includes(type)) &&
+        !devIds.has(plugin.id) &&
+        !devNames.has(normName(plugin.name)),
+    );
     const savedList = (core ? savedPlugins(core, types) : []).filter((plugin) => railShows.widgets || !isWidget(plugin));
     lastDockCandidates = [
       ...devList.map((plugin) => ({ kind: "dev", plugin })),
+      ...builtinList.map((plugin) => ({ kind: "builtin", plugin })),
       ...savedList.map((plugin) => ({ kind: "saved", plugin })),
     ];
     if (dockPopover) renderDockPopoverList();
@@ -2456,7 +2588,8 @@ const PAGE_JS: &str = r##"(() => {
       pinned,
       dockState?.localIcons ?? {},
       devList.map((p) => [p.id, p.manifest, p.name, p.problem, p.commands]),
-      savedList.map((p) => [p.plugin_id, p.name, p.redirect_icon_url, p.installed_by]),
+      builtinList.map((p) => [p.id, p.name]),
+      savedList.map((p) => [p.plugin_id, p.name, p.redirect_icon_url, p.icon_url, p.installed_by]),
     ]);
     if (rail?.previousElementSibling === top && state === railDrawn) return;
     railDrawn = state;
@@ -2466,7 +2599,7 @@ const PAGE_JS: &str = r##"(() => {
       rail.id = "ligma-rail";
     }
     const buttons = pinned.map((entry, index) => {
-      const resolved = resolvePinned(entry, devList, savedList);
+      const resolved = resolvePinned(entry, devList, savedList, builtinList);
       return dockPinnedButton(core, entry, index, pinned.length, resolved);
     });
     const addIcon = el("span", "", PLUS_ICON).firstChild;
@@ -2479,6 +2612,11 @@ const PAGE_JS: &str = r##"(() => {
       addButton,
     );
     if (rail.previousElementSibling !== top) top.after(rail);
+    if (dockPopover) {
+      dockPopoverAnchor = addButton;
+      addButton.classList.add("ligma-open");
+      positionDockPopover();
+    }
   };
 
   let drawn = "";
@@ -2715,8 +2853,17 @@ pub async fn reveal_plugin(app: AppHandle, webview: Webview, manifest: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ws_allowed_for_url, RUNNER_JS};
+    use super::{find_builtin, ws_allowed_for_url, RUNNER_JS};
     use tauri::Url;
+
+    #[test]
+    fn builtin_plugins_are_registered() {
+        let matting = find_builtin("figma-project-assets-image-matting").expect("image-matting builtin");
+        assert_eq!(matting.name, "图片工具箱");
+        let slice = find_builtin("figma-project-assets-nine-slice").expect("nine-slice builtin");
+        assert_eq!(slice.name, "Power-Slice");
+        assert!(find_builtin("unknown-builtin").is_none());
+    }
 
     #[test]
     fn runner_manages_selection_and_page_change_events() {

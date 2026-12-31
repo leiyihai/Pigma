@@ -506,7 +506,7 @@ test("empty state shows only minimal + button without auto-listing plugins", () 
   assert.equal(buttons[0].getAttribute("aria-label"), "固定插件");
 });
 
-test("clicking + opens search-and-pin popover merging dev and saved plugins", () => {
+test("clicking + opens search-and-pin popover merging dev, builtin and saved plugins", () => {
   const h = createDockHarness({
     devPlugins: [{ id: "dev1", manifest: "C:\\a\\manifest.json", name: "Power-Slice", editorTypes: ["figma"], commands: [], problem: null }],
     savedPlugins: [{ plugin_id: "s1", name: "Unsplash", redirect_icon_url: "https://cdn.example.com/u.png", manifest: { editorType: ["figma"] } }],
@@ -518,7 +518,8 @@ test("clicking + opens search-and-pin popover merging dev and saved plugins", ()
 
   const popover = h.doc.querySelector(".ligma-dock-popover");
   assert.ok(popover, "popover should open on + click");
-  assert.equal(popover.querySelectorAll(".ligma-dock-item").length, 2, "should merge dev and saved plugins");
+  // dev Power-Slice (overrides builtin Power-Slice) + builtin 图片工具箱 + saved Unsplash
+  assert.equal(popover.querySelectorAll(".ligma-dock-item").length, 3, "should merge dev, non-overridden builtin, and saved plugins");
 
   // Search filters merged candidates
   const input = popover.querySelector(".ligma-dock-search");
@@ -672,4 +673,120 @@ test("disabling rail.plugins hides the Plugin Dock", () => {
   });
 
   assert.equal(h.doc.getElementById("ligma-rail"), null);
+});
+
+test("migrated pinned entries resolve across dev, saved, and Pigma built-in plugins", () => {
+  const h = createDockHarness({
+    devPlugins: [
+      { id: "dev-export", manifest: "C:\\Tools\\Export\\manifest.json", name: "My Dev Exporter", editorTypes: ["figma"], commands: [], problem: null },
+    ],
+    savedPlugins: [
+      { plugin_id: "saved-html-1", name: "选区导出 HTML", redirect_icon_url: "https://cdn.example.com/html.png", manifest: { editorType: ["figma"] } },
+      { plugin_id: "saved-fw-2", name: "Figwright", icon_url: "https://cdn.example.com/fw.png", manifest: { editorType: ["figma"] } },
+    ],
+    localIcons: {
+      byManifest: { "C:\\Tools\\Export\\manifest.json": "data:image/png;base64,DEVICON" },
+      byId: { "dev-export": "data:image/png;base64,DEVICON" },
+      byName: { "my dev exporter": "data:image/png;base64,DEVICON" },
+    },
+    pinned: [
+      // Legacy migrated built-in plugin by name (with legacy source: "dev")
+      { id: "legacy-matting", name: "图片工具箱", source: "dev", iconUrl: "" },
+      // Built-in Power-Slice by id
+      { id: "figma-project-assets-nine-slice", name: "Power-Slice", source: "saved", iconUrl: "" },
+      // Legacy migrated saved plugin marked development:true with mismatched id
+      { id: "legacy-html-id", name: " 选区导出 HTML ", source: "dev", development: true, iconUrl: "" },
+      // Legacy migrated saved plugin using icon_url and name: prefix
+      { id: "name:figwright", name: "Figwright", source: "saved", iconUrl: "" },
+      // Legacy migrated dev plugin with different drive letter casing in manifest
+      { id: "legacy-dev", name: "My Dev Exporter", source: "saved", manifest: "c:/tools/export/manifest.json", iconUrl: "" },
+    ],
+  });
+
+  const railButtons = h.doc.getElementById("ligma-rail").querySelectorAll(":scope > button");
+  assert.equal(railButtons.length, 6, "5 pinned + 1 add button");
+  for (let i = 0; i < 5; i++) {
+    assert.equal(railButtons[i].classList.contains("ligma-dock-missing"), false, `pinned[${i}] should resolve`);
+  }
+
+  // Clicking built-in 图片工具箱 launches /run-builtin without missing toast
+  railButtons[0].click();
+  assert.equal(h.signals.at(-1).path, "/run-builtin");
+  assert.equal(h.signals.at(-1).params.id, "figma-project-assets-image-matting");
+  assert.equal(h.doc.querySelector(".ligma-dock-toast"), null);
+
+  // Clicking built-in Power-Slice launches /run-builtin
+  railButtons[1].click();
+  assert.equal(h.signals.at(-1).path, "/run-builtin");
+  assert.equal(h.signals.at(-1).params.id, "figma-project-assets-nine-slice");
+
+  // Migrated saved plugins get their live Figma icons instead of fallback letters
+  assert.equal(railButtons[2].querySelector(".ligma-rail-image")?.src, "https://cdn.example.com/html.png");
+  assert.equal(railButtons[3].querySelector(".ligma-rail-image")?.src, "https://cdn.example.com/fw.png");
+
+  // Clicking migrated saved plugin runs it through Figma's runner
+  railButtons[2].click();
+  assert.equal(h.ranSaved.at(-1)?.action?.pluginId, "saved-html-1");
+
+  // Migrated dev plugin gets its local icon.png and runs via /run
+  assert.equal(railButtons[4].querySelector(".ligma-rail-image")?.src, "data:image/png;base64,DEVICON");
+  railButtons[4].click();
+  assert.equal(h.signals.at(-1).path, "/run");
+  assert.equal(h.signals.at(-1).params.manifest, "C:\\Tools\\Export\\manifest.json");
+});
+
+test("add popover flips upward and clamps inside viewport when + is near the bottom", () => {
+  const h = createDockHarness({
+    savedPlugins: Array.from({ length: 12 }, (_, i) => ({
+      plugin_id: `s${i}`,
+      name: `Plugin ${i}`,
+      redirect_icon_url: `https://cdn.example.com/p${i}.png`,
+      manifest: { editorType: ["figma"] },
+    })),
+    pinned: [],
+  });
+
+  // Simulate + button near the bottom of an 800px tall window
+  h.sandbox.innerHeight = 800;
+  const addBtn = h.doc.querySelector('[data-ligma-dock-add="true"]');
+  addBtn.getBoundingClientRect = () => ({ top: 740, bottom: 772, left: 8, right: 48, width: 40, height: 32, x: 8, y: 740 });
+
+  // Simulate realistic rendered height of popover with 14 items (~420px capped)
+  const origCreate = h.doc.createElement;
+  h.doc.createElement = (tag) => {
+    const node = origCreate(tag);
+    const origRect = node.getBoundingClientRect.bind(node);
+    node.getBoundingClientRect = () => {
+      if (node.classList.contains("ligma-dock-popover")) {
+        const list = node.querySelector(".ligma-dock-list");
+        const contentHeight = 96 + (list?.children.length ?? 0) * 38;
+        const maxH = parseInt(node.style.maxHeight || "420", 10);
+        const height = Math.min(maxH, contentHeight);
+        return { top: 0, left: 0, right: 280, bottom: height, width: 280, height, x: 0, y: 0 };
+      }
+      return origRect();
+    };
+    return node;
+  };
+
+  addBtn.click();
+  const popover = h.doc.querySelector(".ligma-dock-popover");
+  assert.ok(popover, "popover should open");
+  const top = parseInt(popover.style.top, 10);
+  const maxHeight = parseInt(popover.style.maxHeight, 10);
+  assert.equal(maxHeight, 420);
+  assert.ok(top >= 12, `top (${top}) must be >= 12`);
+  assert.ok(top + maxHeight <= 800 - 12, `popover bottom (${top + maxHeight}) must be <= ${800 - 12}`);
+
+  // Also test a very short viewport (320px tall)
+  h.sandbox.innerHeight = 320;
+  addBtn.getBoundingClientRect = () => ({ top: 270, bottom: 302, left: 8, right: 48, width: 40, height: 32, x: 8, y: 270 });
+  const input = popover.querySelector(".ligma-dock-search");
+  input.value = "Plugin";
+  input.dispatchEvent({ type: "input" });
+  const shortMaxH = parseInt(popover.style.maxHeight, 10);
+  const shortTop = parseInt(popover.style.top, 10);
+  assert.equal(shortMaxH, 320 - 24);
+  assert.ok(shortTop >= 12);
+  assert.ok(shortTop + shortMaxH <= 320 - 12);
 });
