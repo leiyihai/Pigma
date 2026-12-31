@@ -460,6 +460,64 @@
 
   const roundDisplay = (value) => (Number.isFinite(value) ? String(Math.round(value * 100) / 100) : "");
 
+  // Bind horizontal pointer-drag scrubbing with pointer capture (ew-resize cursor)
+  const attachScrub = (label, { getValue, setValue, min = -Infinity, max = Infinity, step = 1, sensitivity = 0.5, onStart, onEnd }) => {
+    if (!label || typeof label.addEventListener !== "function") return () => {};
+    let drag = null;
+
+    const roundStep = (val) => {
+      const snapped = Math.round(val / step) * step;
+      return step < 1 ? Math.round(snapped * 100) / 100 : snapped;
+    };
+
+    const onPointerDown = (event) => {
+      if (event.button !== 0 || drag) return;
+      event.preventDefault?.();
+      try { label.setPointerCapture?.(event.pointerId); } catch {}
+      const start = Number(getValue());
+      drag = {
+        pointerId: event.pointerId,
+        lastX: event.clientX,
+        value: Number.isFinite(start) ? start : 0,
+      };
+      onStart?.(event);
+    };
+
+    const onPointerMove = (event) => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const dx = event.clientX - drag.lastX;
+      if (!dx) return;
+      drag.lastX = event.clientX;
+      const mult = event.shiftKey ? 4 : event.altKey ? 0.25 : 1;
+      drag.value = clamp(drag.value + dx * sensitivity * mult, min, max);
+      setValue(roundStep(drag.value));
+    };
+
+    const finish = (event) => {
+      if (!drag) return;
+      if (event && drag.pointerId !== event.pointerId) return;
+      const id = drag.pointerId;
+      drag = null;
+      try { if (label.hasPointerCapture?.(id)) label.releasePointerCapture?.(id); } catch {}
+      onEnd?.(event);
+    };
+
+    label.addEventListener("pointerdown", onPointerDown);
+    label.addEventListener("pointermove", onPointerMove);
+    label.addEventListener("pointerup", finish);
+    label.addEventListener("pointercancel", finish);
+    label.addEventListener("lostpointercapture", finish);
+
+    return () => {
+      drag = null;
+      label.removeEventListener("pointerdown", onPointerDown);
+      label.removeEventListener("pointermove", onPointerMove);
+      label.removeEventListener("pointerup", finish);
+      label.removeEventListener("pointercancel", finish);
+      label.removeEventListener("lostpointercapture", finish);
+    };
+  };
+
   // Build compact Figma UI3 camera section without heavy modal backdrop
   const buildCameraSection = (options = {}) => {
     const doc = options.document ?? (typeof document !== "undefined" ? document : null);
@@ -521,6 +579,78 @@
     errorEl.setAttribute("role", "alert");
     errorEl.hidden = true;
 
+    const inputs = { position: [], target: [], fov: null, fovRange: null };
+
+    const emitField = (field, index, raw) => {
+      const value = raw === "" ? NaN : Number(raw);
+      options.onFieldChange?.(field, index, value);
+    };
+
+    // Always-visible FOV row with horizontal double-arrow scrub, range slider and numeric input
+    const fovRow = section.appendChild(doc.createElement("div"));
+    fovRow.className = "row plain pigma-camera-fov-row";
+    const fovLabel = fovRow.appendChild(doc.createElement("span"));
+    fovLabel.className = "label pigma-scrub-label";
+    fovLabel.textContent = "视场角";
+    fovLabel.title = "左右拖动调整视场角，按住 Shift 快速调节";
+    const fovRange = fovRow.appendChild(doc.createElement("input"));
+    fovRange.type = "range";
+    fovRange.min = "5";
+    fovRange.max = "120";
+    fovRange.step = "1";
+    fovRange.className = "pigma-fov-range";
+    fovRange.setAttribute("aria-label", "视场角滑块");
+    fovRange.addEventListener("pointerdown", () => options.onScrubStart?.());
+    fovRange.addEventListener("input", () => {
+      const v = Number(fovRange.value);
+      fovInput.value = roundDisplay(v);
+      options.onFieldChange?.("fov", 0, v);
+    });
+    fovRange.addEventListener("change", () => options.onScrubEnd?.());
+    const fovInputWrap = fovRow.appendChild(doc.createElement("div"));
+    fovInputWrap.className = "pigma-fov-input-wrap";
+    const fovInput = fovInputWrap.appendChild(doc.createElement("input"));
+    fovInput.type = "number";
+    fovInput.min = String(MIN_FOV);
+    fovInput.max = String(MAX_FOV);
+    fovInput.step = "1";
+    fovInput.className = "number pigma-fov-input";
+    fovInput.setAttribute("aria-label", "视场角");
+    fovInput.addEventListener("input", () => emitField("fov", 0, fovInput.value));
+    fovInput.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault?.();
+      const cur = Number(fovInput.value);
+      const base = Number.isFinite(cur) ? cur : DEFAULT_FOV;
+      const next = clamp(base + (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 10 : 1), MIN_FOV, MAX_FOV);
+      fovInput.value = roundDisplay(next);
+      fovRange.value = String(clamp(next, 5, 120));
+      options.onFieldChange?.("fov", 0, next);
+    });
+    const fovUnit = fovInputWrap.appendChild(doc.createElement("span"));
+    fovUnit.className = "pigma-fov-unit";
+    fovUnit.textContent = "°";
+    inputs.fov = fovInput;
+    inputs.fovRange = fovRange;
+
+    attachScrub(fovLabel, {
+      getValue: () => {
+        const parsed = Number(fovInput.value);
+        return Number.isFinite(parsed) ? parsed : DEFAULT_FOV;
+      },
+      setValue: (next) => {
+        fovInput.value = roundDisplay(next);
+        fovRange.value = String(clamp(next, 5, 120));
+        options.onFieldChange?.("fov", 0, next);
+      },
+      min: 5,
+      max: 120,
+      step: 1,
+      sensitivity: 0.5,
+      onStart: () => options.onScrubStart?.(),
+      onEnd: () => options.onScrubEnd?.(),
+    });
+
     const advancedToggle = section.appendChild(doc.createElement("button"));
     advancedToggle.type = "button";
     advancedToggle.className = "fold pigma-camera-advanced-toggle";
@@ -533,13 +663,6 @@
     const advancedBody = section.appendChild(doc.createElement("div"));
     advancedBody.className = "pigma-camera-advanced";
     advancedBody.hidden = true;
-
-    const inputs = { position: [], target: [], fov: null };
-
-    const emitField = (field, index, raw) => {
-      const value = raw === "" ? NaN : Number(raw);
-      options.onFieldChange?.(field, index, value);
-    };
 
     for (const [field, labelText, prefix] of [
       ["position", "相机位置", "相机"],
@@ -559,34 +682,34 @@
         const cell = grid.appendChild(doc.createElement("label"));
         cell.className = "pigma-axis-cell";
         const tag = cell.appendChild(doc.createElement("span"));
+        tag.className = "pigma-axis-tag";
         tag.textContent = axis;
+        tag.title = `左右拖动调整${prefix} ${axis}`;
         const input = cell.appendChild(doc.createElement("input"));
         input.type = "number";
         input.step = "0.1";
         input.className = "number pigma-axis-input";
         input.setAttribute("aria-label", `${prefix} ${axis}`);
         input.addEventListener("input", () => emitField(field, index, input.value));
+        attachScrub(tag, {
+          getValue: () => {
+            const parsed = Number(input.value);
+            return Number.isFinite(parsed) ? parsed : 0;
+          },
+          setValue: (next) => {
+            input.value = roundDisplay(next);
+            options.onFieldChange?.(field, index, next);
+          },
+          min: -1e6,
+          max: 1e6,
+          step: 0.05,
+          sensitivity: 0.04,
+          onStart: () => options.onScrubStart?.(),
+          onEnd: () => options.onScrubEnd?.(),
+        });
         inputs[field].push(input);
       });
     }
-
-    const fovRow = advancedBody.appendChild(doc.createElement("div"));
-    fovRow.className = "row plain pigma-camera-fov-row";
-    const fovLabel = fovRow.appendChild(doc.createElement("span"));
-    fovLabel.className = "label";
-    fovLabel.textContent = "视场角";
-    const fovInput = fovRow.appendChild(doc.createElement("input"));
-    fovInput.type = "number";
-    fovInput.min = String(MIN_FOV);
-    fovInput.max = String(MAX_FOV);
-    fovInput.step = "1";
-    fovInput.className = "number pigma-fov-input";
-    fovInput.setAttribute("aria-label", "视场角");
-    fovInput.addEventListener("input", () => emitField("fov", 0, fovInput.value));
-    const fovUnit = fovRow.appendChild(doc.createElement("span"));
-    fovUnit.className = "pigma-fov-unit";
-    fovUnit.textContent = "°";
-    inputs.fov = fovInput;
 
     const gestureHint = advancedBody.appendChild(doc.createElement("div"));
     gestureHint.className = "pigma-camera-gesture-hint";
@@ -617,6 +740,9 @@
           if (inputs.target[i] !== active) inputs.target[i].value = roundDisplay(view.target[i]);
         }
         if (inputs.fov !== active) inputs.fov.value = roundDisplay(view.fov);
+        if (inputs.fovRange !== active && Number.isFinite(view.fov)) {
+          inputs.fovRange.value = String(clamp(Math.round(view.fov), 5, 120));
+        }
       }
       setDraftState(state);
     };
@@ -624,6 +750,7 @@
     return {
       element: section,
       inputs,
+      labels: { fovLabel },
       buttons: { autoBtn, resetBtn, applyBtn, cancelBtn, advancedToggle },
       sync,
       setDraftState,
@@ -646,6 +773,7 @@
     cameraViewToAngles,
     createDraftSession,
     bindViewportGestures,
+    attachScrub,
     buildCameraSection,
   };
 

@@ -294,6 +294,36 @@ test("buildCameraSection renders compact Figma UI3 controls without dark modal b
   assert.deepEqual(calls, ["auto", "reset", ["field", "fov", 0, 55]]);
 });
 
+test("buildCameraSection FOV label supports horizontal double-arrow pointer-drag scrubbing", () => {
+  const api = loadViewApi();
+  const doc = createFakeDocument();
+  const events = [];
+  const ui = api.buildCameraSection({
+    document: doc,
+    onScrubStart: () => events.push(["start"]),
+    onScrubEnd: () => events.push(["end"]),
+    onFieldChange: (field, idx, val) => events.push([field, idx, val]),
+  });
+
+  ui.sync({ position: [0, 0, 4], target: [0, 0, 0], fov: 40 }, { open: false, dirty: false, valid: true });
+  assert.equal(ui.labels.fovLabel.textContent, "视场角");
+  assert.match(ui.labels.fovLabel.className, /pigma-scrub-label/);
+
+  ui.labels.fovLabel.dispatch("pointerdown", { button: 0, pointerId: 7, clientX: 100 });
+  ui.labels.fovLabel.dispatch("pointermove", { pointerId: 7, clientX: 140 });
+  ui.labels.fovLabel.dispatch("pointerup", { pointerId: 7, clientX: 140 });
+
+  assert.equal(ui.inputs.fov.value, "60");
+  assert.equal(ui.inputs.fovRange.value, "60");
+  assert.deepEqual(events, [["start"], ["fov", 0, 60], ["end"]]);
+
+  // Shift accelerates scrub and clamps at 120
+  ui.labels.fovLabel.dispatch("pointerdown", { button: 0, pointerId: 8, clientX: 100 });
+  ui.labels.fovLabel.dispatch("pointermove", { pointerId: 8, clientX: 200, shiftKey: true });
+  ui.labels.fovLabel.dispatch("pointerup", { pointerId: 8, clientX: 200 });
+  assert.equal(ui.inputs.fov.value, "120");
+});
+
 test("three_d.js preserves upstream ligma/3d storage keys and wires pigmaView cleanly", () => {
   assert.match(threeDSource, /const PLUGIN = "ligma";/);
   assert.match(threeDSource, /const SETTINGS = "3d";/);
@@ -424,7 +454,7 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       crop.innerHTML = '<svg><path d="M1.5.5V15h6V9"/></svg><span>裁剪</span>';
 
       const data = {
-        "3d": JSON.stringify({ model: "tri", file: "tri.gltf", animPlay: true, animation: 0, hash: "saved", size: [240, 180], shading: "smooth", rx: 12, ry: -28 }),
+        "3d": JSON.stringify({ model: "tri", file: "tri.gltf", animPlay: false, animation: -1, hash: "saved", size: [240, 180], shading: "unlit", rx: 0, ry: 0 }),
         "3d-model": "1",
         "3d-model-0": ${JSON.stringify(packed)},
       };
@@ -438,6 +468,8 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
         getSharedPluginData: (_, key) => data[key] || "",
         setSharedPluginData: (_, key, val) => { data[key] = val; },
       };
+      window.__pluginData = data;
+      window.__modelNode = model;
       const page = {
         id: "0:1", type: "PAGE", selection: [model], children: [model],
         backgrounds: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
@@ -472,12 +504,19 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
     };
     await waitFor(`!!document.querySelector("[data-ligma-3d-bar]")`, "Edit 3D button never appeared in image bar");
 
-    // 1. Exact user repro: click "编辑 3D" -> visible panel -> click "编辑 3D" again -> zoom -> 0 overlays immediately
+    // 1. Exact user repro: click "编辑 3D" -> visible panel with live 3D preview -> click "编辑 3D" again -> zoom -> 0 overlays immediately
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`(() => {
       const p = document.querySelector('[data-ligma-3d="panel"]');
-      return !!p && p.offsetWidth > 0 && p.offsetHeight > 0 && !!p.querySelector('[data-pigma-camera-section]');
-    })()`, "3D edit panel with camera section did not appear after clicking Edit 3D");
+      return !!p && p.offsetWidth > 0 && p.offsetHeight > 0 && !!p.querySelector('[data-pigma-camera-section]') && !!p.querySelector('.preview');
+    })()`, "3D edit panel with live preview and camera section did not appear after clicking Edit 3D");
+    await waitFor(`(() => {
+      const c = document.querySelector('[data-ligma-3d="panel"] .preview');
+      if (!c || !c.width || !c.height) return false;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 10) return true;
+      return false;
+    })()`, "Embedded live 3D preview canvas never rendered non-blank pixels");
     await sleep(120);
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`!document.querySelector('[data-ligma-3d="panel"]')`, "3D edit panel did not close on second Edit 3D click");
@@ -488,9 +527,23 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       assert.equal(editorOverlays, 0, `Stale editor overlay remained after clean close at zoom=${z}`);
     }
 
-    // 2. Re-open, orbit + right-drag pan (regression test for layerAspect scope), then close -> 0 overlays
+    // 2. Re-open, scrub FOV label (ew-resize drag), orbit + right-drag pan, check "画布实时播放" from static animation=-1
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`!!document.querySelector('[data-ligma-3d="panel"] .preview')`, "3D edit panel did not reopen");
+
+    // Test FOV horizontal scrub drag reacts immediately and updates FOV input
+    const fovBefore = await run(`Number(document.querySelector('[data-pigma-camera-section] .pigma-fov-input').value)`);
+    await run(`(() => {
+      const label = document.querySelector('[data-pigma-camera-section] .pigma-scrub-label');
+      label.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 11, clientX: 50, clientY: 50 }));
+      label.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, pointerId: 11, clientX: 110, clientY: 50 }));
+      label.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 11, clientX: 110, clientY: 50 }));
+    })()`);
+    await sleep(60);
+    const fovAfter = await run(`Number(document.querySelector('[data-pigma-camera-section] .pigma-fov-input').value)`);
+    assert.ok(fovAfter > fovBefore, `FOV scrub drag did not react (before=${fovBefore}, after=${fovAfter})`);
+
+    // Test orbit + right-drag pan on the embedded live preview stage
     await run(`(() => {
       const preview = document.querySelector('[data-ligma-3d="panel"] .preview');
       preview.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 50, clientY: 50 }));
@@ -500,12 +553,59 @@ test("browser e2e: Edit 3D opens visible UI3 panel, pan/orbit works, second clic
       preview.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 2, pointerId: 2, clientX: 65, clientY: 55 }));
       preview.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 2, pointerId: 2, clientX: 65, clientY: 55 }));
     })()`);
+    await sleep(80);
+    // Cancel camera pan draft so scale/fit stays clean, then check "画布实时播放" while animation === -1
+    await run(`document.querySelector('[data-pigma-camera-section] .pigma-camera-draft-buttons button')?.click()`);
+    await sleep(50);
+    await run(`(() => {
+      const box = document.querySelector('[data-ligma-3d="panel"] .animation-box .row.toggle input[type="checkbox"]');
+      if (!box) throw new Error("Missing 画布实时播放 checkbox");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
     await sleep(100);
-    assert.deepEqual(await run("window.__errors"), [], "Opening panel and panning/orbiting must throw zero errors");
+    assert.deepEqual(await run("window.__errors"), [], "Opening panel, scrubbing FOV, panning/orbiting and enabling live playback must throw zero errors");
 
+    // 3. Close editor -> verify pluginData persisted animPlay:true + animation:0, zero editor ghost overlays, AND live canvas player animates!
     await run(`document.querySelector("[data-ligma-3d-bar]").click()`);
     await waitFor(`!document.querySelector('[data-ligma-3d="panel"]')`, "3D edit panel did not close after edits");
+    await waitFor(`(() => {
+      const saved = JSON.parse(window.__pluginData["3d"] || "{}");
+      return saved.animPlay === true && saved.animation === 0;
+    })()`, "Checking 画布实时播放 on static animation=-1 did not persist animPlay:true and animation:0");
     await waitFor(`[...document.querySelectorAll('[data-ligma-3d="overlay"]')].filter((el) => !el.querySelector('[data-ligma-3d="live-picture"]')).length === 0`, "Editor overlay did not clear after dirty close");
+
+    // Verify live canvas player starts and actually advances frames (not static)
+    await waitFor(`(() => {
+      const c = document.querySelector('[data-ligma-3d="live-picture"] canvas');
+      return !!c && c.width > 0 && c.height > 0 && c.closest('[data-ligma-3d="overlay"]')?.style.visibility === "visible";
+    })()`, "Live canvas playback overlay did not become visible after closing editor");
+    const sampleLiveFrame = () => run(`(() => {
+      const c = document.querySelector('[data-ligma-3d="live-picture"] canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 16) sum += d[i] + d[i + 1] + d[i + 2] + d[i + 3];
+      let weightedX = 0, count = 0;
+      for (let y = 0; y < c.height; y += 4) {
+        for (let x = 0; x < c.width; x += 4) {
+          const a = d[(y * c.width + x) * 4 + 3];
+          if (a > 20) { weightedX += x; count++; }
+        }
+      }
+      return { sum, count, cx: count ? weightedX / count : 0 };
+    })()`);
+    const frame1 = await sampleLiveFrame();
+    assert.ok(frame1.count > 0, "Live canvas player rendered blank frame");
+    let animated = false;
+    for (let i = 0; i < 20; i++) {
+      await sleep(120);
+      const frame2 = await sampleLiveFrame();
+      if (frame2.count > 0 && Math.abs(frame2.cx - frame1.cx) > 0.5) {
+        animated = true;
+        break;
+      }
+    }
+    assert.equal(animated, true, "Live canvas playback remained static instead of animating frames");
 
     for (const z of [2.5, 0.5, 3, 1]) {
       await run(`window.figma.viewport.zoom = ${z};`);

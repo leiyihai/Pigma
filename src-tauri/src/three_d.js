@@ -3727,8 +3727,13 @@
       const distance = 1.04 / Math.sin(narrow / 2);
       const size = clamp(renderScale(settings), 0.01, 10);
       const turn = multiply(rotation("z", settings.rz), multiply(rotation("x", settings.rx), rotation("y", settings.ry)));
+      const pan = settings.cameraView?.target;
+      const panOffset = Array.isArray(pan) && pan.length === 3 && pan.every(Number.isFinite) && (pan[0] || pan[1] || pan[2])
+        ? translation(-pan[0], -pan[1], -pan[2])
+        : null;
       const fit = multiply(scaling(1 / scene.radius), translation(-scene.center[0], -scene.center[1], -scene.center[2]));
-      const model = multiply(scaling(size), multiply(turn, fit));
+      const centered = panOffset ? multiply(panOffset, fit) : fit;
+      const model = multiply(scaling(size), multiply(turn, centered));
       const near = Math.max(0.01, distance - size * 1.2);
       const clipNear = Math.min(near, distance * 0.5);
       const clipFar = distance + size * 1.2 + 1;
@@ -4502,8 +4507,8 @@
     { key: "rz", label: "Z 旋转", min: -180, max: 180, unit: "°", wrap: true },
     { key: "scale", label: "缩放", min: 10, max: 400, unit: "%" },
     { key: "fit", label: "保持完整显示", toggle: true, hint: "缩放时自动调整图层尺寸，避免裁切模型" },
-    { section: "相机" },
-    { key: "fov", label: "视角", min: 5, max: 120, unit: "°" },
+    { section: "相机", visible: () => !pigmaView.buildCameraSection },
+    { key: "fov", label: "视场角", min: 5, max: 120, unit: "°", visible: () => !pigmaView.buildCameraSection },
     { section: "材质" },
     { key: "specular", label: "高光", min: 0, max: 100, unit: "%" },
     { key: "shininess", label: "光泽度", min: 0, max: 100, unit: "%" },
@@ -4687,6 +4692,21 @@
     s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
       ? s.cameraView
       : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect);
+  const previewSettingsOf = (current) => {
+    if (!current?.draftCamera?.isOpen()) return current.settings;
+    const st = current.draftCamera.getState();
+    if (!st.valid) return current.settings;
+    const derived = pigmaView.cameraViewToAngles(st.view, layerAspectOf(current));
+    if (!derived) return current.settings;
+    return {
+      ...current.settings,
+      rx: derived.rx,
+      ry: derived.ry,
+      scale: derived.scale,
+      fov: clamp(derived.fov, 5, 120),
+      cameraView: st.view,
+    };
+  };
   // `from` is the editor open before, on another layer, whose panel this one
   // takes the place of
   const open = async (node, from = null) => {
@@ -4809,6 +4829,7 @@
       return;
     }
     edit = null;
+    current.previewPlaying = false;
     clearTimeout(current.timer);
     clearTimeout(current.refineTimer);
     clearTimeout(current.presetTimer);
@@ -4832,6 +4853,7 @@
     current.panel = null;
     hideOverlay(current, 0);
     cleanupOrphanedOverlays();
+    if (!current.committing) syncLiveNow(api());
   };
 
   const change = (patch) => {
@@ -5006,8 +5028,7 @@
       }
       if (closing === current && !current.committing) {
         closing = null;
-        lastLiveScan = 0;
-        lastFullScan = 0;
+        syncLiveNow(api());
       }
     }
     return made;
@@ -5537,6 +5558,7 @@
       const { preview, node } = current;
       const ratio = devicePixelRatio || 1;
       const box = preview.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) return;
       const aspect = node.removed ? 1 : node.width / node.height;
       // The model as the layer frames it, inside the preview
       let [width, height] = [box.width, box.width / aspect];
@@ -5548,7 +5570,8 @@
       }
       const [pixelWidth, pixelHeight] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
       if (preview.width !== pixelWidth || preview.height !== pixelHeight) Object.assign(preview, { width: pixelWidth, height: pixelHeight });
-      const drawn = renderer.draw(current.scene, current.settings, width * ratio, height * ratio, 1, { quick: quick(current), direct: true });
+      const viewSettings = previewSettingsOf(current);
+      const drawn = renderer.draw(current.scene, viewSettings, width * ratio, height * ratio, 1, { quick: quick(current), direct: true });
       const context = preview.getContext("2d");
       // Without a new picture, the last one stays rather than a blank
       if (drawn) context.clearRect(0, 0, pixelWidth, pixelHeight);
@@ -5560,7 +5583,7 @@
         context.filter = "none";
       } else if (drawn) paintDrawn(context, drawn, left, top);
       // How the camera sees the scene in the preview, for the light handles
-      const fov = (clamp(current.settings.fov, 5, 120) * Math.PI) / 180;
+      const fov = (clamp(viewSettings.fov, 5, 120) * Math.PI) / 180;
       const frameAspect = width / height;
       const narrow = frameAspect < 1 ? 2 * Math.atan(Math.tan(fov / 2) * frameAspect) : fov;
       current.view = { left: (box.width - width) / 2, top: (box.height - height) / 2, width, height, fov, aspect: frameAspect, distance: 1.04 / Math.sin(narrow / 2) };
@@ -5601,6 +5624,8 @@
     layer: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5 13 5.25v5.5L8 13.5l-5-2.75v-5.5L8 2.5ZM3 5.25 8 8l5-2.75M8 8v5.5" stroke="var(--fpl-icon-color, var(--color-icon, currentColor))" stroke-linejoin="round"/></svg>`,
     play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.6v8.8a.6.6 0 0 0 .92.51l7-4.4a.6.6 0 0 0 0-1.02l-7-4.4A.6.6 0 0 0 5 3.6Z"/></svg>`,
     pause: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.8"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.8"/></svg>`,
+    frame: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5v-2a1 1 0 0 1 1-1h2M10.5 2.5h2a1 1 0 0 1 1 1v2M13.5 10.5v2a1 1 0 0 1-1 1h-2M5.5 13.5h-2a1 1 0 0 1-1-1v-2"/><circle cx="8" cy="8" r="1.5"/></svg>`,
+    reset: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8a4.5 4.5 0 1 0 1.2-3.05L3 6.5"/><path d="M3 3.5v3h3"/></svg>`,
   };
 
   // Changes to the files kept with the model run one at a time for each
@@ -5958,11 +5983,18 @@
     liveRow.append("画布实时播放");
     liveBox.addEventListener("change", () => {
       const on = liveBox.checked;
-      if (on && current.settings.animation >= 0) {
+      if (on) {
         current.previewPlaying = true;
         current.lastAnimTick = performance.now();
+        if (current.settings.animation < 0 && anims.length > 0) {
+          change({ animation: 0, animTime: 0, animPlay: true });
+        } else {
+          change({ animPlay: true });
+        }
+        showOverlay();
+      } else {
+        change({ animPlay: false });
       }
-      change({ animPlay: on });
     });
 
     current.syncAnimation = () => {
@@ -5971,7 +6003,8 @@
       if (select.value !== String(valid ? idx : -1)) select.value = String(valid ? idx : -1);
       playRow.hidden = !valid;
       speedRow.hidden = !valid;
-      liveRow.hidden = !valid;
+      liveRow.hidden = !anims.length;
+      liveBox.checked = !!current.settings.animPlay;
       if (!valid) return;
       const dur = Math.max(0.01, anims[idx].duration || 0);
       const t = clamp(current.settings.animTime ?? 0, 0, dur);
@@ -5986,7 +6019,6 @@
         playBtn.setAttribute("aria-label", playBtn.title);
       }
       speedButtons.forEach((btn, i) => btn.setAttribute("aria-checked", String(Math.abs((current.settings.animSpeed ?? 1) - speeds[i]) < 0.01)));
-      liveBox.checked = !!current.settings.animPlay;
     };
     current.syncAnimation();
   };
@@ -6054,9 +6086,12 @@
     panel.setAttribute("aria-label", "3D 模型");
     const head = panel.appendChild(document.createElement("div"));
     head.className = "head";
+    const headMark = head.appendChild(document.createElement("span"));
+    headMark.className = "head-mark";
+    headMark.innerHTML = ICONS.layer;
     const title = head.appendChild(document.createElement("div"));
     title.className = "title";
-    title.textContent = "3D";
+    title.textContent = "3D 模型";
     const file = head.appendChild(document.createElement("div"));
     file.className = "file";
     file.textContent = current.settings.file ?? "";
@@ -6084,11 +6119,11 @@
     modes.setAttribute("aria-label", "编辑模式");
     current.modeButtons = {};
     gizmo.addEventListener("pointerdown", (event) => event.button === 0 && dragGizmo(current, event));
-    for (const [mode, label, icon] of [
-      ["object", "模型：旋转与缩放模型", ICONS.cube],
-      ["lights", "灯光：添加与移动光源", ICONS.sun],
+    for (const [mode, shortLabel, label, icon] of [
+      ["object", "模型", "模型：旋转、平移与缩放模型", ICONS.layer],
+      ["lights", "灯光", "灯光：添加与移动光源", ICONS.sun],
     ]) {
-      const button = modes.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon", title: label, innerHTML: icon }));
+      const button = modes.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "mode-pill", title: label, innerHTML: `${icon}<span>${shortLabel}</span>` }));
       button.setAttribute("role", "radio");
       button.setAttribute("aria-label", label);
       button.addEventListener("click", () => setMode(current, mode));
@@ -6101,12 +6136,37 @@
       setMode(current, next);
       current.modeButtons[next].focus();
     });
+    const stageActions = stage.appendChild(document.createElement("div"));
+    stageActions.className = "stage-actions";
+    const stageAutoFrame = stageActions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon stage-btn", title: "自动取景", innerHTML: ICONS.frame }));
+    stageAutoFrame.setAttribute("aria-label", "自动取景");
+    stageAutoFrame.addEventListener("click", () => {
+      if (!current.draftCamera) return;
+      const aspect = layerAspectOf(current);
+      if (!current.draftCamera.isOpen()) current.draftCamera.open(viewFromSettings(current.settings, aspect));
+      current.draftCamera.autoFrame({ center: [0, 0, 0], radius: 1 }, aspect, current.settings.fov);
+    });
+    const stageReset = stageActions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon stage-btn", title: "重置视角", innerHTML: ICONS.reset }));
+    stageReset.setAttribute("aria-label", "重置视角");
+    stageReset.addEventListener("click", () => {
+      if (current.mode === "lights") {
+        zoomLights(current, null);
+        return;
+      }
+      if (current.draftCamera) {
+        const aspect = layerAspectOf(current);
+        if (!current.draftCamera.isOpen()) current.draftCamera.open(viewFromSettings(current.settings, aspect));
+        current.draftCamera.reset({ center: [0, 0, 0], radius: 1 }, aspect, DEFAULTS.fov);
+      } else {
+        change({ rx: DEFAULTS.rx, ry: DEFAULTS.ry, rz: DEFAULTS.rz, scale: DEFAULTS.scale, fov: DEFAULTS.fov });
+      }
+    });
     // Larger, in the middle of the screen, for finer control over the
     // model and its lights
-    const expand = stage.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon expand" }));
+    const expand = stageActions.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "icon stage-btn expand" }));
     expand.addEventListener("click", () => setExpanded(current, !current.expanded));
     current.expandButton = expand;
-    preview.title = "拖动旋转，按住 Alt 拖动滚转，滚轮缩放，双击重置旋转";
+    preview.title = "左键拖动旋转，Shift+中键或右键平移，滚轮缩放，双击重置";
     current.preview = preview;
     // The light, dragged around the model on a sphere facing the camera,
     // or behind it with Alt (Option). It stays where it's put as the model
@@ -6276,42 +6336,40 @@
     if (pigmaView.buildCameraSection && current.draftCamera) {
       const cameraUI = pigmaView.buildCameraSection({
         onAutoFrame: () => {
-          const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
-          const bounds = current.scene ? { center: current.scene.center, radius: current.scene.radius } : null;
+          const aspect = layerAspectOf(current);
+          const bounds = { center: [0, 0, 0], radius: 1 };
           if (!current.draftCamera.isOpen()) {
-            const s = current.settings;
-            current.draftCamera.open(
-              s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
-                ? s.cameraView
-                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
-            );
+            current.draftCamera.open(viewFromSettings(current.settings, aspect));
           }
           current.draftCamera.autoFrame(bounds, aspect, current.settings.fov);
         },
         onReset: () => {
-          const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
-          const bounds = current.scene ? { center: current.scene.center, radius: current.scene.radius } : null;
+          const aspect = layerAspectOf(current);
+          const bounds = { center: [0, 0, 0], radius: 1 };
           if (!current.draftCamera.isOpen()) {
-            const s = current.settings;
-            current.draftCamera.open(
-              s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
-                ? s.cameraView
-                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
-            );
+            current.draftCamera.open(viewFromSettings(current.settings, aspect));
           }
           current.draftCamera.reset(bounds, aspect, DEFAULTS.fov);
         },
         onApply: () => current.draftCamera.apply(),
         onCancel: () => current.draftCamera.cancel(),
+        onScrubStart: () => {
+          current.dragging = true;
+        },
+        onScrubEnd: () => {
+          current.dragging = false;
+          if (current.dirty) schedule();
+        },
         onFieldChange: (field, index, value) => {
-          const aspect = current.node.removed || !current.node.height ? 1 : Math.max(0.01, current.node.width / current.node.height);
+          const aspect = layerAspectOf(current);
+          if (field === "fov" && !current.draftCamera.isOpen() && Number.isFinite(value) && value >= 5 && value <= 120) {
+            const nextFov = clamp(Math.round(value * 10) / 10, 5, 120);
+            change({ fov: nextFov });
+            current.draftCamera.setBaseline(viewFromSettings(current.settings, aspect), { silent: true });
+            return;
+          }
           if (!current.draftCamera.isOpen()) {
-            const s = current.settings;
-            current.draftCamera.open(
-              s.cameraView && pigmaView.isModelViewValid(s.cameraView, aspect)
-                ? s.cameraView
-                : pigmaView.anglesToCameraView(s.rx, s.ry, s.rz, s.scale, s.fov, aspect),
-            );
+            current.draftCamera.open(viewFromSettings(current.settings, aspect));
           }
           current.draftCamera.update((draft) => {
             if (field === "fov") return { ...draft, fov: value };
@@ -6348,6 +6406,7 @@
     for (const control of [...CONTROLS, ...LIGHT_CONTROLS]) {
       const controls = boxes[control.mode ?? "object"];
       if (control.section) {
+        if (control.visible && !control.visible(current.settings, current)) continue;
         const heading = controls.appendChild(document.createElement("div"));
         heading.className = "section";
         heading.textContent = control.section;
@@ -6459,7 +6518,7 @@
       label.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) return;
         event.preventDefault();
-        label.setPointerCapture(event.pointerId);
+        try { label.setPointerCapture(event.pointerId); } catch {}
         current.dragging = true;
         let last = event.clientX;
         const move = (moved) => {
@@ -6472,12 +6531,14 @@
           label.removeEventListener("pointermove", move);
           label.removeEventListener("pointerup", up);
           label.removeEventListener("pointercancel", up);
+          label.removeEventListener("lostpointercapture", up);
           current.dragging = false;
           if (current.dirty) schedule();
         };
         label.addEventListener("pointermove", move);
         label.addEventListener("pointerup", up);
         label.addEventListener("pointercancel", up);
+        label.addEventListener("lostpointercapture", up);
       });
       current.fields.push({ control, range, number, row });
       if (control.color) {
@@ -6494,7 +6555,7 @@
 
     const foot = panel.appendChild(document.createElement("div"));
     foot.className = "foot";
-    const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "重置" }));
+    const reset = foot.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "恢复默认" }));
     // Everything but the texture, animation clip and how scaling frames the model
     reset.addEventListener("click", () => {
       const { fit, fitScale, textures, bare, resolution, animation, animTime, animSpeed, animPlay } = current.settings;
@@ -6824,7 +6885,7 @@
       current.boxes.lights.hidden = mode !== "lights";
     }
     current.stage?.classList.toggle("lighting-mode", mode === "lights");
-    if (current.hint) current.hint.textContent = mode === "object" ? "拖动旋转模型，滚轮缩放，拖动光点调整主光" : "拖动光源移动，或拖动坐标轴沿单轴移动，按住 Alt 可移到背面，滚轮缩放，双击查看全部光源";
+    if (current.hint) current.hint.textContent = mode === "object" ? "左键旋转，右键平移，滚轮缩放，拖动光点调整主光" : "拖动光源移动，按住 Alt 移至背面，滚轮缩放，双击适配全部光源";
     syncControls();
     drawPreview();
   };
@@ -7362,6 +7423,7 @@
   const invalidateLivePlayer = (player) => {
     player.revision = (player.revision ?? 0) + 1;
     if (!player.overlay) return;
+    player.overlay.failedKey = "";
     discardLiveRaster(player.overlay);
     player.overlay.clipAt = undefined;
   };
@@ -7800,6 +7862,14 @@
     }
   };
 
+  const syncLiveNow = (figma) => {
+    if (!figma || !state.on) return;
+    lastLiveScan = 0;
+    lastFullScan = 0;
+    scanLiveAnimations(figma);
+    watchLivePage(livePlayers.size ? figma : null);
+  };
+
   // Closes the editor once its layer isn't selected, takes in an undo or redo, and makes the image again once the
   // layer's resized
   const tick = () => {
@@ -8033,18 +8103,21 @@
     [${ROOT}="overlay"] canvas, [${ROOT}="live-picture"] { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: none !important; }
     [${ROOT}="live-picture"] canvas { width: 100%; height: 100%; }
     [${ROOT}="panel"] {
-      position: fixed; z-index: 20; width: 256px; max-height: calc(100vh - 96px); display: flex; flex-direction: column; box-sizing: border-box;
-      border-radius: 13px; background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff);
-      box-shadow: var(--elevation-400-menu-panel, 0 5px 17px rgb(0 0 0 / 0.2), 0 2px 7px rgb(0 0 0 / 0.15)); font: 400 11px/16px var(--ligma-font, Inter), system-ui, sans-serif;
+      position: fixed; z-index: 20; width: 272px; max-height: calc(100vh - 88px); display: flex; flex-direction: column; box-sizing: border-box;
+      border-radius: 12px; border: 1px solid var(--color-border, #444);
+      background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff);
+      box-shadow: var(--elevation-400-menu-panel, 0 8px 24px rgb(0 0 0 / 0.24), 0 2px 8px rgb(0 0 0 / 0.14));
+      font: 400 11px/16px var(--ligma-font, Inter), "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
       user-select: none;
     }
-    [${ROOT}="panel"] .head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 16px; cursor: grab; border-bottom: 1px solid var(--color-border, #444); }
-    [${ROOT}="panel"] .title { font-weight: 550; }
-    [${ROOT}="panel"] .file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-secondary, #b3b3b3); }
-    [${ROOT}="panel"] button.icon { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--color-icon, #fff); }
+    [${ROOT}="panel"] .head { display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 6px 0 12px; cursor: grab; border-bottom: 1px solid var(--color-border, #444); }
+    [${ROOT}="panel"] .head-mark { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--color-icon-secondary, var(--color-icon, #b3b3b3)); }
+    [${ROOT}="panel"] .title { font-weight: 600; white-space: nowrap; }
+    [${ROOT}="panel"] .file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-tertiary, var(--color-text-secondary, #b3b3b3)); }
+    [${ROOT}="panel"] button.icon { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--color-icon, #fff); cursor: pointer; }
     [${ROOT}="panel"] button.icon:hover { background: var(--color-bg-hover, #383838); }
-    [${ROOT}="panel"] .section.with-action { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 8px 0 4px; margin-right: -8px; box-sizing: content-box; }
-    [${ROOT}="panel"] .section .fold { display: inline-flex; align-items: center; gap: 2px; height: 24px; margin-left: -4px; padding: 0 2px 0 4px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; cursor: default; }
+    [${ROOT}="panel"] .section.with-action { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 8px 0 4px; margin-right: -4px; box-sizing: content-box; }
+    [${ROOT}="panel"] .section .fold { display: inline-flex; align-items: center; gap: 2px; height: 24px; margin-left: -4px; padding: 0 2px 0 4px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; cursor: pointer; }
     [${ROOT}="panel"] .section .fold:hover { background: var(--color-bg-hover, #383838); }
     [${ROOT}="panel"] .section .fold svg { color: var(--color-icon-secondary, var(--color-icon, #b3b3b3)); transition: transform 120ms ease-out; }
     [${ROOT}="panel"] .section .fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
@@ -8052,7 +8125,7 @@
     [${ROOT}="panel"] .section .fold:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .section.with-action .icon { color: var(--color-icon-secondary, var(--color-icon, #b3b3b3)); }
     [${ROOT}="panel"] .section.with-action .icon:hover { color: var(--color-icon, #fff); background: var(--color-bg-hover, #383838); }
-    [${ROOT}="panel"] .texture { display: flex; align-items: center; gap: 2px; height: 32px; margin: 0 -8px 0 -6px; padding: 0 0 0 2px; border-radius: 5px; }
+    [${ROOT}="panel"] .texture { display: flex; align-items: center; gap: 2px; height: 32px; margin: 0 -6px 0 -4px; padding: 0 0 0 2px; border-radius: 5px; }
     [${ROOT}="panel"] .texture:hover, [${ROOT}="panel"] .texture:focus-within { background: var(--color-bg-hover, #383838); }
     [${ROOT}="panel"] .texture.dropping { background: var(--color-bg-selected, rgb(13 153 255 / 0.15)); box-shadow: inset 0 0 0 1px var(--color-border-selected, #0d99ff); }
     [${ROOT}="panel"] .texture .pick {
@@ -8060,7 +8133,7 @@
       background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
     }
     [${ROOT}="panel"] .texture .pick:focus-visible, [${ROOT}="panel"] .texture .icon:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
-    [${ROOT}="panel"] .swatch-image { flex: none; width: 24px; height: 24px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.1); background: var(--color-bg-secondary, #383838); }
+    [${ROOT}="panel"] .swatch-image { flex: none; width: 24px; height: 24px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.1); background: var(--color-bg-secondary, #383838); }
     [${ROOT}="panel"] .texture.empty .swatch-image {
       background: none; box-shadow: none; outline: 1px dashed var(--color-border-strong, #6b6b6b); outline-offset: -1px;
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23999'%3E%3Cpath d='M12 8.5v7M8.5 12h7' stroke-linecap='round'/%3E%3C/svg%3E");
@@ -8073,8 +8146,12 @@
     [${ROOT}="panel"] .texture .icon { flex: none; color: var(--color-icon-secondary, var(--color-icon, #b3b3b3)); }
     [${ROOT}="panel"] .texture .icon:hover { color: var(--color-icon, #fff); background: var(--color-bg-tertiary, #444); }
     [${ROOT}="panel"] .texture [hidden] { display: none; }
-    [${ROOT}="panel"] .stage { position: relative; margin: 12px 16px 4px; }
-    [${ROOT}="panel"] .gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; border-radius: 5px; }
+    [${ROOT}="panel"] .stage {
+      position: relative; margin: 10px 12px 4px; border-radius: 8px; overflow: hidden;
+      border: 1px solid var(--color-border, #444);
+      background: var(--color-bg-secondary, #383838);
+    }
+    [${ROOT}="panel"] .gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; border-radius: 7px; }
     [${ROOT}="panel"] .lighting-mode .preview { cursor: default; }
     [${ROOT}="panel"] .gizmo .ray { stroke: rgb(255 255 255 / 0.35); stroke-width: 1; stroke-dasharray: 3 3; }
     [${ROOT}="panel"] .gizmo .beam { stroke: rgb(255 255 255 / 0.85); stroke-width: 1.5; stroke-linecap: round; }
@@ -8085,14 +8162,34 @@
     [${ROOT}="panel"] .gizmo .shaft { stroke-width: 2; stroke-linecap: round; }
     [${ROOT}="panel"] .gizmo .grab { stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: grab; }
     [${ROOT}="panel"] .gizmo .tip { pointer-events: all; cursor: grab; }
-    [${ROOT}="panel"] .modes { position: absolute; top: 6px; left: 6px; display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: rgb(0 0 0 / 0.5); }
-    [${ROOT}="panel"] .modes button.icon { width: 24px; height: 24px; color: rgb(255 255 255 / 0.75); }
-    [${ROOT}="panel"] .modes button.icon:hover { background: rgb(255 255 255 / 0.12); color: #fff; }
-    [${ROOT}="panel"] .modes button[aria-checked="true"] { background: var(--color-bg-brand, #0d99ff); color: #fff; }
-    [${ROOT}="panel"] .modes button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+    [${ROOT}="panel"] .modes {
+      position: absolute; top: 6px; left: 6px; display: flex; gap: 2px; padding: 2px; border-radius: 7px;
+      background: color-mix(in srgb, var(--color-bg, #2c2c2c) 82%, transparent);
+      border: 1px solid var(--color-border, #444);
+      backdrop-filter: blur(8px);
+    }
+    [${ROOT}="panel"] .modes .mode-pill {
+      display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px 0 5px; border: 0; border-radius: 5px;
+      background: none; color: var(--color-text-secondary, #b3b3b3); font: 500 10px/14px inherit; cursor: pointer; white-space: nowrap;
+    }
+    [${ROOT}="panel"] .modes .mode-pill svg { width: 14px; height: 14px; flex: none; }
+    [${ROOT}="panel"] .modes .mode-pill:hover { background: var(--color-bg-hover, #383838); color: var(--color-text, #fff); }
+    [${ROOT}="panel"] .modes .mode-pill[aria-checked="true"] { background: var(--color-bg-brand, #0d99ff); color: #fff; }
+    [${ROOT}="panel"] .modes .mode-pill[aria-checked="true"] svg { stroke: #fff; }
+    [${ROOT}="panel"] .modes .mode-pill:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
+    [${ROOT}="panel"] .stage-actions {
+      position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px;
+      background: color-mix(in srgb, var(--color-bg, #2c2c2c) 82%, transparent);
+      border: 1px solid var(--color-border, #444);
+      backdrop-filter: blur(8px);
+    }
+    [${ROOT}="panel"] .stage-btn { width: 22px !important; height: 22px !important; border-radius: 5px !important; color: var(--color-icon-secondary, var(--color-text-secondary, #b3b3b3)) !important; }
+    [${ROOT}="panel"] .stage-btn svg { width: 14px; height: 14px; }
+    [${ROOT}="panel"] .stage-btn:hover { background: var(--color-bg-hover, #383838) !important; color: var(--color-text, #fff) !important; }
+    [${ROOT}="panel"] .stage-btn:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .lighting-mode .lamp, [${ROOT}="panel"] .lighting-mode .ring { display: none; }
     [${ROOT}="panel"] .adds { display: flex; }
-    [${ROOT}="panel"] .lights { display: flex; flex-direction: column; margin: 0 -8px 4px -6px; }
+    [${ROOT}="panel"] .lights { display: flex; flex-direction: column; margin: 0 -6px 4px -4px; }
     [${ROOT}="panel"] .light { display: flex; align-items: center; height: 28px; padding-left: 2px; border-radius: 5px; }
     [${ROOT}="panel"] .light:hover { background: var(--color-bg-hover, #383838); }
     [${ROOT}="panel"] .light.picked { background: var(--color-bg-selected, rgb(13 153 255 / 0.2)); }
@@ -8107,46 +8204,58 @@
     [${ROOT}="panel"] .light .icon:disabled { visibility: hidden; }
     [${ROOT}="panel"] .adds .icon:disabled { opacity: 0.4; pointer-events: none; }
     [${ROOT}="panel"] [hidden] { display: none !important; }
-    [${ROOT}="panel"] .ring { position: absolute; box-sizing: border-box; border: 1px dashed rgb(255 255 255 / 0.35); border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 120ms; }
+    [${ROOT}="panel"] .ring { position: absolute; box-sizing: border-box; border: 1px dashed var(--color-border-strong, rgb(255 255 255 / 0.35)); border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 120ms; }
     [${ROOT}="panel"] .stage:hover .ring, [${ROOT}="panel"] .stage.lighting .ring { opacity: 1; }
     [${ROOT}="panel"] .lamp {
       position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; box-sizing: border-box; border-radius: 50%; cursor: move; touch-action: none;
-      border: 2px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), 0 0 10px 2px rgb(255 220 120 / 0.6);
+      border: 2px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45), 0 0 8px 1px rgb(255 220 120 / 0.55);
     }
-    [${ROOT}="panel"] .lamp.behind { opacity: 0.45; border-style: dashed; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5); }
-    [${ROOT}="panel"] .row.choices { grid-template-columns: 76px auto; justify-content: start; height: auto; min-height: 28px; row-gap: 2px; }
-    [${ROOT}="panel"] .row.menu { grid-template-columns: 76px 1fr; }
+    [${ROOT}="panel"] .lamp.behind { opacity: 0.45; border-style: dashed; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45); }
+    [${ROOT}="panel"] .row.choices { grid-template-columns: 72px auto; justify-content: start; height: auto; min-height: 28px; row-gap: 2px; }
+    [${ROOT}="panel"] .row.menu { grid-template-columns: 72px 1fr; }
     [${ROOT}="panel"] .row.menu select { height: 24px; min-width: 0; padding: 0 6px; border: 1px solid transparent; border-radius: 5px; background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: inherit; }
     [${ROOT}="panel"] .row.menu select:hover { border-color: var(--color-border, #444); }
     [${ROOT}="panel"] .row.menu select:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
-    [${ROOT}="panel"] .segments { display: flex; gap: 2px; padding: 2px; border-radius: 5px; background: var(--color-bg-secondary, #383838); }
-    [${ROOT}="panel"] .segments button { min-width: 28px; height: 20px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; white-space: nowrap; }
+    [${ROOT}="panel"] .segments { display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--color-bg-secondary, #383838); }
+    [${ROOT}="panel"] .segments button { min-width: 28px; height: 20px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; white-space: nowrap; cursor: pointer; }
     [${ROOT}="panel"] .segments button:hover { color: var(--color-text, #fff); }
     [${ROOT}="panel"] .segments button[aria-checked="true"] { background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff); box-shadow: 0 0 0 1px var(--color-border, #444); }
-    [${ROOT}="panel"] .readout { grid-column: 2; color: var(--color-text-tertiary, #8a8a8a); white-space: nowrap; }
-    [${ROOT}="panel"] .row.toggle { display: flex; gap: 8px; color: var(--color-text-secondary, #b3b3b3); cursor: pointer; }
+    [${ROOT}="panel"] .readout { grid-column: 2; color: var(--color-text-tertiary, #8a8a8a); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    [${ROOT}="panel"] .row.toggle { display: flex; align-items: center; gap: 8px; color: var(--color-text, #fff); cursor: pointer; }
     [${ROOT}="panel"] .row.toggle input { margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
-    [${ROOT}="panel"] .animation-box { margin-bottom: 4px; }
-    [${ROOT}="panel"] .pigma-camera-section { margin: 4px 0 6px; padding: 6px 0 8px; border-top: 1px solid var(--color-border, #444); border-bottom: 1px solid var(--color-border, #444); }
-    [${ROOT}="panel"] .pigma-camera-head { padding: 0 0 4px; margin-right: 0; }
-    [${ROOT}="panel"] .pigma-camera-title { font-weight: 550; }
+    [${ROOT}="panel"] .animation-box { padding-bottom: 6px; border-bottom: 1px solid var(--color-border, #444); }
+    [${ROOT}="panel"] .pigma-camera-section { padding: 4px 0 8px; border-bottom: 1px solid var(--color-border, #444); }
+    [${ROOT}="panel"] .pigma-camera-head { padding: 6px 0 4px; margin-right: 0; }
+    [${ROOT}="panel"] .pigma-camera-title { font-weight: 600; }
     [${ROOT}="panel"] .pigma-camera-actions, [${ROOT}="panel"] .pigma-camera-draft-buttons { display: flex; align-items: center; gap: 4px; }
     [${ROOT}="panel"] .pigma-chip-btn {
-      height: 24px; padding: 0 7px; border: 1px solid var(--color-border, #444); border-radius: 5px;
-      background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: inherit; cursor: pointer; white-space: nowrap;
+      height: 22px; padding: 0 7px; border: 1px solid var(--color-border, #444); border-radius: 5px;
+      background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: 500 10px/14px inherit; cursor: pointer; white-space: nowrap;
     }
     [${ROOT}="panel"] .pigma-chip-btn:hover:not(:disabled) { background: var(--color-bg-hover, #444); }
     [${ROOT}="panel"] .pigma-chip-btn.primary { border-color: transparent; background: var(--color-bg-brand, #0d99ff); color: #fff; }
     [${ROOT}="panel"] .pigma-chip-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     [${ROOT}="panel"] .pigma-camera-draft-bar {
-      display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 0; padding: 4px 6px;
-      border-radius: 5px; background: var(--color-bg-selected, rgb(13 153 255 / 0.14)); border: 1px solid var(--color-border-selected, #0d99ff);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 0 6px; padding: 5px 7px;
+      border-radius: 6px; background: var(--color-bg-selected, rgb(13 153 255 / 0.14)); border: 1px solid var(--color-border-selected, #0d99ff);
     }
-    [${ROOT}="panel"] .pigma-camera-draft-hint { color: var(--color-text, #fff); font-size: 11px; white-space: nowrap; }
+    [${ROOT}="panel"] .pigma-camera-draft-hint { color: var(--color-text, #fff); font-size: 11px; font-weight: 500; white-space: nowrap; }
     [${ROOT}="panel"] .pigma-camera-error {
-      margin: 4px 0; padding: 4px 6px; border-radius: 5px; font-size: 11px; line-height: 15px;
+      margin: 4px 0; padding: 5px 7px; border-radius: 6px; font-size: 11px; line-height: 15px;
       color: var(--color-text-danger, #f24822); background: rgb(242 72 34 / 0.12); border: 1px solid rgb(242 72 34 / 0.35);
     }
+    [${ROOT}="panel"] .pigma-camera-fov-row { grid-template-columns: 72px 1fr 56px 0 !important; height: 28px; }
+    [${ROOT}="panel"] .pigma-scrub-label { cursor: ew-resize; touch-action: none; }
+    [${ROOT}="panel"] .pigma-fov-input-wrap {
+      display: flex; align-items: center; height: 24px; padding: 0 5px 0 4px; border-radius: 5px;
+      background: var(--color-bg-secondary, #383838); border: 1px solid transparent; box-sizing: border-box;
+    }
+    [${ROOT}="panel"] .pigma-fov-input-wrap:focus-within { border-color: var(--color-border-selected, #0d99ff); }
+    [${ROOT}="panel"] .pigma-fov-input {
+      height: 22px; padding: 0; background: none !important; border: 0 !important; text-align: right;
+      min-width: 0; font-variant-numeric: tabular-nums;
+    }
+    [${ROOT}="panel"] .pigma-fov-unit { color: var(--color-text-tertiary, #8a8a8a); margin-left: 1px; flex: none; }
     [${ROOT}="panel"] .pigma-camera-advanced-toggle {
       display: flex; align-items: center; justify-content: space-between; width: 100%; height: 24px; padding: 0 4px; margin: 2px -4px 0;
       border: 0; border-radius: 5px; background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; cursor: pointer;
@@ -8158,14 +8267,12 @@
     [${ROOT}="panel"] .pigma-camera-group-label { margin-bottom: 3px; color: var(--color-text-secondary, #b3b3b3); font-size: 11px; }
     [${ROOT}="panel"] .pigma-axis-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
     [${ROOT}="panel"] .pigma-axis-cell {
-      display: flex; align-items: center; gap: 3px; height: 24px; padding: 0 4px; border-radius: 5px;
+      display: flex; align-items: center; gap: 3px; height: 24px; padding: 0 5px; border-radius: 5px;
       background: var(--color-bg-secondary, #383838); border: 1px solid transparent; box-sizing: border-box;
     }
     [${ROOT}="panel"] .pigma-axis-cell:focus-within { border-color: var(--color-border-selected, #0d99ff); }
-    [${ROOT}="panel"] .pigma-axis-cell > span { color: var(--color-text-tertiary, #8a8a8a); font-size: 10px; font-weight: 600; flex: none; }
-    [${ROOT}="panel"] .pigma-axis-input { height: 22px; padding: 0; background: none !important; border: 0 !important; text-align: right; min-width: 0; }
-    [${ROOT}="panel"] .pigma-camera-fov-row { grid-template-columns: 76px 1fr 16px 0; height: 24px; }
-    [${ROOT}="panel"] .pigma-fov-unit { color: var(--color-text-tertiary, #8a8a8a); text-align: center; }
+    [${ROOT}="panel"] .pigma-axis-tag { color: var(--color-text-tertiary, #8a8a8a); font-size: 10px; font-weight: 600; flex: none; cursor: ew-resize; touch-action: none; }
+    [${ROOT}="panel"] .pigma-axis-input { height: 22px; padding: 0; background: none !important; border: 0 !important; text-align: right; min-width: 0; font-variant-numeric: tabular-nums; }
     [${ROOT}="panel"] .pigma-camera-gesture-hint { color: var(--color-text-tertiary, #8a8a8a); font-size: 10px; line-height: 14px; }
     [${ROOT}="panel"] .anim-play-row { display: flex; align-items: center; gap: 6px; height: 28px; }
     [${ROOT}="panel"] .anim-play-btn { flex: none; width: 24px; height: 24px; border-radius: 5px; background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); }
@@ -8173,30 +8280,31 @@
     [${ROOT}="panel"] .anim-range { flex: 1; min-width: 0; margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
     [${ROOT}="panel"] .anim-time { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, #b3b3b3); }
     [${ROOT}="panel"] .preview {
-      display: block; width: 100%; height: 168px; border-radius: 5px; cursor: grab; touch-action: none;
+      display: block; width: 100%; height: 184px; cursor: grab; touch-action: none;
       background: repeating-conic-gradient(var(--color-bg-secondary, #383838) 0 25%, var(--color-bg, #2c2c2c) 0 50%) 0 0 / 12px 12px;
     }
     [${ROOT}="panel"] .preview:active { cursor: grabbing; }
-    [${ROOT}="panel"] .hint { padding: 0 16px 4px; color: var(--color-text-secondary, #b3b3b3); }
+    [${ROOT}="panel"] .hint { padding: 2px 12px 8px; font-size: 10px; line-height: 14px; color: var(--color-text-tertiary, var(--color-text-secondary, #b3b3b3)); border-bottom: 1px solid var(--color-border, #444); }
     [${ROOT}="panel"] button:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
-    [${ROOT}="panel"] .preview:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: 2px; }
+    [${ROOT}="panel"] .preview:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
     [${ROOT}="panel"] .gizmo .knob, [${ROOT}="panel"] .gizmo .grab, [${ROOT}="panel"] .gizmo .tip { touch-action: none; }
-    [${ROOT}="panel"] .controls { overflow-x: hidden; overflow-y: auto; padding: 0 16px 8px; }
-    [${ROOT}="panel"] .section { padding: 12px 0 4px; font-weight: 550; }
-    [${ROOT}="panel"] .row { display: grid; grid-template-columns: 76px 1fr 48px 20px; align-items: center; gap: 6px; height: 28px; }
-    [${ROOT}="panel"] .row.plain { grid-template-columns: 76px 1fr 48px 0; }
-    [${ROOT}="panel"] .label { color: var(--color-text-secondary, #b3b3b3); cursor: ew-resize; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    [${ROOT}="panel"] .controls { overflow-x: hidden; overflow-y: auto; padding: 2px 12px 10px; }
+    [${ROOT}="panel"] .section { padding: 10px 0 4px; font-weight: 600; color: var(--color-text, #fff); }
+    [${ROOT}="panel"] .row { display: grid; grid-template-columns: 72px 1fr 48px 20px; align-items: center; gap: 6px; height: 28px; }
+    [${ROOT}="panel"] .row.plain { grid-template-columns: 72px 1fr 48px 0; }
+    [${ROOT}="panel"] .label { color: var(--color-text-secondary, #b3b3b3); cursor: ew-resize; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; touch-action: none; }
     [${ROOT}="panel"] input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--color-bg-brand, #0d99ff); }
     [${ROOT}="panel"] .number {
       width: 100%; height: 24px; box-sizing: border-box; padding: 0 6px; border: 1px solid transparent; border-radius: 5px; outline: none;
-      background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: inherit; text-align: right;
+      background: var(--color-bg-secondary, #383838); color: var(--color-text, #fff); font: inherit; text-align: right; font-variant-numeric: tabular-nums;
     }
     [${ROOT}="panel"] .number:focus { border-color: var(--color-border-selected, #0d99ff); }
     [${ROOT}="panel"] .swatch { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.2), 0 0 0 1px var(--color-border, #444); cursor: pointer; }
     [${ROOT}="panel"] .swatch[aria-expanded="true"], [${ROOT}="panel"] .swatch:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: 1px; }
     [${ROOT}="panel"] .picker {
       position: fixed; z-index: 3; width: 224px; box-sizing: border-box; padding: 12px; display: flex; flex-direction: column; gap: 10px;
-      border-radius: 13px; background: var(--color-bg, #2c2c2c); box-shadow: var(--elevation-400-menu-panel, 0 5px 17px rgb(0 0 0 / 0.3), 0 2px 7px rgb(0 0 0 / 0.2));
+      border-radius: 12px; border: 1px solid var(--color-border, #444); background: var(--color-bg, #2c2c2c);
+      box-shadow: var(--elevation-400-menu-panel, 0 8px 24px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.2));
     }
     [${ROOT}="panel"] .picker .square { position: relative; height: 150px; border-radius: 5px; cursor: crosshair; touch-action: none; }
     [${ROOT}="panel"] .picker .hue { position: relative; height: 12px; border-radius: 6px; cursor: ew-resize; touch-action: none; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
@@ -8206,37 +8314,34 @@
     [${ROOT}="panel"] .picker .hex-row { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 5px; background: var(--color-bg-secondary, #383838); }
     [${ROOT}="panel"] .picker .hex-row:focus-within { box-shadow: inset 0 0 0 1px var(--color-border-selected, #0d99ff); }
     [${ROOT}="panel"] .picker .dot { flex: none; width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25); }
-    [${ROOT}="panel"] .picker .hex { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--color-text, #fff); font: inherit; text-transform: uppercase; }
+    [${ROOT}="panel"] .picker .hex { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--color-text, #fff); font: inherit; text-transform: uppercase; font-variant-numeric: tabular-nums; }
     [${ROOT}="panel"] .picker .presets { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; }
     [${ROOT}="panel"] .picker .presets button { aspect-ratio: 1; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25); cursor: pointer; }
     [${ROOT}="panel"] .picker .presets button[aria-pressed="true"], [${ROOT}="panel"] .picker .presets button:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: 1px; }
-    [${ROOT}="panel"] .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 0 -4px; }
+    [${ROOT}="panel"] .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 0 -2px; }
     [${ROOT}="panel"] .preset {
       display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 4px 3px; border: 0; border-radius: 6px;
       background: none; color: var(--color-text-secondary, #b3b3b3); font: inherit; cursor: pointer;
     }
     [${ROOT}="panel"] .preset canvas {
-      width: 100%; aspect-ratio: 1; border-radius: 4px;
+      width: 100%; aspect-ratio: 1; border-radius: 5px;
       background: repeating-conic-gradient(var(--color-bg-secondary, #383838) 0 25%, var(--color-bg, #2c2c2c) 0 50%) 0 0 / 8px 8px;
     }
     [${ROOT}="panel"] .preset:hover { background: var(--color-bg-hover, #383838); color: var(--color-text, #fff); }
     [${ROOT}="panel"] .preset[aria-pressed="true"] { color: var(--color-text, #fff); }
     [${ROOT}="panel"] .preset[aria-pressed="true"] canvas { box-shadow: 0 0 0 2px var(--color-border-selected, #0d99ff); }
     [${ROOT}="panel"] .preset:focus-visible { outline: 2px solid var(--color-border-selected, #0d99ff); outline-offset: -2px; }
-    [${ROOT}="panel"] .expand { position: absolute; top: 6px; right: 6px; border-radius: 7px !important; background: rgb(0 0 0 / 0.5) !important; color: rgb(255 255 255 / 0.75) !important; }
-    [${ROOT}="panel"] .expand:hover { background: rgb(0 0 0 / 0.7) !important; color: #fff !important; }
-    [${ROOT}="panel"] .expand:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
     [${ROOT}="panel"] .stage.expanded {
       position: fixed; z-index: 2; margin: 0;
-      box-sizing: border-box; border-radius: 13px; background: var(--color-bg, #2c2c2c);
-      box-shadow: var(--elevation-400-menu-panel, 0 5px 17px rgb(0 0 0 / 0.3), 0 2px 7px rgb(0 0 0 / 0.2));
+      box-sizing: border-box; border-radius: 12px; background: var(--color-bg, #2c2c2c);
+      box-shadow: var(--elevation-400-menu-panel, 0 8px 24px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.2));
     }
-    [${ROOT}="panel"] .stage.expanded .preview { height: 100%; border-radius: 13px; }
-    [${ROOT}="panel"] .stage.expanded .gizmo { border-radius: 13px; }
+    [${ROOT}="panel"] .stage.expanded .preview { height: 100%; }
+    [${ROOT}="panel"] .stage.expanded .gizmo { border-radius: 11px; }
     [${ROOT}="panel"] .stage.expanded .modes { top: 10px; left: 10px; }
-    [${ROOT}="panel"] .stage.expanded .expand { top: 10px; right: 10px; }
-    [${ROOT}="panel"] .foot { display: flex; justify-content: flex-end; padding: 8px 16px 12px; border-top: 1px solid var(--color-border, #444); }
-    [${ROOT}="panel"] button.text { height: 24px; padding: 0 8px; border: 1px solid var(--color-border, #444); border-radius: 5px; background: none; color: var(--color-text, #fff); font: inherit; }
+    [${ROOT}="panel"] .stage.expanded .stage-actions { top: 10px; right: 10px; }
+    [${ROOT}="panel"] .foot { display: flex; justify-content: flex-end; padding: 8px 12px 10px; border-top: 1px solid var(--color-border, #444); }
+    [${ROOT}="panel"] button.text { height: 24px; padding: 0 10px; border: 1px solid var(--color-border, #444); border-radius: 5px; background: none; color: var(--color-text, #fff); font: inherit; cursor: pointer; }
     [${ROOT}="panel"] button.text:hover { background: var(--color-bg-hover, #383838); }
   `;
   const addStyle = () => {
