@@ -43,6 +43,10 @@ use crate::settings::Settings;
 /// from the same `session`
 const PAGE_JS: &str = include_str!("three_d.js");
 
+/// Relative path of the modular 3D view helper injected ahead of `three_d.js`
+/// Integration hook: `const VIEW_JS: &str = include_str!("pigma_3d_view.js");`
+pub const VIEW_JS_PATH: &str = "pigma_3d_view.js";
+
 /// The setting,
 static ON: AtomicBool = AtomicBool::new(true);
 /// and how many times it's changed since launch, for `PAGE_JS` to tell it
@@ -67,9 +71,11 @@ pub fn init(settings: &Settings) {
     SESSION.store(now(), Ordering::Relaxed);
 }
 
-/// `PAGE_JS`, for a new Figma tab
+/// `PAGE_JS` with Rust core configuration injected for a new Figma tab
 pub fn page_js() -> String {
-    PAGE_JS.replace("__LIGMA_3D__", &state())
+    let config = crate::pigma_3d_core::core_config_json();
+    let preamble = format!("window.__pigma3dCoreConfig={config};\n");
+    format!("{preamble}{}", PAGE_JS.replace("__LIGMA_3D__", &state()))
 }
 
 /// Sends a changed setting to every loaded tab
@@ -222,9 +228,9 @@ fn siblings(model: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 
     // A layer keeps no more than 24 MB packed, and all of it goes to the
     // page in one script, so more would only be refused after
-    const EACH: u64 = 32 << 20;
-    const ALL: u64 = 48 << 20;
-    const KINDS: [&str; 9] = ["mtl", "bin", "png", "jpg", "jpeg", "webp", "gif", "bmp", "tga"];
+    const EACH: u64 = crate::pigma_3d_core::MAX_COMPANION_FILE_BYTES;
+    const ALL: u64 = crate::pigma_3d_core::MAX_COMPANIONS_TOTAL_BYTES;
+    const KINDS: [&str; 9] = crate::pigma_3d_core::ALLOWED_COMPANION_EXTS;
     let Some(folder) = model.parent().and_then(|folder| folder.canonicalize().ok()) else {
         return Vec::new();
     };
@@ -479,31 +485,13 @@ fn siblings(model: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 /// as three_d.js's `NOT_COLOR` tells them
 #[cfg(any(windows, target_os = "macos"))]
 fn is_color_map(path: &std::path::Path) -> bool {
-    const NOT_COLOR: [&str; 13] = ["normal", "nrm", "rough", "metal", "gloss", "spec", "occlusion", "height", "displace", "bump", "opacity", "emissi", "mask"];
-    const NOT_COLOR_END: [&str; 8] = ["ao", "n", "r", "m", "h", "orm", "arm", "mra"];
-    let kind = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if kind == "mtl" || kind == "bin" {
-        return false;
-    }
-    let stem = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let ends = stem.rsplit(['_', '-', '.', ' ']).next().filter(|_| stem.contains(['_', '-', '.', ' ']));
-    !NOT_COLOR.iter().any(|word| stem.contains(word)) && !ends.is_some_and(|end| NOT_COLOR_END.contains(&end))
+    crate::pigma_3d_core::is_color_map_name(path)
 }
 
 /// A GLB's JSON chunk, which comes first, read without the rest of the file
 #[cfg(any(windows, target_os = "macos"))]
 fn glb_json(path: &std::path::Path) -> Option<serde_json::Value> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut head = [0u8; 20];
-    file.read_exact(&mut head).ok()?;
-    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-    if word(0) != 0x4654_6c67 || word(16) != 0x4e4f_534a || word(12) > 64 << 20 {
-        return None;
-    }
-    let mut chunk = Vec::new();
-    file.take(u64::from(word(12))).read_to_end(&mut chunk).ok()?;
-    serde_json::from_slice(&chunk).ok()
+    crate::pigma_3d_core::glb_json_from_path(path)
 }
 
 /// The image files an FBX names, binary or text, by the paths it gives
@@ -511,106 +499,27 @@ fn glb_json(path: &std::path::Path) -> Option<serde_json::Value> {
 /// control character before it
 #[cfg(any(windows, target_os = "macos"))]
 fn fbx_images(bytes: &[u8]) -> Vec<String> {
-    const EXTENSIONS: [&[u8]; 7] = [b".png", b".jpg", b".jpeg", b".webp", b".gif", b".bmp", b".tga"];
-    let mut names = Vec::new();
-    for at in 0..bytes.len() {
-        if bytes[at] != b'.' {
-            continue;
-        }
-        let Some(extension) = EXTENSIONS.iter().find(|extension| bytes.len() >= at + extension.len() && bytes[at..at + extension.len()].eq_ignore_ascii_case(extension)) else {
-            continue;
-        };
-        let end = at + extension.len();
-        if bytes.get(end).is_some_and(|next| next.is_ascii_alphanumeric()) {
-            continue;
-        }
-        let mut start = at;
-        while start > 0 && at - start < 512 && !matches!(bytes[start - 1], b'"' | 0..=0x1f) {
-            start -= 1;
-        }
-        let name = String::from_utf8_lossy(&bytes[start..end]).trim().to_owned();
-        if name.len() > extension.len() && !names.contains(&name) {
-            names.push(name);
-            if names.len() >= 200 {
-                break;
-            }
-        }
-    }
-    names
+    crate::pigma_3d_core::extract_fbx_images(bytes)
 }
 
 /// The names of an FBX's materials, binary (`Name\x00\x01Material`) or text
 /// (`"Material::Name"`)
 #[cfg(any(windows, target_os = "macos"))]
 fn fbx_materials(bytes: &[u8]) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut add = |name: &[u8]| {
-        let name = String::from_utf8_lossy(name).trim().to_owned();
-        if !name.is_empty() && name.len() <= 200 && !names.contains(&name) && names.len() < 200 {
-            names.push(name);
-        }
-    };
-    for marker in [&b"\x00\x01Material"[..], &b"Material::"[..]] {
-        let mut at = 0;
-        while let Some(found) = bytes[at..].windows(marker.len()).position(|window| window == marker) {
-            let here = at + found;
-            if marker[0] == 0 {
-                // Its length is saved before it, counting the marker
-                let start = (here.saturating_sub(200)..=here).rev().find(|&start| {
-                    start >= 4 && u32::from_le_bytes([bytes[start - 4], bytes[start - 3], bytes[start - 2], bytes[start - 1]]) as usize == here - start + marker.len()
-                });
-                if let Some(start) = start {
-                    add(&bytes[start..here]);
-                }
-            } else {
-                let start = here + marker.len();
-                let end = bytes[start..].iter().take(200).position(|byte| matches!(byte, b'"' | 0..=0x1f)).map_or(start, |length| start + length);
-                add(&bytes[start..end]);
-            }
-            at = here + marker.len();
-        }
-    }
-    names
+    crate::pigma_3d_core::extract_fbx_materials(bytes)
 }
 
 /// How alike two file names are, from 0 to 1: 1 the same but for case and
 /// punctuation, 0.8 one inside the other, else the share they start with
 #[cfg(any(windows, target_os = "macos"))]
 fn similarity(a: &str, b: &str) -> f64 {
-    let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<Vec<char>>();
-    let (a, b) = (plain(a), plain(b));
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    if a == b {
-        return 1.0;
-    }
-    let (sa, sb): (String, String) = (a.iter().collect(), b.iter().collect());
-    if sa.contains(&sb) || sb.contains(&sa) {
-        return 0.8;
-    }
-    let shared = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    0.7 * shared as f64 / a.len().max(b.len()) as f64
+    crate::pigma_3d_core::name_similarity(a, b)
 }
 
 /// `%20` and the like in a glTF's URIs, as the bytes they stand for
 #[cfg(any(windows, target_os = "macos"))]
 fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Some(value) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-                out.push(value);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    crate::pigma_3d_core::percent_decode(text)
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
