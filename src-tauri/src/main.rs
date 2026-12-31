@@ -47,6 +47,7 @@ mod page_avatars;
 mod pi_panel;
 #[cfg(windows)]
 mod pi_rpc;
+mod pigma_3d_core;
 mod pigma_image_tools;
 mod plugin_dock;
 mod plugins;
