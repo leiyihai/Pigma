@@ -206,17 +206,24 @@ pub fn page_js() -> String {
 }
 
 /// What `PAGE_JS` shows of the enabled plugins
-fn page_list(app: &AppHandle) -> Value {
+fn page_list(app: &AppHandle) -> (Value, Vec<crate::plugin_dock::DevIconMeta>) {
+    let mut dev_items = Vec::new();
     let plugins = load(app)
         .into_iter()
         .filter(|entry| entry.enabled)
         .map(|entry| {
             let plugin = describe(&entry);
-            let (editor_types, commands) = match read_manifest(&entry.manifest) {
-                Ok(manifest) => (manifest.editor_types, manifest.commands),
-                Err(_) => (vec!["figma".to_owned()], vec![]),
+            let (id, editor_types, commands) = match read_manifest(&entry.manifest) {
+                Ok(manifest) => (manifest.id, manifest.editor_types, manifest.commands),
+                Err(_) => (None, vec!["figma".to_owned()], vec![]),
             };
+            dev_items.push(crate::plugin_dock::DevIconMeta {
+                manifest: entry.manifest.clone(),
+                id: id.clone(),
+                name: plugin.name.clone(),
+            });
             serde_json::json!({
+                "id": id,
                 "manifest": plugin.manifest,
                 "name": plugin.name,
                 "folder": plugin.folder,
@@ -226,17 +233,18 @@ fn page_list(app: &AppHandle) -> Value {
             })
         })
         .collect();
-    Value::Array(plugins)
+    (Value::Array(plugins), dev_items)
 }
 
 /// The script sending `PAGE_JS` the enabled plugins, what the left rail
-/// shows and which tab the Actions panel opens on
+/// shows, which tab the Actions panel opens on, and the Plugin Dock state
 fn page_update(app: &AppHandle) -> String {
-    let list = page_list(app);
+    let (list, dev_items) = page_list(app);
     let settings = crate::settings::current(app);
     let rail = serde_json::json!({ "plugins": settings.rail_plugins, "widgets": settings.rail_widgets });
     let plugins_tab = settings.actions_plugins_tab;
-    format!("window.__ligmaDevPlugins?.set({list}, {rail}, {plugins_tab})")
+    let dock = crate::plugin_dock::page_state(app, &dev_items);
+    format!("window.__ligmaDevPlugins?.set({list}, {rail}, {plugins_tab}, {dock})")
 }
 
 /// Sends them to Figma tab `webview`
@@ -306,6 +314,73 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
         }
         "/ws-close-all" => {
             close_tab_ws(tab);
+        }
+        "/dock-pin" => {
+            let Some(id) = param("id").filter(|s| !s.trim().is_empty()) else {
+                return;
+            };
+            let Some(name) = param("name").filter(|s| !s.trim().is_empty()) else {
+                return;
+            };
+            let mut store = crate::plugin_dock::load(app);
+            if crate::plugin_dock::pin_entry(
+                &mut store,
+                &id,
+                &name,
+                param("source").as_deref(),
+                param("manifest").as_deref(),
+                param("iconUrl").as_deref(),
+                param("command").as_deref(),
+            ) {
+                if let Err(error) = crate::plugin_dock::save(app, &store) {
+                    log::error!("Couldn't pin plugin in dock: {error}");
+                } else {
+                    push(app);
+                }
+            }
+        }
+        "/dock-unpin" => {
+            let Some(id) = param("id").filter(|s| !s.trim().is_empty()) else {
+                return;
+            };
+            let mut store = crate::plugin_dock::load(app);
+            if crate::plugin_dock::unpin_entry(&mut store, &id) {
+                if let Err(error) = crate::plugin_dock::save(app, &store) {
+                    log::error!("Couldn't unpin plugin in dock: {error}");
+                } else {
+                    push(app);
+                }
+            }
+        }
+        "/dock-move" => {
+            let (Some(id), Some(dir)) = (param("id"), param("dir")) else {
+                return;
+            };
+            let mut store = crate::plugin_dock::load(app);
+            if crate::plugin_dock::move_entry(&mut store, &id, &dir) {
+                if let Err(error) = crate::plugin_dock::save(app, &store) {
+                    log::error!("Couldn't reorder plugin dock: {error}");
+                } else {
+                    push(app);
+                }
+            }
+        }
+        "/dock-command" => {
+            let Some(id) = param("id").filter(|s| !s.trim().is_empty()) else {
+                return;
+            };
+            let command = param("command").unwrap_or_default();
+            let mut store = crate::plugin_dock::load(app);
+            if crate::plugin_dock::set_entry_command(&mut store, &id, &command) {
+                if let Err(error) = crate::plugin_dock::save(app, &store) {
+                    log::error!("Couldn't update plugin dock command: {error}");
+                } else {
+                    push(app);
+                }
+            }
+        }
+        "/dock-refresh" => {
+            push(app);
         }
         _ => {}
     }
@@ -1238,14 +1313,11 @@ globalThis.WebSocket=PigmaWebSocket;
 /// `window.open` (`on_new_window`) on Windows and Linux, and on macOS as an iframe
 /// load, which WKWebView reports to `on_navigation`
 ///
-/// The editor's left rail gets a button under Figma's for each of these
-/// plugins and each plugin and widget saved to the user's account. Clicking
-/// one runs it, opens its commands or puts the widget on the canvas;
-/// right-clicking opens its … menu: Remove, and for saved ones View
-/// details; Ctrl-dragging one moves it, and the order is kept. Saved ones
-/// come from Figma's live view of the user's saves (its store until that
-/// loads) and run, show their details and are removed through Figma's own
-/// code, found by text in its modules
+/// The editor's left rail hosts Pigma's manual-pin Plugin Dock: empty state
+/// shows only a minimal `+` button, clicking `+` opens a search-and-pin popover
+/// merging local development plugins and saved Figma plugins, clicking a pinned
+/// icon runs it (remembering the default command for multi-command plugins),
+/// and right-clicking offers move up, move down, choose command… and unpin
 const PAGE_JS: &str = r##"(() => {
   if (location.hostname !== "www.figma.com" || window.top !== window) return;
   const TOKEN = "__LIGMA_TOKEN__";
@@ -1263,6 +1335,8 @@ const PAGE_JS: &str = r##"(() => {
   };
 
   let plugins = [];
+  // Manual-pin Plugin Dock state and local icon data URLs from Rust
+  let dockState = { pinned: [], localIcons: { byManifest: {}, byId: {}, byName: {} } };
   // What the left rail shows, from Settings
   let railShows = { plugins: true, widgets: true };
   // The Actions panel opens on Plugins & widgets, from Settings
@@ -1356,14 +1430,33 @@ const PAGE_JS: &str = r##"(() => {
     #ligma-rail > button { flex: none; }
     #ligma-rail .ligma-icon { width: 24px; height: 24px; margin: 0; }
     #ligma-rail button.ligma-open > div { background: var(--color-bg-hover, rgba(127, 127, 127, 0.15)); }
-    /* Icons grow a little under the pointer, and while picked up */
     #ligma-rail > button > div > * { transition: transform 120ms ease-out; }
-    #ligma-rail > button:hover > div > *, #ligma-rail > button.ligma-open > div > *, #ligma-rail > button.ligma-dragging > div > * { transform: scale(1.12); }
-    #ligma-rail > button.ligma-dragging { position: relative; z-index: 1; }
-    html.ligma-ctrl #ligma-rail > button { cursor: grab; }
-    html.ligma-rail-dragging, html.ligma-rail-dragging * { cursor: grabbing !important; }
+    #ligma-rail > button:hover > div > *, #ligma-rail > button.ligma-open > div > * { transform: scale(1.08); }
+    #ligma-rail > button.ligma-dock-missing { opacity: 0.45; }
+    #ligma-rail > button.ligma-dock-add { color: var(--color-icon-secondary, var(--color-text-secondary)); }
+    #ligma-rail > button.ligma-dock-add:hover { color: var(--color-icon, var(--color-text)); }
     @media (prefers-reduced-motion: reduce) { #ligma-rail > button > div > * { transition: none; } }
     .ligma-rail-image { display: block; width: 24px; height: 24px; border-radius: 6px; object-fit: cover; }
+    .ligma-dock-letter { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1; background: var(--color-bg-tertiary, rgba(127, 127, 127, 0.18)); color: var(--color-text, inherit); user-select: none; }
+    .ligma-dock-popover { position: fixed; z-index: 2147483000; width: 280px; max-height: 380px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)); background: var(--color-bg, #2c2c2c); color: var(--color-text, #fff); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); overflow: hidden; font-family: inherit; font-size: 12px; }
+    .ligma-dock-header { display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px; border-bottom: 1px solid var(--color-border, rgba(127, 127, 127, 0.18)); }
+    .ligma-dock-title { flex: 1; font-weight: 600; font-size: 12px; }
+    .ligma-dock-action { padding: 2px 8px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)); border-radius: 5px; background: transparent; color: inherit; font-size: 11px; cursor: pointer; }
+    .ligma-dock-action:hover { background: var(--color-bg-hover, rgba(127, 127, 127, 0.15)); }
+    .ligma-dock-search-wrap { padding: 8px 10px 6px; }
+    .ligma-dock-search { width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.28)); background: var(--color-bg-secondary, rgba(127, 127, 127, 0.08)); color: inherit; font-size: 12px; outline: none; }
+    .ligma-dock-search:focus { border-color: var(--color-border-selected, #0d99ff); }
+    .ligma-dock-list { flex: 1; overflow-y: auto; padding: 0 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+    .ligma-dock-item { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 6px; }
+    .ligma-dock-item:hover { background: var(--color-bg-hover, rgba(127, 127, 127, 0.12)); }
+    .ligma-dock-item-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .ligma-dock-item-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+    .ligma-dock-item-badge { font-size: 10px; color: var(--color-text-secondary, rgba(127, 127, 127, 0.85)); }
+    .ligma-dock-pin-btn { flex: none; height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--color-border, rgba(127, 127, 127, 0.25)); background: transparent; color: inherit; font-size: 11px; cursor: pointer; }
+    .ligma-dock-pin-btn:hover { background: var(--color-bg-hover, rgba(127, 127, 127, 0.18)); }
+    .ligma-dock-pin-btn.is-pinned { border-color: var(--color-bg-brand, #0d99ff); color: var(--color-bg-brand, #0d99ff); }
+    .ligma-dock-empty { padding: 18px 10px; text-align: center; color: var(--color-text-secondary, rgba(127, 127, 127, 0.85)); font-size: 12px; }
+    .ligma-dock-toast { position: fixed; left: 56px; bottom: 16px; z-index: 2147483001; max-width: 320px; padding: 8px 12px; border-radius: 8px; background: rgba(30, 30, 30, 0.94); color: #fff; font-size: 12px; line-height: 1.4; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); pointer-events: none; }
     html.ligma-hide-options [data-testid="extensionOptionsDropdown"] { opacity: 0 !important; pointer-events: none !important; }
   `;
 
@@ -1914,20 +2007,16 @@ const PAGE_JS: &str = r##"(() => {
     }
   };
 
-  // The left rail: under Figma's buttons, a button for each plugin, the
-  // development plugins first, then the saved ones, in Figma's order.
-  // Clicking runs it (or opens its commands), right-clicking opens its …
-  // menu. Its buttons take their class names from Figma's
+  // Plugin Dock in the left rail: manual pins, search-and-pin popover,
+  // icon fallback chain (Figma official icon → local icon.png → first char),
+  // default remembered command on click, and right-click context menu
   const RAIL = {
     button: "_19xx72g0 x78zum5 x6s0dn4 xl56j7k xh8yej3 xbspwgj xd2jme7 xy8ggh3 xdt5ytf x1dbijih x1ned7t2",
     box: "x1467cpc xej7rzx x7r0jtz x78zum5 x6s0dn4 xl56j7k xkt69y7",
     separator: "xso031l x1q0q8m5 x1hxpj6c xtaulvc x5yfwti x15g3bpb",
   };
-  // How often, and how many times, an icon that didn't load is tried again
-  const ICON_RETRY_DELAY = 3000;
-  const ICON_RETRIES = 20;
+  const PLUS_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>';
   const harvestRail = (top) => {
-    // The box of a button that isn't selected: the most common one
     const buttons = [...top.querySelectorAll(":scope > button")].filter((button) => button.firstElementChild?.tagName === "DIV");
     const count = (className) => buttons.filter((button) => button.firstElementChild.className === className).length;
     const usual = buttons.sort((a, b) => count(b.firstElementChild.className) - count(a.firstElementChild.className))[0];
@@ -1937,11 +2026,171 @@ const PAGE_JS: &str = r##"(() => {
     }
     RAIL.separator = top.querySelector('[role="separator"]')?.className || RAIL.separator;
   };
+  const firstChar = (name) => {
+    const trimmed = String(name ?? "").trim();
+    if (!trimmed) return "?";
+    const ch = Array.from(trimmed)[0];
+    return /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
+  };
+  const localIconFor = (entry, resolvedDev) => {
+    const icons = dockState?.localIcons ?? {};
+    const manifest = resolvedDev?.manifest || entry?.manifest || "";
+    if (manifest && icons.byManifest?.[manifest]) return icons.byManifest[manifest];
+    const id = resolvedDev?.id || entry?.id || "";
+    if (id && icons.byId?.[id]) return icons.byId[id];
+    const nameKey = String(resolvedDev?.name || entry?.name || "").trim().toLowerCase();
+    if (nameKey && icons.byName?.[nameKey]) return icons.byName[nameKey];
+    return "";
+  };
+  const iconCandidates = (figmaIcon, localIcon) => {
+    const list = [];
+    for (const url of [figmaIcon, localIcon]) {
+      const value = typeof url === "string" ? url.trim() : "";
+      if (value && !list.includes(value)) list.push(value);
+    }
+    return list;
+  };
+  const createDockIcon = (name, figmaIcon, localIcon) => {
+    const queue = iconCandidates(figmaIcon, localIcon);
+    const makeLetter = () => {
+      const letter = el("span", "ligma-dock-letter");
+      letter.textContent = firstChar(name);
+      return letter;
+    };
+    const next = () => {
+      const url = queue.shift();
+      if (!url) return makeLetter();
+      const img = el("img", "ligma-rail-image");
+      img.alt = "";
+      img.draggable = false;
+      img.src = url;
+      img.addEventListener("error", () => {
+        img.replaceWith(next());
+      }, { once: true });
+      return img;
+    };
+    return next();
+  };
+  let toastTimer = null;
+  let toastNode = null;
+  const showDockToast = (message) => {
+    if (toastTimer) clearTimeout(toastTimer);
+    if (!toastNode) {
+      toastNode = el("div", "ligma-dock-toast");
+      toastNode.setAttribute("role", "status");
+    }
+    toastNode.textContent = message;
+    if (!toastNode.isConnected && document.body) document.body.append(toastNode);
+    toastTimer = setTimeout(() => {
+      toastNode?.remove();
+      toastTimer = null;
+    }, 3200);
+  };
+  const pickDefaultCommand = (entries, remembered) => {
+    const list = (entries ?? []).filter(Boolean);
+    if (!list.length) return null;
+    if (remembered) {
+      const matched = list.find((item) => item.key === remembered || item.label === remembered);
+      if (matched) return matched;
+    }
+    return list.find((item) => !/^(设置|settings?)$/i.test(String(item.label).trim())) ?? list[0];
+  };
+  const devCommandEntries = (plugin) =>
+    (plugin.commands ?? []).filter(Boolean).map(([label, command]) => ({
+      label,
+      key: command,
+      run: () => run(plugin, command),
+    }));
+  const savedCommandEntries = (core, plugin) => {
+    const raw = core ? savedCommands(core, plugin) : null;
+    if (!raw?.length) return [];
+    return raw.filter(Boolean).map(([label, callback]) => ({
+      label,
+      key: label,
+      run: () => callback(),
+    }));
+  };
+  const resolvePinned = (entry, devList, savedList) => {
+    const id = String(entry?.id ?? "");
+    const manifest = entry?.manifest ? String(entry.manifest) : "";
+    const nameLower = String(entry?.name ?? "").trim().toLowerCase();
+    const devMatch =
+      (manifest && devList.find((p) => p.manifest === manifest)) ||
+      (id && devList.find((p) => (p.id && p.id === id) || `dev:${p.manifest}` === id)) ||
+      (id.startsWith("name:") && devList.find((p) => p.name === id.slice(5))) ||
+      (entry?.source === "dev" && nameLower && devList.filter((p) => p.name.trim().toLowerCase() === nameLower).length === 1
+        ? devList.find((p) => p.name.trim().toLowerCase() === nameLower)
+        : null);
+    if (devMatch) return { kind: "dev", plugin: devMatch };
+    const savedMatch =
+      (id && savedList.find((p) => p.plugin_id === id)) ||
+      (id.startsWith("name:") && savedList.find((p) => p.name === id.slice(5))) ||
+      (entry?.source !== "dev" && nameLower && savedList.filter((p) => p.name.trim().toLowerCase() === nameLower).length === 1
+        ? savedList.find((p) => p.name.trim().toLowerCase() === nameLower)
+        : null);
+    if (savedMatch) return { kind: "saved", plugin: savedMatch };
+    return null;
+  };
+  const dockCandidateId = (candidate) =>
+    candidate.kind === "dev" ? (candidate.plugin.id || `dev:${candidate.plugin.manifest}`) : candidate.plugin.plugin_id;
+  const isCandidatePinned = (candidate) => {
+    const pinned = dockState?.pinned ?? [];
+    const cid = dockCandidateId(candidate);
+    if (candidate.kind === "dev") {
+      return pinned.some(
+        (entry) =>
+          entry.id === cid ||
+          (entry.manifest && entry.manifest === candidate.plugin.manifest) ||
+          entry.id === `dev:${candidate.plugin.manifest}` ||
+          (candidate.plugin.id && entry.id === candidate.plugin.id),
+      );
+    }
+    return pinned.some((entry) => entry.id === cid || entry.id === `name:${candidate.plugin.name}`);
+  };
+  const togglePinCandidate = (candidate) => {
+    const pinned = dockState?.pinned ?? [];
+    if (isCandidatePinned(candidate)) {
+      const cid = dockCandidateId(candidate);
+      const match = pinned.find((entry) =>
+        candidate.kind === "dev"
+          ? entry.id === cid || entry.manifest === candidate.plugin.manifest || entry.id === `dev:${candidate.plugin.manifest}`
+          : entry.id === cid || entry.id === `name:${candidate.plugin.name}`,
+      );
+      if (!match) return;
+      dockState.pinned = pinned.filter((entry) => entry.id !== match.id);
+      signal("dock-unpin", { id: match.id });
+    } else {
+      const id = dockCandidateId(candidate);
+      const iconUrl =
+        candidate.kind === "saved" && /^https?:\/\//i.test(candidate.plugin.redirect_icon_url ?? "")
+          ? candidate.plugin.redirect_icon_url
+          : "";
+      const manifest = candidate.kind === "dev" ? candidate.plugin.manifest : "";
+      const entry = {
+        id,
+        name: candidate.plugin.name,
+        source: candidate.kind,
+        manifest: manifest || undefined,
+        iconUrl,
+        development: candidate.kind === "dev",
+      };
+      dockState.pinned = [...pinned, entry];
+      signal("dock-pin", {
+        id,
+        name: entry.name,
+        source: entry.source,
+        ...(manifest ? { manifest } : {}),
+        ...(iconUrl ? { iconUrl } : {}),
+      });
+    }
+    railDrawn = "";
+    renderRail();
+    renderDockPopoverList();
+  };
   const railButton = (name, icon, onClick, options) => {
     const button = el("button", RAIL.button);
     button.type = "button";
     button.setAttribute("aria-label", name);
-    // Figma's tooltips, as on its own rail buttons
     Object.assign(button.dataset, { tooltip: name, tooltipType: "text", tooltipShowRight: "true", tooltipOffsetY: "0", tooltipTimeoutDelay: "500", showTooltip: "true" });
     const box = el("div", RAIL.box);
     box.append(icon);
@@ -1950,64 +2199,232 @@ const PAGE_JS: &str = r##"(() => {
       e.stopPropagation();
       onClick(button, e.detail === 0);
     });
-    button.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      // At the pointer, or beside the button from the keyboard
-      const at = e.clientX || e.clientY ? new DOMRect(e.clientX - 4, e.clientY, 0, 0) : button;
-      openMenu(at, options(), button, { beside: true, byKeyboard: !(e.clientX || e.clientY) });
-    });
+    if (options) {
+      button.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const at = e.clientX || e.clientY ? new DOMRect(e.clientX - 4, e.clientY, 0, 0) : button;
+        openMenu(at, options(), button, { beside: true, byKeyboard: !(e.clientX || e.clientY) });
+      });
+    }
     return button;
   };
-  const devRailButton = (plugin) => {
-    const icon = el("span", "", ICONS.plugin).firstChild;
-    const name = plugin.problem ? `⚠  ${plugin.name}` : plugin.name;
-    return railButton(name, icon, (button, byKeyboard) => {
-      if (!plugin.commands?.length) return run(plugin);
-      openMenu(button, commandItems(plugin), button, { beside: true, byKeyboard });
-    }, () => devOptions(plugin));
-  };
-  const savedRailButton = (core, plugin) => {
-    const image = () => {
-      const icon = el("img", "ligma-rail-image");
-      icon.alt = "";
-      icon.draggable = false;
-      icon.src = plugin.redirect_icon_url;
-      return icon;
+  const dockPinnedButton = (core, entry, index, total, resolved) => {
+    const figmaIcon = resolved?.kind === "saved" ? resolved.plugin.redirect_icon_url : entry.iconUrl;
+    const localIcon = localIconFor(entry, resolved?.kind === "dev" ? resolved.plugin : null);
+    const icon = createDockIcon(entry.name, figmaIcon, localIcon);
+    const problem = resolved?.kind === "dev" ? resolved.plugin.problem : null;
+    const label = !resolved ? `${entry.name}（未找到或已失效）` : problem ? `${entry.name}（${problem}）` : entry.name;
+    const getCommands = () => {
+      if (!resolved) return [];
+      return resolved.kind === "dev"
+        ? devCommandEntries(resolved.plugin)
+        : savedCommandEntries(core, resolved.plugin);
     };
-    const icon = image();
-    icon.addEventListener("error", () => {
-      const placeholder = el("span", "", ICONS.plugin).firstChild;
-      icon.replaceWith(placeholder);
-      // Community icons sometimes fail to load at first, so keep trying for a
-      // while and swap the real one in once it comes. Stops if the rail
-      // redraws this button away
-      let tries = 0;
-      const retry = () => {
-        if (!placeholder.isConnected || ++tries > ICON_RETRIES) return;
-        const next = image();
-        next.addEventListener("load", () => placeholder.isConnected && placeholder.replaceWith(next), { once: true });
-        next.addEventListener("error", () => setTimeout(retry, ICON_RETRY_DELAY), { once: true });
-      };
-      setTimeout(retry, ICON_RETRY_DELAY);
-    }, { once: true });
-    return railButton(plugin.name, icon, (button, byKeyboard) => {
-      if (isWidget(plugin)) return insertWidget(core, plugin);
-      const commands = savedCommands(core, plugin);
-      if (!commands) return runSaved(plugin, savedAction(core, plugin));
-      openMenu(button, commands, button, { beside: true, byKeyboard });
-    }, () => [
-      ["查看详情", () => viewDetails(plugin)],
-      ...(plugin.installed_by === "user" ? [null, ["移除", () => removeSaved(plugin)]] : []),
-    ]);
+    const runEntry = () => {
+      if (!resolved) return showDockToast(`找不到插件「${entry.name}」，可能已被移除或未启用`);
+      if (resolved.kind === "dev") {
+        if (resolved.plugin.problem) return showDockToast(`无法运行「${entry.name}」：${resolved.plugin.problem}`);
+        const cmds = devCommandEntries(resolved.plugin);
+        if (!cmds.length) return run(resolved.plugin);
+        const picked = pickDefaultCommand(cmds, entry.command);
+        return picked ? picked.run() : run(resolved.plugin);
+      }
+      if (isWidget(resolved.plugin)) return insertWidget(core, resolved.plugin);
+      const cmds = savedCommandEntries(core, resolved.plugin);
+      if (cmds.length) {
+        const picked = pickDefaultCommand(cmds, entry.command);
+        if (picked) return picked.run();
+      }
+      return runSaved(resolved.plugin, savedAction(core, resolved.plugin));
+    };
+    const button = railButton(label, icon, runEntry, () => {
+      const items = [];
+      if (index > 0) {
+        items.push(["上移", () => {
+          const list = [...dockState.pinned];
+          [list[index - 1], list[index]] = [list[index], list[index - 1]];
+          dockState.pinned = list;
+          signal("dock-move", { id: entry.id, dir: "up" });
+          railDrawn = "";
+          renderRail();
+        }]);
+      }
+      if (index + 1 < total) {
+        items.push(["下移", () => {
+          const list = [...dockState.pinned];
+          [list[index], list[index + 1]] = [list[index + 1], list[index]];
+          dockState.pinned = list;
+          signal("dock-move", { id: entry.id, dir: "down" });
+          railDrawn = "";
+          renderRail();
+        }]);
+      }
+      const cmds = getCommands();
+      if (cmds.length) {
+        items.push(["选择命令…", () => {
+          openMenu(
+            button,
+            cmds.map((cmd) => [
+              cmd.key === entry.command || cmd.label === entry.command ? `✓ ${cmd.label}` : cmd.label,
+              () => {
+                entry.command = cmd.key;
+                signal("dock-command", { id: entry.id, command: cmd.key });
+                cmd.run();
+              },
+            ]),
+            button,
+            { beside: true },
+          );
+        }]);
+      }
+      if (items.length) items.push(null);
+      items.push(["取消固定", () => {
+        dockState.pinned = dockState.pinned.filter((item) => item.id !== entry.id);
+        signal("dock-unpin", { id: entry.id });
+        railDrawn = "";
+        renderRail();
+        renderDockPopoverList();
+      }]);
+      return items;
+    });
+    if (!resolved || problem) button.classList.add("ligma-dock-missing");
+    button.dataset.ligmaKey = entry.id;
+    return button;
   };
+  let dockPopover = null;
+  let dockPopoverSearch = null;
+  let dockPopoverList = null;
+  let dockPopoverAnchor = null;
+  let lastDockCandidates = [];
+  const closeDockPopover = () => {
+    dockPopover?.remove();
+    dockPopover = null;
+    dockPopoverSearch = null;
+    dockPopoverList = null;
+    dockPopoverAnchor?.classList.remove("ligma-open");
+    dockPopoverAnchor = null;
+  };
+  const renderDockPopoverList = () => {
+    if (!dockPopoverList) return;
+    const query = (dockPopoverSearch?.value ?? "").trim().toLowerCase();
+    const filtered = lastDockCandidates.filter((candidate) => {
+      if (!query) return true;
+      const badge = candidate.kind === "dev" ? "开发中" : isWidget(candidate.plugin) ? "小组件" : "已保存";
+      return candidate.plugin.name.toLowerCase().includes(query) || badge.includes(query);
+    });
+    if (!filtered.length) {
+      dockPopoverList.replaceChildren(Object.assign(el("div", "ligma-dock-empty"), { textContent: "未找到匹配的插件" }));
+      return;
+    }
+    dockPopoverList.replaceChildren(
+      ...filtered.map((candidate) => {
+        const item = el("div", "ligma-dock-item");
+        const figmaIcon = candidate.kind === "saved" ? candidate.plugin.redirect_icon_url : "";
+        const localIcon = localIconFor(
+          {
+            id: dockCandidateId(candidate),
+            name: candidate.plugin.name,
+            manifest: candidate.kind === "dev" ? candidate.plugin.manifest : "",
+          },
+          candidate.kind === "dev" ? candidate.plugin : null,
+        );
+        item.append(createDockIcon(candidate.plugin.name, figmaIcon, localIcon));
+        const meta = el("div", "ligma-dock-item-meta");
+        const nameEl = el("div", "ligma-dock-item-name");
+        nameEl.textContent = candidate.plugin.name;
+        const badgeEl = el("div", "ligma-dock-item-badge");
+        badgeEl.textContent = candidate.kind === "dev" ? "开发中" : isWidget(candidate.plugin) ? "小组件" : "已保存";
+        meta.append(nameEl, badgeEl);
+        const pinnedNow = isCandidatePinned(candidate);
+        const btn = el("button", `ligma-dock-pin-btn${pinnedNow ? " is-pinned" : ""}`);
+        btn.type = "button";
+        btn.textContent = pinnedNow ? "已固定" : "固定";
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          togglePinCandidate(candidate);
+        });
+        item.append(meta, btn);
+        return item;
+      }),
+    );
+  };
+  const openDockPopover = (anchor) => {
+    if (dockPopover && dockPopoverAnchor === anchor) {
+      closeDockPopover();
+      return;
+    }
+    closeMenu();
+    closeDockPopover();
+    dockPopoverAnchor = anchor;
+    anchor.classList.add("ligma-open");
+    dockPopover = el("div", "ligma-dock-popover");
+    dockPopover.setAttribute("role", "dialog");
+    dockPopover.setAttribute("aria-label", "固定插件");
+    const header = el("div", "ligma-dock-header");
+    header.append(Object.assign(el("div", "ligma-dock-title"), { textContent: "固定插件" }));
+    const refreshBtn = Object.assign(el("button", "ligma-dock-action"), { type: "button", textContent: "刷新" });
+    refreshBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      signal("dock-refresh");
+    });
+    const closeBtn = Object.assign(el("button", "ligma-dock-action"), { type: "button", textContent: "关闭" });
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeDockPopover();
+    });
+    header.append(refreshBtn, closeBtn);
+    const searchWrap = el("div", "ligma-dock-search-wrap");
+    dockPopoverSearch = Object.assign(el("input", "ligma-dock-search"), {
+      type: "search",
+      placeholder: "搜索已保存或开发插件…",
+    });
+    dockPopoverSearch.addEventListener("input", () => renderDockPopoverList());
+    dockPopoverSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeDockPopover();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const query = dockPopoverSearch.value.trim().toLowerCase();
+        const first = lastDockCandidates.find((candidate) => !query || candidate.plugin.name.toLowerCase().includes(query));
+        if (first) togglePinCandidate(first);
+      }
+    });
+    searchWrap.append(dockPopoverSearch);
+    dockPopoverList = el("div", "ligma-dock-list");
+    dockPopover.append(header, searchWrap, dockPopoverList);
+    document.body.append(dockPopover);
+    const at = anchor.getBoundingClientRect?.() ?? { top: 64, right: 48 };
+    const size = dockPopover.getBoundingClientRect?.() ?? { height: 320, width: 280 };
+    const top = Math.max(8, Math.min(at.top, (window.innerHeight ?? 800) - size.height - 8));
+    const left = Math.max(8, Math.min(at.right + 8, (window.innerWidth ?? 1200) - size.width - 8));
+    dockPopover.style.top = `${top}px`;
+    dockPopover.style.left = `${left}px`;
+    renderDockPopoverList();
+    dockPopoverSearch.focus?.();
+  };
+  addEventListener("pointerdown", (e) => {
+    if (!dockPopover) return;
+    if (dockPopover.contains(e.target) || dockPopoverAnchor?.contains(e.target)) return;
+    closeDockPopover();
+  }, true);
+  addEventListener("keydown", (e) => {
+    if (dockPopover && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDockPopover();
+    }
+  }, true);
   let railDrawn = "";
   let watchedStore = null;
   const renderRail = () => {
     const top = document.querySelector('[data-testid="navigation-bar"] > [data-testid="navigation-bar-top-section"]');
     let rail = document.getElementById("ligma-rail");
-    if (!top) {
+    if (!top || !railShows.plugins) {
       rail?.remove();
+      closeDockPopover();
       railDrawn = "";
       return;
     }
@@ -2015,8 +2432,6 @@ const PAGE_JS: &str = r##"(() => {
     const store = core?.store();
     if (core) watchSaves(core);
     if (store && store !== watchedStore) {
-      // Saving or removing a plugin shows it here, and switching orgs
-      // changes which are saved
       watchedStore = store;
       const watched = (state) => [state.installedPluginVersions, state.currentUserOrgId];
       let last = watched(store.getState());
@@ -2028,135 +2443,43 @@ const PAGE_JS: &str = r##"(() => {
         }
       });
     }
-    // Not while a button is being dragged
-    if (dragging) return;
     const types = railTypes();
-    const dev = railShows.plugins ? plugins.filter((plugin) => plugin.editorTypes.some((type) => types.includes(type))) : [];
-    const saved = (core ? savedPlugins(core, types) : []).filter((plugin) => railShows[isWidget(plugin) ? "widgets" : "plugins"]);
-    const state = JSON.stringify([dev, saved.map((plugin) => [plugin.plugin_id, plugin.name, plugin.redirect_icon_url, plugin.installed_by, plugin.current_plugin_version_id])]);
-    const entries = [
-      ...dev.map((plugin) => [`dev:${plugin.manifest}`, () => devRailButton(plugin)]),
-      ...saved.map((plugin) => [`saved:${plugin.plugin_id}`, () => savedRailButton(core, plugin)]),
+    const devList = plugins.filter((plugin) => plugin.editorTypes.some((type) => types.includes(type)));
+    const savedList = (core ? savedPlugins(core, types) : []).filter((plugin) => railShows.widgets || !isWidget(plugin));
+    lastDockCandidates = [
+      ...devList.map((plugin) => ({ kind: "dev", plugin })),
+      ...savedList.map((plugin) => ({ kind: "saved", plugin })),
     ];
-    // In the order the user dragged them into, ones they haven't placed
-    // (like newly saved plugins) first. Sorting keeps their own order
-    const order = railOrder();
-    entries.sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
-    // Nothing to show (or all turned off in Settings): no rail, nor its
-    // separator
-    if (!entries.length) {
-      rail?.remove();
-      railDrawn = "";
-      return;
-    }
-    const keys = entries.map(([key]) => key);
-    const shown = rail ? railButtons(rail).map((button) => button.dataset.ligmaKey) : [];
-    if (rail?.previousElementSibling === top && state === railDrawn && JSON.stringify(shown) === JSON.stringify(keys)) return;
+    if (dockPopover) renderDockPopoverList();
+    const pinned = dockState?.pinned ?? [];
+    const state = JSON.stringify([
+      pinned,
+      dockState?.localIcons ?? {},
+      devList.map((p) => [p.id, p.manifest, p.name, p.problem, p.commands]),
+      savedList.map((p) => [p.plugin_id, p.name, p.redirect_icon_url, p.installed_by]),
+    ]);
+    if (rail?.previousElementSibling === top && state === railDrawn) return;
     railDrawn = state;
     harvestRail(top);
     if (!rail) {
       rail = el("div");
       rail.id = "ligma-rail";
     }
-    const buttons = entries.map(([key, make]) => {
-      const button = make();
-      button.dataset.ligmaKey = key;
-      return button;
+    const buttons = pinned.map((entry, index) => {
+      const resolved = resolvePinned(entry, devList, savedList);
+      return dockPinnedButton(core, entry, index, pinned.length, resolved);
     });
-    rail.replaceChildren(Object.assign(el("div", RAIL.separator), { role: "separator" }), ...buttons);
+    const addIcon = el("span", "", PLUS_ICON).firstChild;
+    const addButton = railButton("固定插件", addIcon, (button) => openDockPopover(button));
+    addButton.classList.add("ligma-dock-add");
+    addButton.dataset.ligmaDockAdd = "true";
+    rail.replaceChildren(
+      Object.assign(el("div", RAIL.separator), { role: "separator" }),
+      ...buttons,
+      addButton,
+    );
     if (rail.previousElementSibling !== top) top.after(rail);
   };
-
-  // Ctrl-dragging a rail button moves it. The order is kept in figma.com's
-  // storage, for every file and tab; plugins not in this editor keep their
-  // places after the ones in it
-  const ORDER_KEY = "ligma-rail-order";
-  const railOrder = () => {
-    try {
-      const order = JSON.parse(localStorage.getItem(ORDER_KEY));
-      return Array.isArray(order) ? order : [];
-    } catch {
-      return [];
-    }
-  };
-  const railButtons = (rail) => [...rail.querySelectorAll(":scope > button")];
-  addEventListener("storage", (e) => {
-    if (e.key === ORDER_KEY) schedule();
-  });
-  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let dragging = null;
-  let swallowClick = false;
-  addEventListener("pointerdown", (e) => {
-    swallowClick = false;
-    const button = e.target.closest?.("#ligma-rail > button");
-    if (!button || !e.ctrlKey || e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    closeMenu();
-    dragging = { button, pointer: e.pointerId, startY: e.clientY, startTop: button.offsetTop, moved: false };
-    try {
-      button.setPointerCapture(e.pointerId);
-    } catch {}
-  }, true);
-  addEventListener("pointermove", (e) => {
-    if (dragging?.pointer !== e.pointerId) return;
-    const { button } = dragging;
-    if (!dragging.moved) {
-      if (Math.abs(e.clientY - dragging.startY) < 3) return;
-      dragging.moved = true;
-      button.classList.add("ligma-dragging");
-      document.documentElement.classList.add("ligma-rail-dragging");
-    }
-    // Its place: after every other button whose middle it's past
-    const rail = button.parentElement;
-    const others = railButtons(rail).filter((other) => other !== button);
-    const index = others.filter((other) => {
-      const at = other.getBoundingClientRect();
-      return e.clientY > at.top + at.height / 2;
-    }).length;
-    if (railButtons(rail).indexOf(button) !== index) {
-      // The others slide into their new places
-      const before = new Map(others.map((other) => [other, other.getBoundingClientRect().top]));
-      if (others[index]) rail.insertBefore(button, others[index]);
-      else rail.append(button);
-      if (!still()) {
-        for (const [other, top] of before) {
-          const by = top - other.getBoundingClientRect().top;
-          if (by) other.animate([{ transform: `translateY(${by}px)` }, { transform: "none" }], { duration: 150, easing: "ease-out" });
-        }
-      }
-    }
-    // It follows the pointer, from wherever its place now is
-    button.style.transform = `translateY(${e.clientY - dragging.startY - (button.offsetTop - dragging.startTop)}px)`;
-  }, true);
-  const drop = (e) => {
-    if (dragging?.pointer !== e.pointerId) return;
-    const { button, moved } = dragging;
-    dragging = null;
-    if (!moved) return;
-    // Not a click on the button too
-    swallowClick = true;
-    button.classList.remove("ligma-dragging");
-    document.documentElement.classList.remove("ligma-rail-dragging");
-    const offset = button.style.transform;
-    button.style.transform = "";
-    if (!still()) button.animate([{ transform: offset }, { transform: "none" }], { duration: 150, easing: "ease-out" });
-    const placed = railButtons(button.parentElement).map((other) => other.dataset.ligmaKey);
-    localStorage.setItem(ORDER_KEY, JSON.stringify([...placed, ...railOrder().filter((key) => !placed.includes(key))]));
-  };
-  addEventListener("pointerup", drop, true);
-  addEventListener("pointercancel", drop, true);
-  addEventListener("click", (e) => {
-    if (!swallowClick) return;
-    swallowClick = false;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
-  // With Ctrl held, the buttons show they can be picked up
-  const ctrl = (e) => document.documentElement.classList.toggle("ligma-ctrl", e.ctrlKey);
-  addEventListener("keydown", ctrl, true);
-  addEventListener("keyup", ctrl, true);
-  addEventListener("blur", () => document.documentElement.classList.remove("ligma-ctrl"));
 
   let drawn = "";
   const render = () => {
@@ -2231,18 +2554,25 @@ const PAGE_JS: &str = r##"(() => {
   };
   new MutationObserver((mutations) => {
     // Not for its own changes
-    if (mutations.every((m) => m.target.closest?.("#ligma-dev-plugins, #ligma-rail, .ligma-menu, [data-ligma-dev]"))) return;
+    if (mutations.every((m) => m.target.closest?.("#ligma-dev-plugins, #ligma-rail, .ligma-menu, .ligma-dock-popover, .ligma-dock-toast, [data-ligma-dev]"))) return;
     schedule();
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-selected"] });
   addEventListener("input", schedule, true);
 
   Object.defineProperty(window, "__ligmaDevPlugins", {
     value: {
-      set(list, rail, opensOnPlugins) {
+      set(list, rail, opensOnPlugins, dock) {
         plugins = list;
         if (rail) railShows = rail;
         pluginsTab = !!opensOnPlugins;
+        if (dock) {
+          dockState = {
+            pinned: Array.isArray(dock.pinned) ? dock.pinned : [],
+            localIcons: dock.localIcons ?? { byManifest: {}, byId: {}, byName: {} },
+          };
+        }
         drawn = "";
+        railDrawn = "";
         schedule();
       },
     },
