@@ -47,6 +47,7 @@ mod pi_panel;
 #[cfg(windows)]
 mod pi_rpc;
 mod pigma_image_tools;
+mod plugin_dock;
 mod plugins;
 mod presence;
 mod preview;
