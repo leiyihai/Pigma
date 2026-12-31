@@ -163,6 +163,16 @@ pub(super) trait FigwrightHost: Send + Sync + 'static {
         params: Value,
         timeout: Duration,
     ) -> Result<Result<Value, (String, String)>, String>;
+    fn run_nine_slice(
+        &self,
+        tab: u32,
+        expected_file_key: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Result<Value, (String, String)>, String> {
+        let _ = (tab, expected_file_key, params, timeout);
+        Err("当前宿主未启用 Headless Nine-Slice".into())
+    }
 }
 
 pub(super) struct TauriFigwrightHost {
@@ -197,6 +207,16 @@ impl FigwrightHost for TauriFigwrightHost {
         timeout: Duration,
     ) -> Result<Result<Value, (String, String)>, String> {
         crate::mcp_bridge::run_for_file(&self.app, tab, expected_file_key, method, params, timeout)
+    }
+
+    fn run_nine_slice(
+        &self,
+        tab: u32,
+        expected_file_key: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Result<Value, (String, String)>, String> {
+        crate::pigma_image_tools::run_nine_slice(&self.app, tab, expected_file_key, params, timeout)
     }
 }
 
@@ -260,6 +280,7 @@ impl FigwrightSession {
             "list_files" => self.handle_list_files(host),
             "use_file" => self.handle_use_file(host, &params),
             "ping" => self.handle_ping(host),
+            "nine_slice" => self.handle_nine_slice(host, params),
             _ => self.handle_plugin_tool(host, tool, params),
         }
     }
@@ -565,6 +586,18 @@ impl FigwrightSession {
         }
     }
 
+    fn handle_nine_slice(&self, host: &Arc<dyn FigwrightHost>, params: Value) -> Value {
+        let (target, _) = match self.resolve_target(host) {
+            Ok(resolved) => resolved,
+            Err((code, message)) => return failure(&code, &message),
+        };
+        match host.run_nine_slice(target.tab, &target.file_key, params, TOOL_TIMEOUT) {
+            Ok(Ok(result)) => success(result),
+            Ok(Err((code, message))) => failure(&code, &message),
+            Err(message) => failure("BRIDGE_ERROR", &message),
+        }
+    }
+
     fn handle_plugin_tool(
         &self,
         host: &Arc<dyn FigwrightHost>,
@@ -781,6 +814,35 @@ mod tests {
             }
             Ok(Ok(json!({ "echoMethod": method, "echoParams": params, "fileKey": expected_file_key, "tab": tab })))
         }
+
+        fn run_nine_slice(
+            &self,
+            tab: u32,
+            expected_file_key: &str,
+            params: Value,
+            _timeout: Duration,
+        ) -> Result<Result<Value, (String, String)>, String> {
+            self.calls.lock().unwrap().push((
+                tab,
+                expected_file_key.to_string(),
+                "nine_slice".to_string(),
+                params.clone(),
+            ));
+            if let Some(cb) = self.on_call.lock().unwrap().as_ref() {
+                return cb(tab, expected_file_key, "nine_slice", &params);
+            }
+            Ok(Ok(json!({
+                "ok": true,
+                "componentId": "9:9",
+                "name": params.get("name").and_then(Value::as_str).unwrap_or("Slice"),
+                "width": 100,
+                "height": 60,
+                "margins": params.get("margins").cloned().unwrap_or(Value::Null),
+                "mode": params.get("mode").and_then(Value::as_str).unwrap_or("direct"),
+                "tab": tab,
+                "fileKey": expected_file_key,
+            })))
+        }
     }
 
     #[test]
@@ -965,5 +1027,56 @@ mod tests {
         assert_eq!(result["ok"], true);
         assert_eq!(result["result"]["tab"], 10);
         assert_eq!(result["result"]["fileKey"], "fileOne");
+    }
+
+    #[test]
+    fn nine_slice_routes_through_bound_file_and_normalizes_node_id() {
+        let host = FakeHost::new(vec![
+            ConnectedFile { tab: 1, file_key: "fileA".into(), name: "Draft".into(), shown: true },
+            ConnectedFile { tab: 2, file_key: "fileB".into(), name: "UI Kit".into(), shown: false },
+        ]);
+        host.set_page("fileA", "Draft", "1:1", "Page 1");
+        host.set_page("fileB", "UI Kit", "2:1", "Buttons");
+        let host_dyn: Arc<dyn FigwrightHost> = host.clone();
+        let session = FigwrightSession::new();
+
+        // Bind to fileB and invoke nine_slice with URL-style hyphen nodeId
+        let claim = session.call(&host_dyn, &json!({ "tool": "use_file", "params": { "fileName": "UI Kit" } }));
+        assert_eq!(claim["ok"], true);
+
+        let res = session.call(&host_dyn, &json!({
+            "tool": "nine_slice",
+            "params": {
+                "action": "create",
+                "nodeId": "123-456",
+                "margins": { "left": 12, "top": 12, "right": 12, "bottom": 12 },
+                "mode": "direct",
+                "name": "Card"
+            }
+        }));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["result"]["componentId"], "9:9");
+        assert_eq!(res["result"]["tab"], 2);
+        assert_eq!(res["result"]["fileKey"], "fileB");
+
+        let last_call = host.calls.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last_call.2, "nine_slice");
+        assert_eq!(last_call.3["nodeId"], "123:456");
+
+        // Error from host propagates cleanly with Chinese error text
+        *host.on_call.lock().unwrap() = Some(Box::new(|_tab, _key, _method, _params| {
+            Ok(Err(("ROTATED".into(), "旋转图层不支持创建九宫格组件".into())))
+        }));
+        let err = session.call(&host_dyn, &json!({
+            "tool": "nine_slice",
+            "params": {
+                "action": "create",
+                "nodeId": "1:2",
+                "margins": { "left": 4, "top": 4, "right": 4, "bottom": 4 }
+            }
+        }));
+        assert_eq!(err["ok"], false);
+        assert_eq!(err["code"], "ROTATED");
+        assert_eq!(err["error"], "旋转图层不支持创建九宫格组件");
     }
 }

@@ -34,3 +34,40 @@ Ligma is a lightweight desktop app for Figma on macOS, Windows and Linux, built 
 
 - Do not put periods at the end of comments
 - Do not put periods at the end of user-facing strings, unless the string is more than one sentence long
+
+## Headless Nine-Slice (`nine_slice`)
+
+Pigma bundles the single-source `@myfigma/nine-slice` core into `src-tauri/bundled-image-tools/nine-slice-core.js` (staged via `build.rs` with `PIGMA_IMAGE_TOOLS_DIR` override) and executes it windowlessly on `window.figma` through `src-tauri/src/pigma_nine_slice.js` and `pigma_image_tools::run_nine_slice`. It writes `myfigma.nineSlice.v1` geometry to `sharedPluginData` (`myfigma_nine_slice` / `record`) so Power-Slice GUI and official Figma desktop recognize generated or upgraded components.
+
+- **Pi Panel**: `nine_slice` is registered directly in `src-tauri/src/pi_canvas_extension.js` (leaving `src-tauri/vendor/figwright/tools.json` pure) and routed by `pi_canvas.rs`
+- **External agents**: `src-tauri/src/nine_slice_bridge.rs` runs a `127.0.0.1:0` loopback HTTP/JSON bridge authenticated by a per-launch random bearer token written to `nine-slice-bridge.json` in Pigma's app local data dir (removed on clean shutdown). Configure `scripts/pigma-tools-mcp.mjs` as a zero-dependency stdio MCP server:
+
+```json
+{
+  "mcpServers": {
+    "pigma-tools": {
+      "command": "node",
+      "args": ["<repo>/scripts/pigma-tools-mcp.mjs"]
+    }
+  }
+}
+```
+
+### `nine_slice` parameters
+
+- `action`: `"create" | "upgrade" | "update"` (required)
+- `nodeId`: target layer or main component ID, supports `123:456` or `123-456` (required)
+- `margins`: `{ left, top, right, bottom }` non-negative pixel margins whose opposite sums stay below width/height (required)
+- `mode`: `"direct" | "compact"` (optional, `create` only, defaults to `"direct"`)
+- `overlap`: `boolean` (optional, forced `false` in `compact` mode)
+- `name`: `string` (optional, `create` only)
+- `sessionId` / `fileName`: optional target file selector on the external MCP bridge (use `list_files` to inspect connected files)
+
+### Examples
+
+```json
+{ "action": "create", "nodeId": "10:1", "margins": { "left": 16, "top": 12, "right": 16, "bottom": 12 }, "mode": "direct", "name": "Button Slice" }
+{ "action": "create", "nodeId": "10:2", "margins": { "left": 8, "top": 6, "right": 8, "bottom": 6 }, "mode": "compact" }
+{ "action": "upgrade", "nodeId": "20:1", "margins": { "left": 10, "top": 10, "right": 10, "bottom": 10 } }
+{ "action": "update", "nodeId": "20:1", "margins": { "left": 15, "top": 12, "right": 15, "bottom": 12 } }
+```

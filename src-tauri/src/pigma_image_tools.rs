@@ -13,10 +13,12 @@
 //! Launching a built-in plugin prefers any enabled local dev plugin with the
 //! same manifest `id` (see `plugins::run_builtin`).
 
-use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Url};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Url, Webview};
 
 /// Origin of signal links opened by `pigma_image_tools.js` to launch built-in plugins.
 pub const SIGNAL_HOST: &str = "pigma-image-tools.ligma.invalid";
@@ -27,6 +29,8 @@ const NINE_SLICE_PLUGIN_ID: &str = "figma-project-assets-nine-slice";
 const MATTING_CORE_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/matting-core.js"));
 const IMAGE_MATTING_CODE: &str = include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/image-matting-code.js"));
 const IMAGE_MATTING_UI: &str = include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/image-matting-ui.html"));
+const NINE_SLICE_CORE_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/nine-slice-core.js"));
+const NINE_SLICE_PAGE_JS: &str = include_str!("pigma_nine_slice.js");
 const NINE_SLICE_CODE: &str = include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/nine-slice-code.js"));
 const NINE_SLICE_UI: &str = include_str!(concat!(env!("OUT_DIR"), "/pigma-image-tools/nine-slice-ui.html"));
 const PAGE_JS: &str = include_str!("pigma_image_tools.js");
@@ -106,6 +110,166 @@ pub fn on_signal(app: &AppHandle, tab: u32, url: &Url) {
             None,
         ),
     }
+}
+
+fn eval_tab(app: &AppHandle, tab: u32, script: &str) -> Option<String> {
+    let webview: Webview = crate::tabs::scriptable(app, tab)?;
+    let (send, receive) = mpsc::channel();
+    webview
+        .eval_with_callback(script, move |result| {
+            let _ = send.send(result);
+        })
+        .ok()?;
+    receive.recv_timeout(Duration::from_secs(30)).ok()
+}
+
+fn nine_slice_runner() -> &'static str {
+    static RUNNER: OnceLock<String> = OnceLock::new();
+    RUNNER.get_or_init(|| {
+        format!(
+            r#"(() => {{
+  if (window.__pigmaNineSlice) return;
+  const answers = new Map();
+  let coreLoaded = false;
+  const loadCore = () => {{
+    if (coreLoaded) return;
+    coreLoaded = true;
+    {NINE_SLICE_CORE_JS}
+    if (typeof PigmaNineSliceCore !== "undefined") window.PigmaNineSliceCore = PigmaNineSliceCore;
+    {NINE_SLICE_PAGE_JS}
+  }};
+  const getFigma = () => {{
+    try {{
+      if (window.figma && typeof window.figma.getNodeByIdAsync === "function") return window.figma;
+      if (window.figma && typeof window.figma.getNodeById === "function") return window.figma;
+    }} catch {{}}
+    try {{
+      const findHost = {find_host};
+      if (typeof findHost === "function") {{
+        const api = findHost();
+        if (api) return api;
+      }}
+    }} catch {{}}
+    return null;
+  }};
+  window.__pigmaNineSlice = {{
+    start(req) {{
+      try {{
+        loadCore();
+        const api = getFigma();
+        if (!api) return "loading";
+        const exec = globalThis.__pigmaExecuteNineSlice;
+        if (typeof exec !== "function") return "missing";
+        Promise.resolve(exec(api, window.PigmaNineSliceCore, req.params))
+          .then((res) => answers.set(req.id, JSON.stringify(res)))
+          .catch((err) => answers.set(req.id, JSON.stringify({{
+            ok: false,
+            code: "INTERNAL_ERROR",
+            error: err?.message || String(err),
+          }})));
+        return "ok";
+      }} catch (err) {{
+        answers.set(req.id, JSON.stringify({{
+          ok: false,
+          code: "INTERNAL_ERROR",
+          error: err?.message || String(err),
+        }}));
+        return "ok";
+      }}
+    }},
+    take(id) {{
+      if (!answers.has(id)) return null;
+      const value = answers.get(id);
+      answers.delete(id);
+      return value;
+    }},
+  }};
+}})();"#,
+            find_host = crate::plugins::FIND_HOST_JS,
+        )
+    })
+}
+
+/// Runs Headless Nine-Slice directly on `window.figma` in the target tab
+/// Shared by both the embedded Pi Panel (`pi_canvas`) and the external loopback bridge
+pub(crate) fn run_nine_slice(
+    app: &AppHandle,
+    tab: u32,
+    expected_file_key: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Result<Value, (String, String)>, String> {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    const ASLEEP: &str = "目标文件页签已休眠，请切回该页签后再试";
+    let tab_matches = || crate::tabs::file_key_of(app, tab).as_deref() == Some(expected_file_key);
+    if !tab_matches() {
+        return Err("目标文件页签已关闭、重载或已切换文件，未改投其他文件".into());
+    }
+    let id = format!("pigma-ns-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    let call = json!({
+        "id": id,
+        "params": params,
+        "expectedFileKey": expected_file_key,
+    });
+    let start = format!("window.__pigmaNineSlice?.start({call}) ?? \"missing\"");
+    let text = |raw: String| serde_json::from_str::<String>(&raw).ok();
+    let loading_until = Instant::now() + Duration::from_secs(30).min(timeout);
+    loop {
+        if !tab_matches() {
+            return Err("目标文件页签已关闭、重载或已切换文件，未改投其他文件".into());
+        }
+        let mut started = text(eval_tab(app, tab, &start).ok_or(ASLEEP)?);
+        if started.as_deref() == Some("missing") {
+            let script = format!("{}\n;{start}", nine_slice_runner());
+            started = text(eval_tab(app, tab, &script).ok_or(ASLEEP)?);
+        }
+        match started.as_deref() {
+            Some("ok") => break,
+            Some("loading") if Instant::now() < loading_until => {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Some("loading") => return Err("目标文件仍在加载中，请稍后重试".into()),
+            Some("missing") | None => return Err("无法在当前标签页初始化 Headless Nine-Slice".into()),
+            Some(err) => return Err(err.into()),
+        }
+    }
+    let id_json = serde_json::to_string(&id).unwrap();
+    let take = format!("window.__pigmaNineSlice ? window.__pigmaNineSlice.take({id_json}) : \"missing\"");
+    let deadline = Instant::now() + timeout;
+    let mut wait = Duration::from_millis(5);
+    while Instant::now() < deadline {
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_millis(50));
+        if !tab_matches() {
+            return Err("目标文件页签已关闭、重载或已切换文件，本次九宫格操作结果未确认".into());
+        }
+        let raw = eval_tab(app, tab, &take).ok_or(ASLEEP)?;
+        let answer = match serde_json::from_str::<Option<String>>(&raw) {
+            Ok(Some(value)) if value == "missing" => {
+                return Err("目标文件页签已重载，九宫格操作中断".into());
+            }
+            Ok(Some(value)) => value,
+            _ => continue,
+        };
+        let parsed: Value = serde_json::from_str(&answer)
+            .map_err(|e| format!("无法解析九宫格返回结果：{e}"))?;
+        return if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(Ok(parsed))
+        } else {
+            let code = parsed
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("NINE_SLICE_ERROR")
+                .to_string();
+            let error = parsed
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("九宫格操作失败")
+                .to_string();
+            Ok(Err((code, error)))
+        };
+    }
+    Err(format!("九宫格操作超时（{}s）", timeout.as_secs()))
 }
 
 #[cfg(test)]
