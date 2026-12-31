@@ -6766,8 +6766,15 @@
     if (childClip && (childClip.width <= 0 || childClip.height <= 0)) return false;
     return node.children?.some((child) => liveVisible(child) && liveReadsBackdrop(child, area, childClip));
   };
-  const liveHasEffects = (node) => liveEffects(node).length
-    || node.children?.some((child) => liveVisible(child) && liveHasEffects(child));
+  // Sections may lack render bounds even when their children's bounds include all effects
+  const liveSubtreeMayOverlap = (node, area) => {
+    if (!liveVisible(node)) return false;
+    const renderBounds = node.absoluteRenderBounds;
+    if (renderBounds) return rectsOverlap(renderBounds, area);
+    const box = node.absoluteBoundingBox;
+    return !box || rectsOverlap(box, area) || liveEffects(node).length > 0
+      || node.children?.some((child) => liveSubtreeMayOverlap(child, area));
+  };
   // Keep the native frame if a full-density snapshot would exceed the raster budget
   const liveSurfaceFits = (width, height) => width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 4_194_304;
   const liveStack = (page, player) => {
@@ -6807,8 +6814,7 @@
         const box = renderBounds ?? sib.absoluteBoundingBox;
         if (!box) return false;
         if (!rectsOverlap(box, area)) {
-          // Geometry alone cannot rule out an effect extending into the replacement
-          if ((!renderBounds && liveHasEffects(sib)) || (foreground && liveReadsBackdrop(sib, area, clip))) return false;
+          if ((!renderBounds && liveSubtreeMayOverlap(sib, area)) || (foreground && liveReadsBackdrop(sib, area, clip))) return false;
           continue;
         }
         if (!liveAxisAligned(sib) || !liveExportable(sib, !!renderBounds)) return false;

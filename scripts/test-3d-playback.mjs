@@ -124,8 +124,18 @@ function fixture(packed) {
     change(frost, 'y');
   };
   frost.parent = page;
-  page.children = [outer, frost];
+  const section = { ...rect('section', 530, 0, 60, 60, '#fff', []), type: 'SECTION', parent: page, absoluteRenderBounds: null };
+  const shadowed = { ...rect('shadowed', 540, 0, 10, 10, '#888', []), parent: section,
+    effects: [{ type: 'DROP_SHADOW', visible: true }], absoluteRenderBounds: { x: 534, y: 0, width: 22, height: 16 } };
+  section.children = [shadowed];
+  section.visible = false;
+  page.children = [section, outer, frost];
   frame.children = [back, model, front];
+  window.setSection = (visible, shadowLeft) => {
+    section.visible = visible;
+    shadowed.absoluteRenderBounds = shadowLeft == null ? null : { x: shadowLeft, y: 0, width: 22, height: 16 };
+    change(visible ? shadowed : section, visible ? 'effects' : 'visible');
+  };
   for (const node of frame.children) node.parent = frame;
   window.figma = { editorType: 'figma', get currentPage() { return page; }, viewport, on() {}, off() {} };
   window.drawNative = () => {
@@ -229,8 +239,8 @@ try {
   const red = [255, 0, 0], white = [255, 255, 255], black = [0, 0, 0];
   assert.deepEqual(await pixel([10, 20], [10, 230]), [red, white]);
   await run(`pauseFront(); new Function('location', '__LIGMA_3D__', ${JSON.stringify(source)})({hostname:'www.figma.com'}, { on:true })`);
-  const waitFor = async (condition, message) => {
-    const end = Date.now() + 14000;
+  const waitFor = async (condition, message, timeout = 14000) => {
+    const end = Date.now() + timeout;
     do {
       if (await condition()) return;
       await sleep(100);
@@ -260,6 +270,22 @@ try {
     return row.slice(34, 37) === 'B.B' && await shows([480, 140], black);
   }, 'the foreground stripe did not occlude the moving model');
   assert.deepEqual(await run('[back.exports, front.exports]'), [1, 1], 'stable playback does not export static layers again');
+
+  await run('setSection(true, 534)');
+  const sectionPose = await bluePixels();
+  await waitFor(async () => {
+    const nextPose = await bluePixels();
+    return nextPose.includes('B') && sectionPose !== nextPose;
+  }, 'a distant section without render bounds froze canvas playback despite bounded child shadows', 2200);
+  assert.deepEqual(await run('[back.exports, front.exports]'), [1, 1], 'a safely excluded section does not need a new snapshot');
+  await run('setSection(true, 490)');
+  await waitFor(() => shows([10, 20], red), 'a child shadow extending outside its section into the model must fall back');
+  await run('setSection(true, 534)');
+  await waitFor(() => shows([10, 20], white), 'playback must recover when the child shadow moves away');
+  await run('setSection(true, null)');
+  await waitFor(() => shows([10, 20], red), 'a shadow without render bounds must conservatively fall back');
+  await run('setSection(false, 534)');
+  await waitFor(() => shows([10, 20], white), 'playback must recover once the uncertain section is hidden');
 
   await run('viewport.zoom = 4; drawNative()');
   assert.ok(await shows([10, 20], red), 'zoom invalidates the visible composite before preparing another');
