@@ -130,7 +130,7 @@ fn normalize_pinned_value(raw: &Value) -> Option<PinnedPlugin> {
         .get("source")
         .and_then(Value::as_str)
         .map(|s| clean_text(s, 16))
-        .filter(|s| matches!(s.as_str(), "dev" | "saved" | "builtin"))
+        .filter(|s| matches!(s.as_str(), "dev" | "saved" | "builtin" | "recent"))
         .or_else(|| {
             if development == Some(true) || manifest.is_some() || id.starts_with("dev:") {
                 Some("dev".to_owned())
@@ -368,7 +368,7 @@ pub fn pin_entry(
     }
     let clean_source = source
         .map(|s| clean_text(s, 16))
-        .filter(|s| matches!(s.as_str(), "dev" | "saved" | "builtin"));
+        .filter(|s| matches!(s.as_str(), "dev" | "saved" | "builtin" | "recent"));
     let clean_manifest = manifest
         .map(|s| clean_text(s, MAX_MANIFEST_LENGTH))
         .filter(|s| !s.is_empty());
@@ -874,6 +874,36 @@ mod tests {
         assert_eq!(store.pinned[0].source.as_deref(), Some("builtin"));
         assert_eq!(store.pinned[1].id, "saved-42");
         assert_eq!(store.pinned[1].icon_url, "https://cdn.example.com/figwright.png");
+    }
+
+    #[test]
+    fn recent_community_plugin_persists_source_icon_and_command() {
+        let dir = temp_dir("recent-roundtrip");
+        let path = dir.join(FILE);
+        let mut store = DockStore::default();
+        assert!(pin_entry(
+            &mut store,
+            "738806869514947557",
+            "Mockplus for Enterprise",
+            Some("recent"),
+            None,
+            Some("https://www.figma.com/community/plugin/738806869514947557/icon"),
+            Some("upload"),
+        ));
+        save_to_path(&path, &store).unwrap();
+
+        let loaded = load_from_path(&path);
+        assert_eq!(loaded.pinned.len(), 1);
+        assert_eq!(loaded.pinned[0].id, "738806869514947557");
+        assert_eq!(loaded.pinned[0].name, "Mockplus for Enterprise");
+        assert_eq!(loaded.pinned[0].source.as_deref(), Some("recent"));
+        assert_eq!(loaded.pinned[0].development, Some(false));
+        assert_eq!(
+            loaded.pinned[0].icon_url,
+            "https://www.figma.com/community/plugin/738806869514947557/icon"
+        );
+        assert_eq!(loaded.pinned[0].command.as_deref(), Some("upload"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

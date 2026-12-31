@@ -286,9 +286,20 @@ MockElement.prototype.replaceWith = function (replacement) {
   }
 };
 
-function createDockHarness({ savedPlugins = [], devPlugins = [], pinned = [], localIcons = null, rail = { plugins: true, widgets: true } } = {}) {
+function createDockHarness({
+  savedPlugins = [],
+  devPlugins = [],
+  pinned = [],
+  localIcons = null,
+  rail = { plugins: true, widgets: true },
+  recentlyUsedPlugins = undefined,
+  publishedPlugins = undefined,
+  localStorageData = {},
+  fetchImpl = null,
+} = {}) {
   const signals = [];
   const ranSaved = [];
+  const fetchCalls = [];
   const timers = new Map();
   let nextTimer = 1;
 
@@ -325,13 +336,16 @@ function createDockHarness({ savedPlugins = [], devPlugins = [], pinned = [], lo
   navBar.append(topSection);
   doc.body.append(navBar);
 
-  // Mock Figma webpack modules for saved plugins
+  // Mock Figma webpack modules for saved and recent plugins
   const savedStoreState = {
     installedPluginVersions: {
       loaded: true,
       plugins: Object.fromEntries(savedPlugins.map((p) => [p.plugin_id, p])),
     },
     currentUserOrgId: null,
+    user: { id: "user-42" },
+    ...(recentlyUsedPlugins !== undefined ? { recentlyUsedPlugins } : {}),
+    ...(publishedPlugins !== undefined ? { publishedPlugins } : {}),
   };
   const reduxStore = {
     getState: () => savedStoreState,
@@ -382,6 +396,25 @@ function createDockHarness({ savedPlugins = [], devPlugins = [], pinned = [], lo
   const req = (id) => modules[id]?.({}, {}, req);
   req.m = modules;
 
+  const storageMap = new Map(Object.entries(localStorageData));
+  const mockLocalStorage = {
+    get length() {
+      return storageMap.size;
+    },
+    key(index) {
+      return [...storageMap.keys()][index] ?? null;
+    },
+    getItem(key) {
+      return storageMap.has(key) ? storageMap.get(key) : null;
+    },
+    setItem(key, value) {
+      storageMap.set(String(key), String(value));
+    },
+    removeItem(key) {
+      storageMap.delete(String(key));
+    },
+  };
+
   const globalListeners = new Map();
   let rafQueue = [];
   const sandbox = {
@@ -389,6 +422,13 @@ function createDockHarness({ savedPlugins = [], devPlugins = [], pinned = [], lo
     navigator: { userAgent: "Windows" },
     document: doc,
     window: null,
+    localStorage: mockLocalStorage,
+    fetch: fetchImpl
+      ? async (url, opts) => {
+          fetchCalls.push({ url, opts });
+          return fetchImpl(url, opts);
+        }
+      : undefined,
     innerWidth: 1280,
     innerHeight: 800,
     DOMRect: class {
@@ -488,7 +528,7 @@ function createDockHarness({ savedPlugins = [], devPlugins = [], pinned = [], lo
   });
   flush();
 
-  return { doc, sandbox, signals, ranSaved, flush };
+  return { doc, sandbox, signals, ranSaved, fetchCalls, localStorage: mockLocalStorage, flush };
 }
 
 test("empty state shows only minimal + button without auto-listing plugins", () => {
@@ -789,4 +829,189 @@ test("add popover flips upward and clamps inside viewport when + is near the bot
   assert.equal(shortMaxH, 320 - 24);
   assert.ok(shortTop >= 12);
   assert.ok(shortTop + shortMaxH <= 320 - 12);
+});
+
+test("discovers recent community plugins via localStorage + /api/plugins/batch, supports pinning, icons, commands, caching and refresh", async () => {
+  let batchCount = 0;
+  const h = createDockHarness({
+    localStorageData: {
+      "recent-plugins-figma-design": JSON.stringify([
+        { id: "738806869514947557" },
+      ]),
+    },
+    fetchImpl: async (url, opts) => {
+      batchCount += 1;
+      assert.equal(url, "https://www.figma.com/api/plugins/batch");
+      assert.equal(opts.method, "POST");
+      assert.equal(opts.credentials, "include");
+      const body = JSON.parse(opts.body);
+      assert.deepEqual(body.ids, ["738806869514947557"]);
+      return {
+        ok: true,
+        async json() {
+          return {
+            meta: [
+              {
+                id: "738806869514947557",
+                current_plugin_version_id: "v100",
+                versions: {
+                  v100: {
+                    id: "v100",
+                    name: "Mockplus for Enterprise",
+                    redirect_icon_url: "/community/plugin/738806869514947557/icon",
+                    manifest: {
+                      name: "Mockplus for Enterprise",
+                      editorType: ["figma"],
+                      menu: [
+                        { name: "设置", command: "settings" },
+                        { name: "上传设计稿", command: "upload" },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          };
+        },
+      };
+    },
+  });
+
+  // Wait for async /api/plugins/batch hydration microtasks and flush rAF
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  h.flush();
+  assert.equal(batchCount, 1);
+
+  const addBtn = h.doc.querySelector('[data-ligma-dock-add="true"]');
+  addBtn.click();
+  const popover = h.doc.querySelector(".ligma-dock-popover");
+  assert.ok(popover);
+
+  // Searching "mock" finds Mockplus for Enterprise with badge "最近使用" and normalized icon URL
+  const input = popover.querySelector(".ligma-dock-search");
+  input.value = "mock";
+  input.dispatchEvent({ type: "input" });
+  const items = popover.querySelectorAll(".ligma-dock-item");
+  assert.equal(items.length, 1);
+  assert.ok(items[0].textContent.includes("Mockplus for Enterprise"));
+  assert.equal(items[0].querySelector(".ligma-dock-item-badge").textContent, "最近使用");
+  assert.equal(
+    items[0].querySelector(".ligma-rail-image").src,
+    "https://www.figma.com/community/plugin/738806869514947557/icon",
+  );
+
+  // Pinning sends dock-pin with source=recent, id, name, and iconUrl
+  items[0].querySelector(".ligma-dock-pin-btn").click();
+  const pinSignal = h.signals.at(-1);
+  assert.equal(pinSignal.path, "/dock-pin");
+  assert.equal(pinSignal.params.id, "738806869514947557");
+  assert.equal(pinSignal.params.name, "Mockplus for Enterprise");
+  assert.equal(pinSignal.params.source, "recent");
+  assert.equal(pinSignal.params.iconUrl, "https://www.figma.com/community/plugin/738806869514947557/icon");
+
+  // Rail button renders icon and runs default non-settings command via runSaved even though not in SavedResources
+  const railButtons = h.doc.getElementById("ligma-rail").querySelectorAll(":scope > button");
+  assert.equal(railButtons.length, 2);
+  assert.equal(
+    railButtons[0].querySelector(".ligma-rail-image").src,
+    "https://www.figma.com/community/plugin/738806869514947557/icon",
+  );
+  railButtons[0].click();
+  assert.equal(h.ranSaved.at(-1)?.action?.pluginId, "738806869514947557");
+  assert.equal(h.ranSaved.at(-1)?.action?.command, "upload");
+  assert.ok(h.ranSaved.at(-1)?.pluginIds?.includes("738806869514947557"));
+
+  // Re-opening popover uses in-memory cache without another fetch
+  h.doc.querySelector('[data-ligma-dock-add="true"]').click(); // close
+  h.doc.querySelector('[data-ligma-dock-add="true"]').click(); // reopen
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(batchCount, 1, "cached recent plugins should not re-fetch on reopen");
+
+  // Clicking "刷新" clears cache, re-fetches /api/plugins/batch, and signals /dock-refresh
+  const refreshBtn = h.doc.querySelector(".ligma-dock-action");
+  assert.equal(refreshBtn.textContent, "刷新");
+  refreshBtn.click();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  h.flush();
+  assert.equal(batchCount, 2, "clicking refresh should re-fetch /api/plugins/batch");
+  assert.equal(h.signals.at(-1).path, "/dock-refresh");
+});
+
+test("discovers Redux recent/published plugins and deduplicates against dev, builtin, and saved plugins", () => {
+  const h = createDockHarness({
+    devPlugins: [
+      { id: "dev-999", manifest: "C:\\dev\\manifest.json", name: "My Dev Tool", editorTypes: ["figma"], commands: [], problem: null },
+    ],
+    savedPlugins: [
+      { plugin_id: "111222333", name: "Unsplash", redirect_icon_url: "https://cdn.example.com/u.png", manifest: { editorType: ["figma"] } },
+    ],
+    recentlyUsedPlugins: [
+      // Duplicate of saved by plugin_id
+      { plugin_id: "111222333", name: "Unsplash", manifest: { editorType: ["figma"] } },
+      // Duplicate of builtin by normalized name
+      { plugin_id: "444555666", name: " power-slice ", manifest: { editorType: ["figma"] } },
+      // Duplicate of dev by normalized name
+      { plugin_id: "777888999", name: "my dev tool", manifest: { editorType: ["figma"] } },
+      // Unique recent community plugin
+      { plugin_id: "222333444", name: "Iconify", icon_url: "https://cdn.example.com/iconify.png", manifest: { editorType: ["figma"] } },
+    ],
+    publishedPlugins: {
+      "333444555": {
+        id: "333444555",
+        current_plugin_version_id: "v2",
+        versions: {
+          v2: {
+            id: "v2",
+            name: "Content Reel",
+            direct_icon_url: "https://cdn.example.com/reel.png",
+            manifest: { editorType: ["figma"] },
+          },
+        },
+      },
+    },
+  });
+
+  h.doc.querySelector('[data-ligma-dock-add="true"]').click();
+  const popover = h.doc.querySelector(".ligma-dock-popover");
+  const items = popover.querySelectorAll(".ligma-dock-item");
+  const rows = items.map((el) => ({
+    name: el.querySelector(".ligma-dock-item-name").textContent,
+    badge: el.querySelector(".ligma-dock-item-badge").textContent,
+  }));
+
+  // Should contain: dev My Dev Tool, builtin 图片工具箱, builtin Power-Slice, saved Unsplash, recent Iconify, recent Content Reel
+  assert.deepEqual(rows, [
+    { name: "My Dev Tool", badge: "开发中" },
+    { name: "图片工具箱", badge: "内置" },
+    { name: "Power-Slice", badge: "内置" },
+    { name: "Unsplash", badge: "已保存" },
+    { name: "Iconify", badge: "最近使用" },
+    { name: "Content Reel", badge: "最近使用" },
+  ]);
+});
+
+test("persisted recent community plugin stays runnable across restarts even before hydration", () => {
+  const h = createDockHarness({
+    pinned: [
+      {
+        id: "738806869514947557",
+        name: "Mockplus for Enterprise",
+        source: "recent",
+        iconUrl: "https://www.figma.com/community/plugin/738806869514947557/icon",
+        command: "upload",
+      },
+    ],
+  });
+
+  const btn = h.doc.getElementById("ligma-rail").querySelectorAll(":scope > button")[0];
+  assert.equal(btn.classList.contains("ligma-dock-missing"), false, "persisted recent plugin should not appear missing");
+  assert.equal(
+    btn.querySelector(".ligma-rail-image").src,
+    "https://www.figma.com/community/plugin/738806869514947557/icon",
+  );
+
+  btn.click();
+  assert.equal(h.ranSaved.at(-1)?.action?.pluginId, "738806869514947557");
+  assert.equal(h.ranSaved.at(-1)?.action?.command, "upload");
+  assert.equal(h.doc.querySelector(".ligma-dock-toast"), null);
 });

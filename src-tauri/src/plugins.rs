@@ -1922,13 +1922,21 @@ const PAGE_JS: &str = r##"(() => {
     );
   };
   const isWidget = (plugin) => !!plugin.manifest?.containsWidget;
-  // Runs a menu action of a saved plugin, which Figma looks for in the saved
-  // plugins it was given
+  // Runs a menu action of a saved or recent community plugin, which Figma
+  // looks for in the plugins map it was given
   const runSaved = (plugin, action) => {
     const core = internals();
+    if (!core) return showDockToast(`无法运行「${plugin.name}」，请稍后重试`);
     try {
       const context = core.context(core.store().getState(), core.editor());
-      core.run({ ...context, allSavedPlugins: { [plugin.plugin_id]: plugin, ...context.allSavedPlugins } }, "quick-actions", action);
+      const nextContext = {
+        ...context,
+        allSavedPlugins: { [plugin.plugin_id]: plugin, ...context.allSavedPlugins },
+      };
+      if (context.allPublishedPlugins && typeof context.allPublishedPlugins === "object") {
+        nextContext.allPublishedPlugins = { [plugin.plugin_id]: plugin, ...context.allPublishedPlugins };
+      }
+      core.run(nextContext, "quick-actions", action);
     } catch (error) {
       console.error("Ligma: couldn't run plugin", error);
     }
@@ -1957,11 +1965,12 @@ const PAGE_JS: &str = r##"(() => {
       );
     return flatten(core.menu(plugin.manifest.menu, plugin).map((item) => core.menuItem(item, ({ menuAction }) => () => runSaved(plugin, menuAction))));
   };
-  // Running a saved plugin without a menu, as its row in the Actions panel
-  // does (plugins with parameters ask for them there)
-  const savedAction = (core, plugin) => {
+  // Running a saved or recent plugin without a menu, as its row in the Actions
+  // panel does (plugins with parameters ask for them there)
+  const savedAction = (core, plugin, command = "") => {
     const { parameters, parameterOnly } = plugin.manifest ?? {};
-    return core.menu([{ name: plugin.name, command: "", parameters, parameterOnly }], plugin)[0].menuAction;
+    const built = core?.menu?.([{ name: plugin.name, command: command || "", parameters, parameterOnly }], plugin);
+    return built?.[0]?.menuAction ?? { type: "run-menu-action", pluginId: plugin.plugin_id, command: command || "" };
   };
   const removeSaved = (plugin) => {
     const unsave = figmaModule("unsave", true);
@@ -2103,7 +2112,7 @@ const PAGE_JS: &str = r##"(() => {
     }
     const idCandidates = [
       resolvedDev?.id,
-      resolved?.kind === "saved" ? resolved.plugin.plugin_id : "",
+      resolved?.kind === "saved" || resolved?.kind === "recent" ? resolved.plugin.plugin_id : "",
       resolved?.kind === "builtin" ? resolved.plugin.id : "",
       entryId && !entryId.startsWith("name:") && !entryId.startsWith("dev:") ? entryId : "",
     ];
@@ -2123,7 +2132,305 @@ const PAGE_JS: &str = r##"(() => {
     }
     return "";
   };
-  const savedIconUrl = (plugin) => plugin?.redirect_icon_url || plugin?.icon_url || "";
+  const MAX_RECENT_IDS = 100;
+  const absoluteFigmaUrl = (value) => {
+    if (!value || typeof value !== "string") return "";
+    const trimmed = value.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (trimmed.startsWith("/")) return `https://www.figma.com${trimmed}`;
+    return "";
+  };
+  const savedIconUrl = (plugin) =>
+    absoluteFigmaUrl(plugin?.redirect_icon_url || plugin?.icon_url || plugin?.direct_icon_url || "");
+  const isValidCommunityPluginId = (value) => {
+    const id = String(value ?? "").trim();
+    if (!id || id.startsWith("dev:") || id.startsWith("name:")) return false;
+    return /^(\d{6,25}|[a-z0-9][\w.-]{2,80})$/i.test(id);
+  };
+  const pickPluginVersion = (plugin) => {
+    const versions = plugin?.versions;
+    if (!versions || typeof versions !== "object") return {};
+    const current = plugin.current_plugin_version_id ? versions[plugin.current_plugin_version_id] : null;
+    if (current && typeof current === "object") return current;
+    return Object.values(versions).find((value) => value && typeof value === "object") ?? {};
+  };
+  const parseManifest = (raw, fallbackName) => {
+    let manifest = raw;
+    if (typeof manifest === "string") {
+      try { manifest = JSON.parse(manifest); } catch { manifest = null; }
+    }
+    if (!manifest || typeof manifest !== "object") {
+      return { name: fallbackName, editorType: ["figma"] };
+    }
+    return manifest;
+  };
+  const normalizeCommunityPlugin = (raw, fallbackId = "") => {
+    if (!raw || typeof raw !== "object") return null;
+    const version = pickPluginVersion(raw);
+    const pluginId = String(raw.plugin_id ?? version.plugin_id ?? raw.pluginId ?? raw.id ?? fallbackId ?? "").trim();
+    if (!isValidCommunityPluginId(pluginId)) return null;
+    const rawManifest = version.manifest ?? raw.manifest ?? null;
+    const parsedManifest = parseManifest(rawManifest, "");
+    const name = String(version.name || parsedManifest.name || raw.name || "").trim();
+    if (!name) return null;
+    const manifest = { ...parsedManifest, name: parsedManifest.name || name };
+    if (!Array.isArray(manifest.editorType) || !manifest.editorType.length) {
+      manifest.editorType = ["figma"];
+    }
+    const redirectIcon = absoluteFigmaUrl(
+      version.redirect_icon_url || raw.redirect_icon_url || version.direct_icon_url || raw.direct_icon_url || "",
+    );
+    const iconUrl = absoluteFigmaUrl(
+      version.icon_url || raw.icon_url || version.direct_icon_url || raw.direct_icon_url || redirectIcon,
+    );
+    return {
+      ...raw,
+      ...version,
+      id: String(version.id ?? raw.current_plugin_version_id ?? raw.id ?? pluginId),
+      plugin_id: pluginId,
+      name,
+      manifest,
+      redirect_icon_url: redirectIcon || iconUrl,
+      icon_url: iconUrl || redirectIcon,
+    };
+  };
+  const readRecentStorageIds = () => {
+    const ids = [];
+    const seen = new Set();
+    const pushId = (raw) => {
+      const id = String(raw ?? "").trim();
+      if (!isValidCommunityPluginId(id) || seen.has(id)) return;
+      seen.add(id);
+      ids.push(id);
+    };
+    let storage;
+    try {
+      storage = globalThis.localStorage;
+    } catch {
+      return ids;
+    }
+    if (!storage) return ids;
+    const keys = [];
+    try {
+      if (typeof storage.length === "number" && typeof storage.key === "function") {
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i);
+          if (typeof key === "string" && key.startsWith("recent-plugins-")) keys.push(key);
+        }
+      }
+      if (!keys.length) {
+        for (const key of Object.keys(storage)) {
+          if (key.startsWith("recent-plugins-")) keys.push(key);
+        }
+      }
+    } catch {
+      return ids;
+    }
+    for (const key of keys) {
+      let raw;
+      try {
+        raw = storage.getItem ? storage.getItem(key) : storage[key];
+      } catch {
+        continue;
+      }
+      if (!raw || typeof raw !== "string") continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object"
+          ? Object.values(parsed)
+          : [];
+      for (const item of list) {
+        if (typeof item === "string" || typeof item === "number") {
+          pushId(item);
+        } else if (item && typeof item === "object") {
+          pushId(item.plugin_id ?? item.pluginId ?? item.id);
+        }
+      }
+    }
+    return ids.slice(0, MAX_RECENT_IDS);
+  };
+  const collectReduxRecent = (state) => {
+    const records = [];
+    const unresolvedIds = [];
+    const seenIds = new Set();
+    const lookupById = (id) =>
+      state?.publishedPlugins?.[id] ??
+      state?.installedPluginVersions?.plugins?.[id] ??
+      null;
+    const addRecord = (raw, fallbackId = "") => {
+      const normalized = normalizeCommunityPlugin(raw, fallbackId);
+      if (normalized && !seenIds.has(normalized.plugin_id)) {
+        seenIds.add(normalized.plugin_id);
+        records.push(normalized);
+        return true;
+      }
+      return false;
+    };
+    const visitRecent = (value) => {
+      if (!value) return;
+      if (typeof value === "string" || typeof value === "number") {
+        const id = String(value).trim();
+        if (!isValidCommunityPluginId(id) || seenIds.has(id)) return;
+        const found = lookupById(id);
+        if (!found || !addRecord(found, id)) unresolvedIds.push(id);
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) visitRecent(item);
+        return;
+      }
+      if (typeof value === "object") {
+        const directId = String(value.plugin_id ?? value.pluginId ?? value.id ?? "").trim();
+        if (directId && isValidCommunityPluginId(directId)) {
+          if (!addRecord(value, directId)) {
+            const found = lookupById(directId);
+            if (!found || !addRecord(found, directId)) unresolvedIds.push(directId);
+          }
+          return;
+        }
+        for (const [key, entry] of Object.entries(value)) {
+          if (Array.isArray(entry)) {
+            visitRecent(entry);
+          } else if (entry && typeof entry === "object") {
+            if (!addRecord(entry, isValidCommunityPluginId(key) ? key : "")) {
+              visitRecent(entry);
+            }
+          } else if (typeof entry === "string" || typeof entry === "number") {
+            visitRecent(entry);
+          }
+        }
+      }
+    };
+    visitRecent(state?.recentlyUsedPlugins);
+    if (state?.publishedPlugins && typeof state.publishedPlugins === "object") {
+      for (const [key, entry] of Object.entries(state.publishedPlugins)) {
+        addRecord(entry, key);
+      }
+    }
+    if (state?.installedPluginVersions?.plugins && typeof state.installedPluginVersions.plugins === "object") {
+      for (const [key, entry] of Object.entries(state.installedPluginVersions.plugins)) {
+        addRecord(entry, key);
+      }
+    }
+    return { records, unresolvedIds };
+  };
+  const recentHydratedCache = new Map();
+  const recentFailedIds = new Set();
+  let recentHydratePending = null;
+  let recentHydrateGeneration = 0;
+  const parseBatchPlugins = (data) => {
+    const items = Array.isArray(data?.meta)
+      ? data.meta
+      : Array.isArray(data?.meta?.plugins)
+        ? data.meta.plugins
+        : Array.isArray(data)
+          ? data
+          : [];
+    const out = [];
+    for (const raw of items) {
+      const normalized = normalizeCommunityPlugin(raw);
+      if (normalized) out.push(normalized);
+    }
+    return out;
+  };
+  const hydrateRecentPlugins = (ids, { force = false } = {}) => {
+    if (typeof fetch !== "function") return Promise.resolve();
+    const generation = recentHydrateGeneration;
+    const unique = [];
+    const seen = new Set();
+    for (const rawId of ids) {
+      const id = String(rawId ?? "").trim();
+      if (!isValidCommunityPluginId(id) || seen.has(id)) continue;
+      if (!force && (recentHydratedCache.has(id) || recentFailedIds.has(id))) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    if (!unique.length) return Promise.resolve();
+    if (recentHydratePending && !force) return recentHydratePending;
+    const batchIds = unique.slice(0, MAX_RECENT_IDS);
+    const task = (async () => {
+      try {
+        const state = internals()?.store?.()?.getState?.();
+        const headers = {
+          "Content-Type": "application/json",
+          "x-csrf-bypass": "yes",
+        };
+        let userId = state?.user?.id ?? null;
+        if (!userId) {
+          try { userId = window.figma?.currentUser?.id ?? null; } catch {}
+        }
+        if (userId) headers["x-figma-user-id"] = String(userId);
+        const response = await fetch("https://www.figma.com/api/plugins/batch", {
+          method: "POST",
+          credentials: "include",
+          headers,
+          body: JSON.stringify({
+            ids: batchIds,
+            org_id: state?.currentUserOrgId ?? null,
+            include_pending: true,
+          }),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const records = parseBatchPlugins(await response.json());
+        if (generation !== recentHydrateGeneration) return;
+        const returnedIds = new Set();
+        for (const record of records) {
+          returnedIds.add(record.plugin_id);
+          recentHydratedCache.set(record.plugin_id, record);
+          recentFailedIds.delete(record.plugin_id);
+        }
+        for (const id of batchIds) {
+          if (!returnedIds.has(id)) recentFailedIds.add(id);
+        }
+        if (records.length) {
+          railDrawn = "";
+          schedule();
+        }
+      } catch (error) {
+        if (generation === recentHydrateGeneration) {
+          for (const id of batchIds) recentFailedIds.add(id);
+        }
+        console.warn("Ligma: couldn't fetch recent plugins", error);
+      } finally {
+        if (recentHydratePending === task) recentHydratePending = null;
+      }
+    })();
+    recentHydratePending = task;
+    return task;
+  };
+  const recentCommunityPlugins = (core, types, excludedIds, excludedNames, pinned) => {
+    const state = core?.store?.()?.getState?.();
+    const { records: reduxRecords, unresolvedIds } = collectReduxRecent(state);
+    const storageIds = readRecentStorageIds();
+    const pinnedRecentIds = (pinned ?? [])
+      .filter((entry) => entry?.source === "recent" && isValidCommunityPluginId(entry?.id))
+      .map((entry) => String(entry.id).trim());
+    hydrateRecentPlugins([...storageIds, ...unresolvedIds, ...pinnedRecentIds]);
+    const list = [];
+    const seenIds = new Set(excludedIds);
+    const seenNames = new Set(excludedNames);
+    const pushPlugin = (plugin) => {
+      if (!plugin) return;
+      const id = String(plugin.plugin_id ?? "").trim();
+      const nameKey = normName(plugin.name);
+      if (!id || !nameKey || seenIds.has(id) || seenNames.has(nameKey)) return;
+      if (!(plugin.manifest?.editorType ?? ["figma"]).some((type) => types.includes(type))) return;
+      if (!railShows.widgets && isWidget(plugin)) return;
+      seenIds.add(id);
+      seenNames.add(nameKey);
+      list.push(plugin);
+    };
+    for (const id of storageIds) pushPlugin(recentHydratedCache.get(id));
+    for (const plugin of reduxRecords) pushPlugin(plugin);
+    for (const plugin of recentHydratedCache.values()) pushPlugin(plugin);
+    return list;
+  };
   const iconCandidates = (...urls) => {
     const list = [];
     for (const url of urls) {
@@ -2192,7 +2499,7 @@ const PAGE_JS: &str = r##"(() => {
       run: () => callback(),
     }));
   };
-  const resolvePinned = (entry, devList, savedList, builtinList) => {
+  const resolvePinned = (entry, devList, savedList, builtinList, recentList = []) => {
     const id = String(entry?.id ?? "").trim();
     const manifest = entry?.manifest ? String(entry.manifest).trim() : "";
     const manifestNorm = normPath(manifest || (id.startsWith("dev:") ? id.slice(4) : ""));
@@ -2215,19 +2522,40 @@ const PAGE_JS: &str = r##"(() => {
       savedList.find(matchesName) ||
       null;
     if (savedMatch) return { kind: "saved", plugin: savedMatch };
-    // 3) Pigma built-in plugins (id or trimmed case-insensitive name)
+    // 3) Recently used community plugins (id or trimmed case-insensitive name)
+    const recentMatch =
+      (id && recentList.find((p) => String(p.plugin_id) === id)) ||
+      recentList.find(matchesName) ||
+      null;
+    if (recentMatch) return { kind: "recent", plugin: recentMatch };
+    // 4) Pigma built-in plugins (id or trimmed case-insensitive name)
     const builtins = builtinList ?? BUILTIN_PLUGINS;
     const builtinMatch =
       (id && builtins.find((p) => p.id === id)) ||
       builtins.find(matchesName) ||
       null;
     if (builtinMatch) return { kind: "builtin", plugin: builtinMatch };
+    // 5) Persisted recent community plugin fallback so pinned items stay runnable across restarts
+    if (entry?.source === "recent" && isValidCommunityPluginId(id)) {
+      const fallbackIcon = absoluteFigmaUrl(entry.iconUrl || "");
+      return {
+        kind: "recent",
+        plugin: {
+          id,
+          plugin_id: id,
+          name: entry.name,
+          redirect_icon_url: fallbackIcon,
+          icon_url: fallbackIcon,
+          manifest: { name: entry.name, editorType: ["figma"] },
+        },
+      };
+    }
     return null;
   };
   const dockCandidateId = (candidate) => {
     if (candidate.kind === "dev") return candidate.plugin.id || `dev:${candidate.plugin.manifest}`;
     if (candidate.kind === "builtin") return candidate.plugin.id;
-    return candidate.plugin.plugin_id;
+    return String(candidate.plugin.plugin_id || candidate.plugin.id || "").trim();
   };
   const findPinnedForCandidate = (candidate) => {
     const pinned = dockState?.pinned ?? [];
@@ -2257,7 +2585,7 @@ const PAGE_JS: &str = r##"(() => {
       signal("dock-unpin", { id: existing.id });
     } else {
       const id = dockCandidateId(candidate);
-      const rawIcon = candidate.kind === "saved" ? savedIconUrl(candidate.plugin) : "";
+      const rawIcon = candidate.kind === "saved" || candidate.kind === "recent" ? savedIconUrl(candidate.plugin) : "";
       const iconUrl = /^https?:\/\//i.test(rawIcon) ? rawIcon : "";
       const manifest = candidate.kind === "dev" ? candidate.plugin.manifest : "";
       const entry = {
@@ -2304,7 +2632,7 @@ const PAGE_JS: &str = r##"(() => {
     return button;
   };
   const dockPinnedButton = (core, entry, index, total, resolved) => {
-    const figmaIcon = resolved?.kind === "saved" ? savedIconUrl(resolved.plugin) : "";
+    const figmaIcon = resolved?.kind === "saved" || resolved?.kind === "recent" ? savedIconUrl(resolved.plugin) : "";
     const localIcon = localIconFor(entry, resolved);
     const icon = createDockIcon(entry.name, figmaIcon, entry.iconUrl, localIcon);
     const problem = resolved?.kind === "dev" ? resolved.plugin.problem : null;
@@ -2335,7 +2663,7 @@ const PAGE_JS: &str = r##"(() => {
         const picked = pickDefaultCommand(cmds, entry.command);
         if (picked) return picked.run();
       }
-      return runSaved(resolved.plugin, savedAction(core, resolved.plugin));
+      return runSaved(resolved.plugin, savedAction(core, resolved.plugin, entry.command));
     };
     const button = railButton(label, icon, runEntry, () => {
       const items = [];
@@ -2428,7 +2756,15 @@ const PAGE_JS: &str = r##"(() => {
     dockPopover.style.left = `${Math.round(left)}px`;
   };
   const candidateBadge = (candidate) =>
-    candidate.kind === "dev" ? "开发中" : candidate.kind === "builtin" ? "内置" : isWidget(candidate.plugin) ? "小组件" : "已保存";
+    candidate.kind === "dev"
+      ? "开发中"
+      : candidate.kind === "builtin"
+        ? "内置"
+        : candidate.kind === "recent"
+          ? "最近使用"
+          : isWidget(candidate.plugin)
+            ? "小组件"
+            : "已保存";
   const renderDockPopoverList = () => {
     if (!dockPopoverList) return;
     const query = (dockPopoverSearch?.value ?? "").trim().toLowerCase();
@@ -2445,7 +2781,7 @@ const PAGE_JS: &str = r##"(() => {
     dockPopoverList.replaceChildren(
       ...filtered.map((candidate) => {
         const item = el("div", "ligma-dock-item");
-        const figmaIcon = candidate.kind === "saved" ? savedIconUrl(candidate.plugin) : "";
+        const figmaIcon = candidate.kind === "saved" || candidate.kind === "recent" ? savedIconUrl(candidate.plugin) : "";
         const localIcon = localIconFor(
           {
             id: dockCandidateId(candidate),
@@ -2482,6 +2818,7 @@ const PAGE_JS: &str = r##"(() => {
     }
     closeMenu();
     closeDockPopover();
+    renderRail();
     dockPopoverAnchor = anchor;
     anchor.classList.add("ligma-open");
     dockPopover = el("div", "ligma-dock-popover");
@@ -2492,6 +2829,12 @@ const PAGE_JS: &str = r##"(() => {
     const refreshBtn = Object.assign(el("button", "ligma-dock-action"), { type: "button", textContent: "刷新" });
     refreshBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      recentHydrateGeneration += 1;
+      recentHydratedCache.clear();
+      recentFailedIds.clear();
+      recentHydratePending = null;
+      railDrawn = "";
+      renderRail();
       signal("dock-refresh");
     });
     const closeBtn = Object.assign(el("button", "ligma-dock-action"), { type: "button", textContent: "关闭" });
@@ -2503,7 +2846,7 @@ const PAGE_JS: &str = r##"(() => {
     const searchWrap = el("div", "ligma-dock-search-wrap");
     dockPopoverSearch = Object.assign(el("input", "ligma-dock-search"), {
       type: "search",
-      placeholder: "搜索已保存、内置或开发插件…",
+      placeholder: "搜索已保存、最近使用、内置或开发插件…",
     });
     dockPopoverSearch.addEventListener("input", () => renderDockPopoverList());
     dockPopoverSearch.addEventListener("keydown", (e) => {
@@ -2514,7 +2857,9 @@ const PAGE_JS: &str = r##"(() => {
       } else if (e.key === "Enter") {
         e.preventDefault();
         const query = dockPopoverSearch.value.trim().toLowerCase();
-        const first = lastDockCandidates.find((candidate) => !query || candidate.plugin.name.toLowerCase().includes(query));
+        const first = lastDockCandidates.find(
+          (candidate) => !query || candidate.plugin.name.toLowerCase().includes(query) || candidateBadge(candidate).includes(query),
+        );
         if (first) togglePinCandidate(first);
       }
     });
@@ -2556,7 +2901,12 @@ const PAGE_JS: &str = r##"(() => {
     if (core) watchSaves(core);
     if (store && store !== watchedStore) {
       watchedStore = store;
-      const watched = (state) => [state.installedPluginVersions, state.currentUserOrgId];
+      const watched = (state) => [
+        state.installedPluginVersions,
+        state.currentUserOrgId,
+        state.recentlyUsedPlugins,
+        state.publishedPlugins,
+      ];
       let last = watched(store.getState());
       store.subscribe(() => {
         const now = watched(store.getState());
@@ -2567,6 +2917,7 @@ const PAGE_JS: &str = r##"(() => {
       });
     }
     const types = railTypes();
+    const pinned = dockState?.pinned ?? [];
     const devList = plugins.filter((plugin) => plugin.editorTypes.some((type) => types.includes(type)));
     const devIds = new Set(devList.map((p) => p.id).filter(Boolean));
     const devNames = new Set(devList.map((p) => normName(p.name)).filter(Boolean));
@@ -2577,19 +2928,31 @@ const PAGE_JS: &str = r##"(() => {
         !devNames.has(normName(plugin.name)),
     );
     const savedList = (core ? savedPlugins(core, types) : []).filter((plugin) => railShows.widgets || !isWidget(plugin));
+    const excludedRecentIds = new Set([
+      ...devIds,
+      ...builtinList.map((p) => p.id).filter(Boolean),
+      ...savedList.map((p) => String(p.plugin_id ?? "").trim()).filter(Boolean),
+    ]);
+    const excludedRecentNames = new Set([
+      ...devNames,
+      ...builtinList.map((p) => normName(p.name)).filter(Boolean),
+      ...savedList.map((p) => normName(p.name)).filter(Boolean),
+    ]);
+    const recentList = recentCommunityPlugins(core, types, excludedRecentIds, excludedRecentNames, pinned);
     lastDockCandidates = [
       ...devList.map((plugin) => ({ kind: "dev", plugin })),
       ...builtinList.map((plugin) => ({ kind: "builtin", plugin })),
       ...savedList.map((plugin) => ({ kind: "saved", plugin })),
+      ...recentList.map((plugin) => ({ kind: "recent", plugin })),
     ];
     if (dockPopover) renderDockPopoverList();
-    const pinned = dockState?.pinned ?? [];
     const state = JSON.stringify([
       pinned,
       dockState?.localIcons ?? {},
       devList.map((p) => [p.id, p.manifest, p.name, p.problem, p.commands]),
       builtinList.map((p) => [p.id, p.name]),
       savedList.map((p) => [p.plugin_id, p.name, p.redirect_icon_url, p.icon_url, p.installed_by]),
+      recentList.map((p) => [p.plugin_id, p.name, p.redirect_icon_url, p.icon_url]),
     ]);
     if (rail?.previousElementSibling === top && state === railDrawn) return;
     railDrawn = state;
@@ -2599,7 +2962,7 @@ const PAGE_JS: &str = r##"(() => {
       rail.id = "ligma-rail";
     }
     const buttons = pinned.map((entry, index) => {
-      const resolved = resolvePinned(entry, devList, savedList, builtinList);
+      const resolved = resolvePinned(entry, devList, savedList, builtinList, recentList);
       return dockPinnedButton(core, entry, index, pinned.length, resolved);
     });
     const addIcon = el("span", "", PLUS_ICON).firstChild;
