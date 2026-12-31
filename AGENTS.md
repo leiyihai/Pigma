@@ -58,7 +58,7 @@ Pigma bundles the single-source `@myfigma/nine-slice` core into `src-tauri/bundl
 - `action`: `"create" | "upgrade" | "update"` (required)
 - `nodeId`: target layer or main component ID, supports `123:456` or `123-456` (required)
 - `margins`: `{ left, top, right, bottom }` non-negative pixel margins whose opposite sums stay below width/height (required)
-- `mode`: `"direct" | "compact"` (optional, `create` only, defaults to `"direct"`)
+- `mode`: `"direct" | "compact"` (optional, `create` only, defaults to `"direct"`). For oversized, wide/tall buttons, bars, or panel backgrounds, prefer `"compact"` so stretchable regions are shrunk cleanly to a compact reusable base component; use `"direct"` only when preserving exact original pixel dimensions is explicitly required
 - `overlap`: `boolean` (optional, forced `false` in `compact` mode)
 - `name`: `string` (optional, `create` only)
 - `sessionId` / `fileName`: optional target file selector on the external MCP bridge (use `list_files` to inspect connected files)
@@ -66,8 +66,8 @@ Pigma bundles the single-source `@myfigma/nine-slice` core into `src-tauri/bundl
 ### Examples
 
 ```json
-{ "action": "create", "nodeId": "10:1", "margins": { "left": 16, "top": 12, "right": 16, "bottom": 12 }, "mode": "direct", "name": "Button Slice" }
-{ "action": "create", "nodeId": "10:2", "margins": { "left": 8, "top": 6, "right": 8, "bottom": 6 }, "mode": "compact" }
+{ "action": "create", "nodeId": "10:2", "margins": { "left": 16, "top": 12, "right": 16, "bottom": 12 }, "mode": "compact", "name": "Button Slice" }
+{ "action": "create", "nodeId": "10:1", "margins": { "left": 16, "top": 12, "right": 16, "bottom": 12 }, "mode": "direct", "name": "Exact-Size Card" }
 { "action": "upgrade", "nodeId": "20:1", "margins": { "left": 10, "top": 10, "right": 10, "bottom": 10 } }
 { "action": "update", "nodeId": "20:1", "margins": { "left": 15, "top": 12, "right": 15, "bottom": 12 } }
 ```

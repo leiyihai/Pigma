@@ -88,8 +88,9 @@ class FakeElement {
     for (const fn of list) fn(event);
   }
   getBoundingClientRect() {
-    const width = this.hasAttribute('data-pigma-pi-collapsed') ? 0 : this._rect.width;
-    const left = this.hasAttribute('data-pigma-pi-collapsed') ? 1440 : this._rect.left;
+    const collapsed = this._isCollapsed();
+    const width = this._rect.width;
+    const left = collapsed ? 1440 : this._rect.left;
     return {
       left,
       top: this._rect.top,
@@ -99,8 +100,17 @@ class FakeElement {
       bottom: this._rect.top + this._rect.height,
     };
   }
+  _isCollapsed() {
+    for (let cur = this; cur; cur = cur.parentElement) {
+      if (cur.hasAttribute('data-pigma-pi-collapsed')) return true;
+    }
+    return false;
+  }
   checkVisibility() {
-    return this.isConnected && this.getBoundingClientRect().width > 0;
+    if (!this.isConnected) return false;
+    if (this._isCollapsed()) return false;
+    if (this.hasAttribute('data-pigma-pi-hidden-help')) return false;
+    return this.getBoundingClientRect().width > 0;
   }
 }
 
@@ -150,12 +160,14 @@ function createHarness({ reducedMotion = false } = {}) {
 
   const leftPanel = new FakeElement('div', doc, { left: 0, top: 0, width: 240, height: 900 });
   leftPanel.setAttribute('data-testid', 'left-panel-body');
-  const rightPanel = new FakeElement('div', doc, { left: 1200, top: 0, width: 240, height: 900 });
+  const rightSidebar = new FakeElement('aside', doc, { left: 1196, top: 0, width: 244, height: 900 });
+  const rightPanel = new FakeElement('div', doc, { left: 1200, top: 0, width: 240, height: 840 });
   rightPanel.setAttribute('data-testid', 'properties-panel');
+  rightSidebar.append(rightPanel);
   const helpBtn = new FakeElement('button', doc, { left: 1400, top: 860, width: 32, height: 32 });
   helpBtn.setAttribute('data-testid', 'help-widget-button');
-  doc.body.append(leftPanel, rightPanel, helpBtn);
-  doc._elements.push(leftPanel, rightPanel, helpBtn);
+  doc.body.append(leftPanel, rightSidebar, helpBtn);
+  doc._elements.push(leftPanel, rightSidebar, rightPanel, helpBtn);
 
   const timers = [];
   const win = {
@@ -206,36 +218,59 @@ function createHarness({ reducedMotion = false } = {}) {
   const triggerMutation = target => observerCallback?.([{ target }]);
 
   flushRaf();
-  return { win, doc, leftPanel, rightPanel, signals, flushRaf, flushTimers, triggerMutation };
+  const piBtn = doc.body.children.find(el => el.hasAttribute('data-pigma-pi-btn'));
+  return { win, doc, leftPanel, rightSidebar, rightPanel, helpBtn, piBtn, signals, flushRaf, flushTimers, triggerMutation };
 }
 
-test('Pi Panel collapses only right Properties Panel on open and restores on Ctrl+` or hide', () => {
+test('Pi Panel collapses full outer right Properties Panel, runs full-height flush right, and hides/restores π and ? buttons', () => {
   const h = createHarness();
+  assert.ok(h.piBtn, 'Pi button must be mounted');
+  assert.equal(h.piBtn.hasAttribute('data-pigma-pi-hidden'), false);
+  assert.equal(h.helpBtn.hasAttribute('data-pigma-pi-hidden-help'), false);
+
   h.win.__pigmaPiToggle();
 
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), true);
+  // Outer full-height right sidebar is collapsed so no bottom background strip remains
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
   assert.equal(h.leftPanel.hasAttribute('data-pigma-pi-collapsed'), false);
   assert.equal(h.win.__pigmaPiState().open, true);
   assert.equal(h.win.__pigmaPiState().collapsedByPi, true);
-  assert.ok(h.signals.some(url => url.startsWith('https://pi-panel.ligma.invalid/open?')));
+
+  // Both π and ? buttons are hidden while open
+  assert.equal(h.piBtn.getAttribute('data-pigma-pi-hidden'), 'true');
+  assert.equal(h.helpBtn.getAttribute('data-pigma-pi-hidden-help'), 'true');
+
+  // Pi Panel bounds run full-height (height === innerHeight), default 460px wide, and flush right (x + width === innerWidth)
+  const openSignal = h.signals.find(url => url.startsWith('https://pi-panel.ligma.invalid/open?'));
+  assert.ok(openSignal, 'Expected /open signal');
+  const [x, y, width, height] = openSignal.split('?')[1].split(',').map(Number);
+  assert.equal(y, 0);
+  assert.equal(width, 460);
+  assert.equal(height, h.win.innerHeight);
+  assert.equal(x + width, h.win.innerWidth);
   assert.equal(h.signals.some(url => url.includes('Backslash')), false);
 
   h.flushTimers();
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsing'), false);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), true);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
 
   // Close via __pigmaPiHide (used by top-right collapse button)
   h.win.__pigmaPiHide();
   assert.equal(h.win.__pigmaPiState().open, false);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), false);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsing'), true);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsing'), true);
+  assert.equal(h.piBtn.hasAttribute('data-pigma-pi-hidden'), false);
+  assert.equal(h.helpBtn.hasAttribute('data-pigma-pi-hidden-help'), false);
   h.flushTimers();
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.helpBtn.hasAttribute('data-pigma-pi-restoring-help'), false);
   assert.ok(h.signals.some(url => url === 'https://pi-panel.ligma.invalid/hide'));
 
   // Reopen and close via Ctrl+`
   h.win.__pigmaPiToggle();
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), true);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
+  assert.equal(h.piBtn.getAttribute('data-pigma-pi-hidden'), 'true');
+  assert.equal(h.helpBtn.getAttribute('data-pigma-pi-hidden-help'), 'true');
   h.doc.dispatchEvent({
     type: 'keydown',
     ctrlKey: true,
@@ -249,7 +284,9 @@ test('Pi Panel collapses only right Properties Panel on open and restores on Ctr
     stopImmediatePropagation() {},
   });
   assert.equal(h.win.__pigmaPiState().open, false);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
+  assert.equal(h.piBtn.hasAttribute('data-pigma-pi-hidden'), false);
+  assert.equal(h.helpBtn.hasAttribute('data-pigma-pi-hidden-help'), false);
 });
 
 test('Pi Panel allows coexistence when Properties Panel is manually reopened', () => {
@@ -258,25 +295,35 @@ test('Pi Panel allows coexistence when Properties Panel is manually reopened', (
   assert.equal(h.win.__pigmaPiState().collapsedByPi, true);
 
   // Simulate user manually expanding the Properties Panel while Pi is open
-  h.rightPanel.removeAttribute('data-pigma-pi-collapsed');
-  h.triggerMutation(h.rightPanel);
+  h.rightSidebar.removeAttribute('data-pigma-pi-collapsed');
+  h.triggerMutation(h.rightSidebar);
   h.flushRaf();
 
   assert.equal(h.win.__pigmaPiState().open, true);
   assert.equal(h.win.__pigmaPiState().coexisting, true);
   assert.equal(h.win.__pigmaPiState().collapsedByPi, false);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
 });
 
-test('Pi Panel respects prefers-reduced-motion without leaving collapsing attribute', () => {
+test('Pi Panel respects prefers-reduced-motion and collapses with off-screen transform CSS', () => {
+  const source = fs.readFileSync(piPanelJsPath, 'utf8');
+  assert.match(source, /transform:\s*translateX\(100%\)\s*!important/);
+  assert.match(source, /visibility:\s*hidden\s*!important/);
+  assert.match(source, /\[data-pigma-pi-hidden-help="true"\]/);
+
   const h = createHarness({ reducedMotion: true });
   h.win.__pigmaPiToggle();
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), true);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.piBtn.getAttribute('data-pigma-pi-hidden'), 'true');
+  assert.equal(h.helpBtn.getAttribute('data-pigma-pi-hidden-help'), 'true');
 
   h.win.__pigmaPiHide();
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsed'), false);
-  assert.equal(h.rightPanel.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsing'), false);
+  assert.equal(h.piBtn.hasAttribute('data-pigma-pi-hidden'), false);
+  assert.equal(h.helpBtn.hasAttribute('data-pigma-pi-hidden-help'), false);
+  assert.equal(h.helpBtn.hasAttribute('data-pigma-pi-restoring-help'), false);
 });
 
 test('Pi draft header includes top-right collapse button wired to hide_panel', () => {

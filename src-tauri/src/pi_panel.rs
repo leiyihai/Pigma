@@ -244,10 +244,18 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
         return;
     }
     let clamped_w = w.min(size.width);
-    let clamped_left = left.min((size.width - clamped_w).max(0.0));
+    let mut clamped_left = left.min((size.width - clamped_w).max(0.0));
+    // Snap flush to right and bottom edges when CSS floor rounding leaves a sub-2px sliver
+    if (size.width - (clamped_left + clamped_w)).abs() <= scale + 2.0 {
+        clamped_left = (size.width - clamped_w).max(0.0);
+    }
+    let mut clamped_h = h.min(size.height - top);
+    if top == 0.0 && (size.height - clamped_h).abs() <= scale + 2.0 {
+        clamped_h = size.height;
+    }
     let bounds = Rect {
         position: LogicalPosition::new(clamped_left, crate::tabs::bar_height(app) + top).into(),
-        size: LogicalSize::new(clamped_w, h.min(size.height - top)).into(),
+        size: LogicalSize::new(clamped_w, clamped_h).into(),
     };
     if panel
         .set_zoom(scale)

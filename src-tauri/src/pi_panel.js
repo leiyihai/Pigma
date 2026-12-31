@@ -4,9 +4,9 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STYLE_ID = 'pigma-pi-indicator-style';
   const WIDTH_KEY = 'pigma-pi-width';
-  const DEFAULT_WIDTH = 360;
+  const DEFAULT_WIDTH = 460;
   const MIN_WIDTH = 260;
-  const MAX_WIDTH = 580;
+  const MAX_WIDTH = 640;
   const BTN_GAP = 8;
   const BTN_DEFAULT_SIZE = 32;
   const HELP_SELECTORS = [
@@ -53,7 +53,21 @@
         cursor: pointer;
         padding: 0;
         user-select: none;
-        transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+        transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease, opacity 150ms ease, transform 150ms ease;
+      }
+      button[data-pigma-pi-btn][data-pigma-pi-hidden="true"] {
+        opacity: 0 !important;
+        transform: scale(0.85) !important;
+        pointer-events: none !important;
+      }
+      [data-pigma-pi-hidden-help="true"] {
+        opacity: 0 !important;
+        transform: scale(0.85) !important;
+        pointer-events: none !important;
+        transition: opacity 150ms ease, transform 150ms ease !important;
+      }
+      [data-pigma-pi-restoring-help="true"] {
+        transition: opacity 150ms ease, transform 150ms ease !important;
       }
       button[data-pigma-pi-btn]:hover {
         background: var(--color-bg-hover, #f5f5f5);
@@ -126,18 +140,15 @@
         background: var(--color-bg-brand, #0d99ff);
       }
       [data-pigma-pi-collapsing="true"] {
-        transition: width 200ms cubic-bezier(0.2, 0, 0, 1),
-                    min-width 200ms cubic-bezier(0.2, 0, 0, 1),
-                    max-width 200ms cubic-bezier(0.2, 0, 0, 1),
-                    opacity 180ms ease !important;
-        overflow: hidden !important;
+        transition: transform 200ms cubic-bezier(0.2, 0, 0, 1),
+                    opacity 180ms ease,
+                    visibility 200ms linear !important;
+        will-change: transform, opacity;
       }
       [data-pigma-pi-collapsed="true"] {
-        width: 0 !important;
-        min-width: 0 !important;
-        max-width: 0 !important;
+        transform: translateX(100%) !important;
         opacity: 0 !important;
-        overflow: hidden !important;
+        visibility: hidden !important;
         pointer-events: none !important;
       }
       @media (prefers-reduced-motion: reduce) {
@@ -147,6 +158,9 @@
         button[data-pigma-pi-btn] .pigma-pi-ring,
         button[data-pigma-pi-btn] .pigma-pi-dot,
         button[data-pigma-pi-btn],
+        button[data-pigma-pi-btn][data-pigma-pi-hidden="true"],
+        [data-pigma-pi-hidden-help="true"],
+        [data-pigma-pi-restoring-help="true"],
         div[data-pigma-pi-resizer]::after,
         [data-pigma-pi-collapsing="true"],
         [data-pigma-pi-collapsed="true"] {
@@ -224,9 +238,10 @@
   let collapsedPanel = null;
   let collapsedByPi = false;
   let coexisting = false;
-  let collapsedWidth = 0;
   let savedPanelStyles = null;
   let panelAnimTimer = 0;
+  let hiddenHelpBtn = null;
+  let helpAnimTimer = 0;
 
   const prefersReducedMotion = () => {
     try {
@@ -243,44 +258,80 @@
     }
   };
 
+  const clearHelpAnimTimer = () => {
+    if (helpAnimTimer) {
+      clearTimeout(helpAnimTimer);
+      helpAnimTimer = 0;
+    }
+  };
+
+  const hideFloatingButtons = helpBtn => {
+    clearHelpAnimTimer();
+    button.setAttribute('data-pigma-pi-hidden', 'true');
+    button.setAttribute('aria-hidden', 'true');
+    button.tabIndex = -1;
+    if (hiddenHelpBtn && hiddenHelpBtn !== helpBtn) {
+      hiddenHelpBtn.removeAttribute('data-pigma-pi-hidden-help');
+      hiddenHelpBtn.removeAttribute('data-pigma-pi-restoring-help');
+      hiddenHelpBtn = null;
+    }
+    if (helpBtn && helpBtn.isConnected) {
+      hiddenHelpBtn = helpBtn;
+      helpBtn.removeAttribute('data-pigma-pi-restoring-help');
+      helpBtn.setAttribute('data-pigma-pi-hidden-help', 'true');
+    }
+  };
+
+  const restoreFloatingButtons = () => {
+    clearHelpAnimTimer();
+    button.removeAttribute('data-pigma-pi-hidden');
+    button.removeAttribute('aria-hidden');
+    button.tabIndex = 0;
+    const el = hiddenHelpBtn;
+    hiddenHelpBtn = null;
+    if (!el) return;
+    if (!el.isConnected || prefersReducedMotion()) {
+      el.removeAttribute('data-pigma-pi-hidden-help');
+      el.removeAttribute('data-pigma-pi-restoring-help');
+      return;
+    }
+    el.setAttribute('data-pigma-pi-restoring-help', 'true');
+    void el.offsetWidth;
+    el.removeAttribute('data-pigma-pi-hidden-help');
+    helpAnimTimer = setTimeout(() => {
+      helpAnimTimer = 0;
+      el.removeAttribute('data-pigma-pi-restoring-help');
+    }, 180);
+  };
+
   const capturePanelStyles = el => ({
-    width: el.style.width,
-    minWidth: el.style.minWidth,
-    maxWidth: el.style.maxWidth,
+    transform: el.style.transform,
     opacity: el.style.opacity,
-    overflow: el.style.overflow,
+    visibility: el.style.visibility,
     pointerEvents: el.style.pointerEvents,
   });
 
   const restorePanelStyles = (el, saved) => {
     if (!el || !saved) return;
-    el.style.width = saved.width;
-    el.style.minWidth = saved.minWidth;
-    el.style.maxWidth = saved.maxWidth;
+    el.style.transform = saved.transform;
     el.style.opacity = saved.opacity;
-    el.style.overflow = saved.overflow;
+    el.style.visibility = saved.visibility;
     el.style.pointerEvents = saved.pointerEvents;
   };
 
   const collapseRightPanel = panel => {
     if (!panel || !panel.isConnected) return;
     const rect = panel.getBoundingClientRect();
-    const width = Math.max(0, Math.round(rect.width));
-    if (width <= 0) return;
+    if (rect.width <= 0) return;
     clearPanelAnimTimer();
     collapsedPanel = panel;
     collapsedByPi = true;
     coexisting = false;
-    collapsedWidth = width;
     savedPanelStyles = capturePanelStyles(panel);
     const reduced = prefersReducedMotion();
     if (!reduced) {
       panel.setAttribute('data-pigma-pi-collapsing', 'true');
-      panel.style.width = `${width}px`;
-      panel.style.minWidth = `${width}px`;
-      panel.style.maxWidth = `${width}px`;
-      panel.style.opacity = '1';
-      // Force layout so the browser transitions from the current width to 0
+      // Force layout so the browser transitions cleanly off-screen
       void panel.offsetWidth;
     }
     panel.setAttribute('data-pigma-pi-collapsed', 'true');
@@ -300,12 +351,10 @@
     clearPanelAnimTimer();
     const panel = collapsedPanel;
     const saved = savedPanelStyles;
-    const width = collapsedWidth;
     const shouldRestore = collapsedByPi && panel && panel.isConnected;
     collapsedPanel = null;
     collapsedByPi = false;
     coexisting = false;
-    collapsedWidth = 0;
     savedPanelStyles = null;
     if (!shouldRestore) {
       if (panel) {
@@ -316,17 +365,15 @@
       return;
     }
     const reduced = prefersReducedMotion();
-    panel.removeAttribute('data-pigma-pi-collapsed');
     if (reduced) {
+      panel.removeAttribute('data-pigma-pi-collapsed');
       panel.removeAttribute('data-pigma-pi-collapsing');
       restorePanelStyles(panel, saved);
       return;
     }
     panel.setAttribute('data-pigma-pi-collapsing', 'true');
-    panel.style.width = `${width}px`;
-    panel.style.minWidth = `${width}px`;
-    panel.style.maxWidth = `${width}px`;
-    panel.style.opacity = '1';
+    void panel.offsetWidth;
+    panel.removeAttribute('data-pigma-pi-collapsed');
     panelAnimTimer = setTimeout(() => {
       panelAnimTimer = 0;
       panel.removeAttribute('data-pigma-pi-collapsing');
@@ -346,7 +393,6 @@
     collapsedPanel = null;
     collapsedByPi = false;
     coexisting = true;
-    collapsedWidth = 0;
     savedPanelStyles = null;
   };
 
@@ -369,9 +415,12 @@
   };
 
   const findHelpButton = () => {
+    if (hiddenHelpBtn && hiddenHelpBtn.isConnected && hiddenHelpBtn.hasAttribute('data-pigma-pi-hidden-help')) {
+      return hiddenHelpBtn;
+    }
     for (const selector of HELP_SELECTORS) {
       for (const el of document.querySelectorAll(selector)) {
-        if (el !== button && visible(el)) return el;
+        if (el !== button && (el.hasAttribute('data-pigma-pi-hidden-help') || visible(el))) return el;
       }
     }
     let best = null;
@@ -392,31 +441,44 @@
 
   const findRightPanel = () => {
     const isRightColumn = r =>
-      r.width >= 160 && r.width <= innerWidth * 0.45 && r.height >= 140 && r.right >= innerWidth - 8;
+      r.width >= 160 && r.width <= innerWidth * 0.45 && r.height >= 140 && r.right >= innerWidth - 16;
     let panel = document.querySelector('[data-testid="properties-panel"]');
     if (!panel || !visible(panel) || !isRightColumn(panel.getBoundingClientRect())) {
       panel = null;
       if (typeof document.elementsFromPoint === 'function') {
-        const hits = document.elementsFromPoint(Math.max(0, innerWidth - 10), Math.floor(innerHeight / 2));
-        for (const hit of hits) {
-          for (let cur = hit; cur && cur !== document.body; cur = cur.parentElement) {
-            if (!visible(cur)) continue;
-            const r = cur.getBoundingClientRect();
-            if (isRightColumn(r) && r.height >= innerHeight - 80) {
-              panel = cur;
-              break;
+        const probeYs = [Math.floor(innerHeight / 2), Math.max(0, Math.floor(innerHeight - 24))];
+        for (const probeY of probeYs) {
+          const hits = document.elementsFromPoint(Math.max(0, innerWidth - 10), probeY);
+          for (const hit of hits) {
+            for (let cur = hit; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+              if (!visible(cur)) continue;
+              const r = cur.getBoundingClientRect();
+              if (isRightColumn(r) && r.height >= innerHeight - 80) {
+                panel = cur;
+                break;
+              }
             }
+            if (panel) break;
           }
           if (panel) break;
         }
       }
     }
     if (!panel) return null;
+    // Climb to the outermost full-height right sidebar container so no background strip remains
     let node = panel;
     let rect = node.getBoundingClientRect();
-    for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
       const next = parent.getBoundingClientRect();
-      if (Math.abs(next.left - rect.left) > 2 || next.right < innerWidth - 8 || next.width > innerWidth * 0.45) break;
+      if (
+        next.width > innerWidth * 0.45 ||
+        next.right < innerWidth - 16 ||
+        next.left < rect.left - 24 ||
+        next.left > rect.left + 8 ||
+        next.height < rect.height - 2
+      ) {
+        break;
+      }
       node = parent;
       rect = next;
     }
@@ -479,6 +541,7 @@
     observeSize.disconnect();
     watched = [];
     button.setAttribute('aria-pressed', 'false');
+    restoreFloatingButtons();
     restoreRightPanel();
     signal('hide');
   };
@@ -491,7 +554,7 @@
     for (const node of watched) observeSize.observe(node);
   };
 
-  const measure = (rightPanel, btnRect, ignoreRightPanel = false) => {
+  const measure = (rightPanel, _btnRect, ignoreRightPanel = false) => {
     const hasRightPanel = Boolean(rightPanel) && !ignoreRightPanel;
     const rpRect = hasRightPanel ? rightPanel.getBoundingClientRect() : null;
     const anchorRight = hasRightPanel ? Math.floor(rpRect.left) : Math.floor(innerWidth);
@@ -500,10 +563,7 @@
     const maxWidth = Math.min(MAX_WIDTH, Math.floor(innerWidth * 0.6), Math.max(200, anchorRight - leftBound));
     const width = Math.max(200, Math.min(preferredWidth, maxWidth));
     const x = Math.max(0, anchorRight - width);
-    let bottom = Math.floor(innerHeight);
-    if (btnRect && btnRect.left < anchorRight && btnRect.right > x) {
-      bottom = Math.min(bottom, Math.floor(btnRect.top) - BTN_GAP);
-    }
+    const bottom = Math.floor(innerHeight);
     const height = bottom - y;
     if (width < 200 || width > 640 || height < 140 || x + width > innerWidth) return null;
     dragAnchorRight = anchorRight;
@@ -536,6 +596,9 @@
     if (!open) {
       syncResizer(null);
       return;
+    }
+    if (helpBtn && !helpBtn.hasAttribute('data-pigma-pi-hidden-help')) {
+      hideFloatingButtons(helpBtn);
     }
     // Allow coexistence if the user manually reopens the Properties Panel while Pi is open
     if (collapsedByPi && !coexisting) {
@@ -577,6 +640,7 @@
     open = true;
     last = bounds.join(',');
     button.setAttribute('aria-pressed', 'true');
+    hideFloatingButtons(helpBtn);
     if (rightPanel) collapseRightPanel(rightPanel);
     watchNodes([helpBtn, rightPanel]);
     syncResizer(bounds);

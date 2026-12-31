@@ -20,12 +20,29 @@ const EXPECTED_ZH = {
   Tint: '色调',
   Highlights: '高光',
   Shadows: '阴影',
+  'On this page': '当前页面',
+  'Document colors': '文档颜色',
+  'Used in this file': '本文件使用',
+  Gradient: '渐变',
+  Pattern: '图案',
+  Noise: '噪点',
+  Texture: '纹理',
+  Mesh: '网格渐变',
+  Solid: '纯色',
+  'Color profile': '色彩配置文件',
+  'Selection colors': '所选颜色',
+  'Show/hide': '显示/隐藏',
+  Libraries: '组件库',
+  'All libraries': '全部组件库',
+  Styles: '样式',
+  Variables: '变量',
 };
 
-test('dist/pigma-zh.js translates Custom and all 7 adjustment sliders while keeping internal hooks untouched', () => {
+test('dist/pigma-zh.js translates Custom, adjustment sliders, and paint picker labels while keeping internal hooks untouched', () => {
   const source = fs.readFileSync(zhPath, 'utf8');
   for (const [en, zh] of Object.entries(EXPECTED_ZH)) {
-    const pattern = new RegExp(`(?:^|[,{\\s])(?:'${en}'|${en}):\\s*'${zh}'`, 'm');
+    const escapedEn = en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(?:^|[,{\\s])(?:'${escapedEn}'|${escapedEn}):\\s*'${zh}'`, 'm');
     assert.match(source, pattern, `Expected ${en}: '${zh}' in pigma-zh.js`);
   }
   assert.doesNotMatch(source, /(?:^|[,\s])(?:'Free'|Free):\s*'/m, 'Free must stay untouched');

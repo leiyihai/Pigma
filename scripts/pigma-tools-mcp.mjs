@@ -24,7 +24,7 @@ const TOOLS = [
   {
     name: 'nine_slice',
     description:
-      '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update），复用 @myfigma/nine-slice 单源核心并写入 myfigma.nineSlice.v1 兼容记录',
+      '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update），复用 @myfigma/nine-slice 单源核心并写入 myfigma.nineSlice.v1 兼容记录。处理过大、过宽或过高的按钮、长条、面板底图时，优先使用 mode="compact" 压缩可拉伸区域为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 mode="direct"',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,7 +52,7 @@ const TOOLS = [
         mode: {
           type: 'string',
           enum: ['direct', 'compact'],
-          description: '仅 create 有效：direct 原图直出（默认），compact 紧凑压缩',
+          description: '仅 create 有效：compact 将可拉伸区域压缩为紧凑可复用基础组件（过大、过宽/过高的按钮、长条或面板底图优先使用）；direct 保留原始像素尺寸（默认，仅在明确要求保留原尺寸时使用）',
         },
         overlap: {
           type: 'boolean',

@@ -284,11 +284,12 @@ export default function (pi) {
   pi.registerTool({
     name: 'nine_slice',
     label: '九宫格组件',
-    description: '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update）。复用 @myfigma/nine-slice 单源核心并写入与 Power-Slice 兼容的 myfigma.nineSlice.v1 共享记录。',
-    promptSnippet: '无弹窗创建、原位升级或更新 Figma 九宫格主组件。',
+    description: '零弹窗 Headless Nine-Slice 九宫格组件工具（create / upgrade / update）。复用 @myfigma/nine-slice 单源核心并写入与 Power-Slice 兼容的 myfigma.nineSlice.v1 共享记录。处理过大、过宽或过高的按钮、长条、面板底图时，创建优先使用 mode="compact" 压缩可拉伸区域为紧凑可复用基础组件；仅在明确要求保留原始像素尺寸时使用 mode="direct"。',
+    promptSnippet: '无弹窗创建、原位升级或更新 Figma 九宫格主组件（大尺寸/长条素材优先 compact 模式）。',
     promptGuidelines: [
       '需要对图片图层或主组件做九宫格切片时，直接调用 nine_slice 工具，无需让用户打开 Power-Slice 插件窗口。',
-      '普通图片用 action="create"（mode 可选 "direct" 或 "compact"）；普通单图主组件用 action="upgrade"；已有九宫格主组件用 action="update"。',
+      '普通图片用 action="create"；普通单图主组件用 action="upgrade"；已有九宫格主组件用 action="update"。',
+      '使用 action="create" 处理过大、过宽或过高的按钮、长条、弹窗/面板底图时，优先使用 mode="compact"，将可拉伸区域压缩成紧凑可复用的九宫格基础组件；仅当明确需要保留原始像素尺寸时才使用 mode="direct"。',
     ],
     parameters: Type.Object(
       {
@@ -310,7 +311,7 @@ export default function (pi) {
         mode: Type.Optional(Type.Union([
           Type.Literal('direct'),
           Type.Literal('compact'),
-        ], { description: '仅 create 有效：direct 原图直出（默认），compact 紧凑压缩' })),
+        ], { description: '仅 create 有效：compact 将可拉伸区域压缩为紧凑可复用基础组件（过大、过宽/过高的按钮、长条或面板底图优先使用）；direct 保留原始像素尺寸（默认，仅在明确要求保留原尺寸时使用）' })),
         overlap: Type.Optional(Type.Boolean({ description: '是否启用接缝微重叠（compact 模式下自动为 false）' })),
         name: Type.Optional(Type.String({ description: '仅 create 有效：新九宫格主组件名称' })),
       },
