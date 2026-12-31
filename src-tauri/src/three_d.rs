@@ -42,10 +42,7 @@ use crate::settings::Settings;
 /// may find a newer one in `localStorage`; the higher `rev` wins, but only
 /// from the same `session`
 const PAGE_JS: &str = include_str!("three_d.js");
-
-/// Relative path of the modular 3D view helper injected ahead of `three_d.js`
-/// Integration hook: `const VIEW_JS: &str = include_str!("pigma_3d_view.js");`
-pub const VIEW_JS_PATH: &str = "pigma_3d_view.js";
+const VIEW_JS: &str = include_str!("pigma_3d_view.js");
 
 /// The setting,
 static ON: AtomicBool = AtomicBool::new(true);
@@ -75,7 +72,7 @@ pub fn init(settings: &Settings) {
 pub fn page_js() -> String {
     let config = crate::pigma_3d_core::core_config_json();
     let preamble = format!("window.__pigma3dCoreConfig={config};\n");
-    format!("{preamble}{}", PAGE_JS.replace("__LIGMA_3D__", &state()))
+    format!("{preamble}{VIEW_JS}\n{}", PAGE_JS.replace("__LIGMA_3D__", &state()))
 }
 
 /// Sends a changed setting to every loaded tab
