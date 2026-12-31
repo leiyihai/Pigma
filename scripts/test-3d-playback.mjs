@@ -137,6 +137,41 @@ function fixture(packed) {
     change(visible ? shadowed : section, visible ? 'effects' : 'visible');
   };
   for (const node of frame.children) node.parent = frame;
+  const originalOuter = { ...outer };
+  const originalChildren = [...frame.children];
+  window.setGameUi = (on, opaqueTiny = false) => {
+    Object.assign(outer, originalOuter);
+    frame.children = [...originalChildren];
+    if (on) {
+      Object.assign(outer, {
+        type: 'SECTION', absoluteBoundingBox: { x: -40, y: -40, width: 600, height: 220 }, absoluteRenderBounds: null,
+        cornerRadius: 2, strokes: [solid(0, 0, 0)], strokeWeight: 1, strokeAlign: 'INSIDE',
+      });
+      const shade = rect('ui-shade', 0, 0, 110, 36, '#404040', [solid(64 / 255, 64 / 255, 64 / 255)]);
+      const mask = { ...rect('ui-mask', 0, 0, 22, 36, '#fff', []), isMask: true, maskType: 'ALPHA', absoluteRenderBounds: null,
+        exportAsync() { throw new Error('The native export already applies ancestor masks'); } };
+      const dodge = { ...rect('ui-dodge', 0, 0, 60, 36, '#808080', []), blendMode: 'COLOR_DODGE',
+        absoluteRenderBounds: { x: 0, y: 0, width: 22, height: 36 } };
+      const glow = { ...rect('ui-glow', 40, 0, 20, 36, '#204010', []), blendMode: 'LINEAR_DODGE', type: 'INSTANCE', children: [] };
+      const button = { ...rect('ui-button', 70, 0, 12, 36, '#35ae59', []), type: 'INSTANCE', children: [] };
+      const masked = { ...rect('ui-masked', 0, 0, 22, 36, '#fff', []), type: 'GROUP', blendMode: 'PASS_THROUGH', children: [mask, dodge] };
+      const clippedText = { ...rect('clipped-text', 0, 0, 40, 36, '#fff', []), type: 'TEXT', async exportAsync() {
+        const canvas = new OffscreenCanvas(1, 1);
+        const ctx = canvas.getContext('2d');
+        if (opaqueTiny) ctx.fillRect(0, 0, 1, 1);
+        const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+        window.uiTinyExports = (window.uiTinyExports ?? 0) + 1;
+        return png;
+      } };
+      const ui = { ...rect('ui', 0, 0, 82, 36, '#fff', []), type: 'FRAME', blendMode: 'PASS_THROUGH', children: [masked, glow, button, clippedText] };
+      for (const child of masked.children) child.parent = masked;
+      for (const child of ui.children) child.parent = ui;
+      shade.parent = ui.parent = frame;
+      frame.children.unshift(shade);
+      frame.children.push(ui);
+    }
+    unknownChange();
+  };
   window.figma = { editorType: 'figma', get currentPage() { return page; }, viewport, on() {}, off() {} };
   window.drawNative = () => {
     const ctx = native.getContext('2d');
@@ -286,6 +321,24 @@ try {
   await waitFor(() => shows([10, 20], red), 'a shadow without render bounds must conservatively fall back');
   await run('setSection(false, 534)');
   await waitFor(() => shows([10, 20], white), 'playback must recover once the uncertain section is hidden');
+
+  await run('setGameUi(true)');
+  const uiPoints = [[10, 20], [60, 20], [90, 20], [145, 20]];
+  const uiColors = [[129, 129, 129], [64, 64, 64], [96, 128, 80], [53, 174, 89]];
+  await waitFor(async () => (await pixel(...uiPoints)).every((rgb, i) => rgb.every((v, c) => Math.abs(v - uiColors[i][c]) <= 1)),
+    'a model inside a styled section must animate behind masked color dodge, additive glows and normal instances', 3000);
+  const uiPose = await bluePixels();
+  await waitFor(async () => {
+    const pose = await bluePixels();
+    return pose.includes('B') && pose !== uiPose;
+  }, 'the composite with complex foreground must still advance the model frames');
+  const firstUiExport = await run('uiTinyExports');
+  await run('setGameUi(true, true)');
+  await waitFor(() => run(`${firstUiExport} < uiTinyExports`), 'the opaque 1×1 export was not tested');
+  await sleep(150);
+  assert.ok(await shows([10, 20], red), 'an opaque 1×1 export for a large layer must still fall back');
+  await run('setGameUi(false)');
+  await waitFor(() => shows([10, 20], white), 'removing the composite UI must restore ordinary playback');
 
   await run('viewport.zoom = 4; drawNative()');
   assert.ok(await shows([10, 20], red), 'zoom invalidates the visible composite before preparing another');

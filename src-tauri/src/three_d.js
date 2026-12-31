@@ -6732,15 +6732,35 @@
   const liveHasSquareCorners = (node) => [node.cornerRadius, node.topLeftRadius, node.topRightRadius, node.bottomLeftRadius, node.bottomRightRadius]
     .every((radius) => radius === undefined || radius === 0);
   const liveVisible = (node) => !node.removed && node.visible !== false && node.opacity !== 0;
-  const liveExportable = (node, hasRenderBounds) => {
-    if (!liveNormalBlend(node) || ["INSTANCE", "SECTION", "WIDGET", "EMBED", "VIDEO"].includes(node.type)) return false;
-    // Layer blur is baked into the isolated PNG, including pixels outside its geometry
-    if (liveEffects(node).some(({ type }) => type !== "LAYER_BLUR" || !hasRenderBounds)) return false;
-    // A whole subtree can be exported, but not one depending on the live backdrop
+  const liveBlendOf = (node) => {
+    if ([undefined, "NORMAL", "PASS_THROUGH"].includes(node.blendMode)) return "normal";
+    const blend = node.blendMode === "COLOR_DODGE" ? "color-dodge" : node.blendMode === "LINEAR_DODGE" ? "plus-lighter" : null;
+    return blend && CSS.supports("mix-blend-mode", blend) ? blend : null;
+  };
+  const liveExportable = (node, hasRenderBounds, isolated = false, child = false) => {
+    if ((!child && node.isMask) || ["SECTION", "WIDGET", "EMBED", "VIDEO"].includes(node.type)
+      || (node.type === "INSTANCE" && !Array.isArray(node.children))) return false;
+    const blend = liveBlendOf(node);
+    if (!blend || (child && !isolated && blend !== "normal")) return false;
+    // Independent effects are baked into the isolated PNG, including pixels outside its geometry
+    if (liveEffects(node).some((effect) => !hasRenderBounds || !["LAYER_BLUR", "DROP_SHADOW", "INNER_SHADOW"].includes(effect.type)
+      || (effect.blendMode ?? "NORMAL") !== "NORMAL")) return false;
     for (const paints of [node.fills, node.strokes]) {
       if (Array.isArray(paints) && livePaints(paints).some((paint) => paint.type === "VIDEO" || ![undefined, "NORMAL"].includes(paint.blendMode))) return false;
     }
-    return !node.children?.some((child) => liveVisible(child) && !liveExportable(child, hasRenderBounds));
+    const isolatesChildren = isolated || blend !== "normal" || node.blendMode === "NORMAL";
+    return !node.children?.some((n) => liveVisible(n) && !liveExportable(n, hasRenderBounds, isolatesChildren, true));
+  };
+  const liveInterior = (node, box, area) => {
+    const hasStroke = livePaints(node.strokes ?? []).length > 0;
+    if (liveHasSquareCorners(node) && !hasStroke) return true;
+    const corners = [node.topLeftRadius, node.topRightRadius, node.bottomLeftRadius, node.bottomRightRadius].map((r) => r ?? node.cornerRadius ?? 0);
+    const weights = hasStroke ? [node.strokeTopWeight, node.strokeRightWeight, node.strokeBottomWeight, node.strokeLeftWeight].map((w) => w ?? node.strokeWeight) : [0];
+    if (![...corners, ...weights].every((value) => Number.isFinite(value) && value >= 0)) return false;
+    const [[sx], [, sy]] = node.absoluteTransform;
+    const inset = Math.max(...corners) + Math.max(...weights);
+    return area.x >= box.x + inset * sx && area.y >= box.y + inset * sy
+      && area.x + area.width <= box.x + box.width - inset * sx && area.y + area.height <= box.y + box.height - inset * sy;
   };
   // Foreground blur can read model pixels even when its output is outside the replacement
   const liveReadsBackdrop = (node, area, clip) => {
@@ -6800,25 +6820,41 @@
       chain.unshift(at);
     }
     if (chain[0]?.parent.id !== page.id) return null;
-    const below = [], above = [];
+    const below = [], above = [], scopes = new Set();
     let area = target;
     for (const ancestor of chain.slice(0, -1)) {
       if (ancestor.clipsContent) area = intersectRect(area, ancestor.absoluteBoundingBox);
     }
     if (area.width <= 0 || area.height <= 0) return null;
     let clip = null;
-    const add = (list, siblings, foreground) => {
+    const add = (list, siblings, foreground, currentClip, masked = false) => {
       for (const sib of siblings) {
         if (!liveVisible(sib)) continue;
         const renderBounds = sib.absoluteRenderBounds;
         const box = renderBounds ?? sib.absoluteBoundingBox;
         if (!box) return false;
-        if (!rectsOverlap(box, area)) {
-          if ((!renderBounds && liveSubtreeMayOverlap(sib, area)) || (foreground && liveReadsBackdrop(sib, area, clip))) return false;
+        const visible = intersectRect(box, currentClip);
+        if (!rectsOverlap(visible, area)) {
+          if ((!renderBounds && liveSubtreeMayOverlap(sib, area)) || (foreground && liveReadsBackdrop(sib, area, currentClip))) return false;
           continue;
         }
-        if (!liveAxisAligned(sib) || !liveExportable(sib, !!renderBounds)) return false;
-        list.push({ node: sib, box, clip });
+        if ((masked && !renderBounds) || !liveAxisAligned(sib)) return false;
+        if (liveExportable(sib, !!renderBounds)) {
+          list.push({ node: sib, box, clip: currentClip, blend: liveBlendOf(sib) });
+          continue;
+        }
+        // A transparent pass-through container can be expanded without changing its paint order
+        if (sib.blendMode !== "PASS_THROUGH" || !["FRAME", "GROUP", "INSTANCE"].includes(sib.type)
+          || !Array.isArray(sib.children) || (sib.opacity ?? 1) !== 1 || sib.itemReverseZIndex || !livePlain(sib)
+          || (Array.isArray(sib.fills) && livePaints(sib.fills).length) || livePaints(sib.strokes ?? []).length) return false;
+        const childBox = sib.absoluteBoundingBox;
+        if (sib.clipsContent && (!childBox || !liveHasSquareCorners(sib))) return false;
+        const masks = sib.children.filter((child) => child.isMask && liveVisible(child));
+        if (masks.some((mask) => mask.maskType !== "ALPHA")) return false;
+        scopes.add(sib.id);
+        // Figma exports masked children with their own clipped render bounds and alpha
+        const childClip = sib.clipsContent ? intersectRect(currentClip, childBox) : currentClip;
+        if (!add(list, sib.children.filter((child) => !child.isMask), foreground, childClip, masked || masks.length > 0)) return false;
       }
       return true;
     };
@@ -6827,8 +6863,7 @@
       if (parent.type !== "PAGE") {
         const box = parent.absoluteBoundingBox;
         if (!["FRAME", "GROUP", "SECTION"].includes(parent.type) || !box || !liveVisible(parent) || (parent.opacity ?? 1) !== 1
-          || !livePlain(parent) || !liveAxisAligned(parent) || !liveHasSquareCorners(parent) || parent.itemReverseZIndex
-          || livePaints(parent.strokes ?? []).length) return null;
+          || !livePlain(parent) || !liveAxisAligned(parent) || !liveInterior(parent, box, area) || parent.itemReverseZIndex) return null;
         const paints = livePaints(parent.fills ?? []);
         if (paints.length > 1 || !paints.every(liveSolid)) return null;
         if (paints.length) below.push({ box, clip, paints });
@@ -6839,10 +6874,10 @@
       // A sibling mask can affect the model even if the mask itself doesn't overlap it
       if (index < 0 || children.some((child) => child.visible !== false && child.isMask)) return null;
       const upper = [];
-      if (!add(below, children.slice(0, index), false) || !add(upper, children.slice(index + 1), true)) return null;
+      if (!add(below, children.slice(0, index), false, clip) || !add(upper, children.slice(index + 1), true, clip)) return null;
       above.unshift(...upper);
     }
-    return { target, area, base, below, above, chain };
+    return { target, area, base, below, above, chain, scopes };
   };
 
   // Page notifications invalidate decoded snapshots, not each animation frame
@@ -6860,7 +6895,7 @@
     for (const player of livePlayers.values()) invalidateLivePlayer(player);
   };
   const livePlanSignature = ({ target, area, base, below, above, chain }) => {
-    const items = (list) => list.map(({ node, box, clip, paints }) => [node?.id, box, clip, paints?.map(liveRgb)]);
+    const items = (list) => list.map(({ node, box, clip, paints, blend }) => [node?.id, box, clip, paints?.map(liveRgb), blend]);
     return JSON.stringify([target, area, liveRgb(base), items(below), items(above), chain.map(({ id }) => id)]);
   };
   const liveLocalProperties = new Set(["fills", "strokes", "opacity", "effects", "visible", "x", "y", "relativeTransform"]);
@@ -6955,8 +6990,7 @@
   const positionLiveRaster = (overlay, layers, { left, top }) => {
     const x = `${left - parseFloat(overlay.layer.style.left)}px`;
     const y = `${top - parseFloat(overlay.layer.style.top)}px`;
-    for (const canvas of [layers.bg, layers.fg]) {
-      if (!canvas) continue;
+    for (const canvas of [layers.bg, ...layers.fg]) {
       if (canvas.style.left !== x) canvas.style.left = x;
       if (canvas.style.top !== y) canvas.style.top = y;
     }
@@ -6971,6 +7005,16 @@
     }
     throw new Error("Invalid layer PNG");
   };
+  const liveTransparentPixel = async (bytes) => {
+    const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    try {
+      if (image.width !== 1 || image.height !== 1) return false;
+      const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      return ctx.getImageData(0, 0, 1, 1).data[3] === 0;
+    } finally { image.close(); }
+  };
   const captureLiveStack = async ({ scale, pixelWidth, pixelHeight, px, py }, { target, base, below, above }, layers, current) => {
     const raster = async (canvas, list, backdrop) => {
       const ctx = canvas.getContext("2d", { alpha: !backdrop });
@@ -6979,9 +7023,11 @@
         ctx.fillRect(0, 0, pixelWidth, pixelHeight);
       }
       ctx.setTransform(scale, 0, 0, scale, px - target.x * scale, py - target.y * scale);
-      for (const { node, box, clip, paints } of list) {
+      for (const { node, box, clip, paints, blend } of list) {
         if (!current()) return null;
         ctx.save();
+        // Foreground blend modes are applied over the animated model in the DOM
+        if (backdrop && blend && blend !== "normal") ctx.globalCompositeOperation = blend === "plus-lighter" ? "lighter" : blend;
         if (clip) {
           ctx.beginPath();
           ctx.rect(clip.x, clip.y, clip.width, clip.height);
@@ -6999,7 +7045,12 @@
           const expectedW = box.width * scale, expectedH = box.height * scale;
           // Do not decode a bitmap larger than the reservation made from the render bounds
           if (!liveSurfaceFits(w, h) || w > Math.ceil(expectedW) || h > Math.ceil(expectedH)
-            || expectedW - w > 1 || expectedH - h > 1) return null;
+            || expectedW - w > 1 || expectedH - h > 1) {
+            // Figma can return an empty pixel for a fully clipped layer with nonempty bounds
+            if (w !== 1 || h !== 1 || !await liveTransparentPixel(bytes) || !current()) return null;
+            ctx.restore();
+            continue;
+          }
           const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
           try {
             if (!current() || image.width !== w || image.height !== h) return null;
@@ -7014,7 +7065,10 @@
       return canvas;
     };
     if (!await raster(layers.bg, below, true) || !current()) return false;
-    return !layers.fg || !!await raster(layers.fg, above, false);
+    for (const [i, { items }] of above.entries()) {
+      if (!await raster(layers.fg[i], items, false) || !current()) return false;
+    }
+    return true;
   };
   const prepareLiveOverlay = (figma, player, settling) => {
     const { overlay } = player;
@@ -7048,7 +7102,13 @@
       }
       scratchPixels = Math.max(scratchPixels, w * h);
     }
-    const stackPixels = pixelWidth * pixelHeight * (plan.above.length ? 2 : 1);
+    // A blend reads every earlier layer, including the model; only consecutive normal items can share a plane
+    const foreground = [];
+    for (const item of plan.above) {
+      if (item.blend === "normal" && foreground.at(-1)?.blend === "normal") foreground.at(-1).items.push(item);
+      else foreground.push({ blend: item.blend, items: [item] });
+    }
+    const stackPixels = pixelWidth * pixelHeight * (1 + foreground.length);
     if (liveRasterPixels + stackPixels + scratchPixels > LIVE_RASTER_PIXELS) {
       overlay.pressure = { key, pixels: stackPixels + scratchPixels };
       return null;
@@ -7056,11 +7116,12 @@
     overlay.pressure = null;
     liveRasterPixels += stackPixels + scratchPixels;
     liveCaptures++;
-    const surface = () => {
+    const surface = (blend = "normal") => {
       const canvas = Object.assign(document.createElement("canvas"), { width: pixelWidth, height: pixelHeight });
       canvas.setAttribute(ROOT, "live-raster");
       Object.assign(canvas.style, {
         width: `${pixelWidth / dpr}px`, height: `${pixelHeight / dpr}px`,
+        mixBlendMode: blend,
         clipPath: `inset(${py / dpr}px ${(pixelWidth - px - width * scale) / dpr}px ${(pixelHeight - py - height * scale) / dpr}px ${px / dpr}px)`,
       });
       return canvas;
@@ -7068,10 +7129,10 @@
     const dependencies = {
       signature: livePlanSignature(plan),
       chain: new Set(plan.chain.map(({ id }) => id)),
-      exports: new Set([...plan.below, ...plan.above].flatMap(({ node }) => node ? [node.id] : [])),
+      exports: new Set([...plan.scopes, ...[...plan.below, ...plan.above].flatMap(({ node }) => node ? [node.id] : [])]),
     };
-    const layers = { key, ...dependencies, bg: surface(), fg: plan.above.length ? surface() : null, dispose() {
-      for (const canvas of [layers.bg, layers.fg]) if (canvas) {
+    const layers = { key, ...dependencies, bg: surface(), fg: foreground.map(({ blend }) => surface(blend)), dispose() {
+      for (const canvas of [layers.bg, ...layers.fg]) {
         canvas.remove();
         canvas.width = canvas.height = 0;
       }
@@ -7094,7 +7155,7 @@
       if (current()) retryLater();
       job.cancel();
     }, 5000);
-    captureLiveStack(demand, plan, layers, current).then((complete) => {
+    captureLiveStack(demand, { ...plan, above: foreground }, layers, current).then((complete) => {
       if (!current()) return;
       if (complete) {
         clearTimeout(timeout);
@@ -7121,7 +7182,7 @@
     paintDrawn(ctx, drawn);
     if (layer.firstChild !== layers.bg) {
       picture.before(layers.bg);
-      if (layers.fg) picture.after(layers.fg);
+      picture.after(...layers.fg);
     }
     layer.style.visibility = "visible";
   };
@@ -7433,7 +7494,7 @@
 
   const style = document.createElement("style");
   style.textContent = `
-    [${ROOT}="overlay"] { position: absolute; overflow: hidden; pointer-events: none; }
+    [${ROOT}="overlay"] { position: absolute; overflow: hidden; pointer-events: none; isolation: isolate; }
     [${MARKED}] > :not([${ROOT}="layer-icon"]) { display: none !important; }
     [${ROOT}="layer-icon"] { display: grid; place-items: center; width: 100%; height: 100%; }
     [${ROOT}="overlay"] { background: none !important; }
