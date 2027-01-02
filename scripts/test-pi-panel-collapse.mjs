@@ -114,7 +114,7 @@ class FakeElement {
   }
 }
 
-function createHarness({ reducedMotion = false } = {}) {
+function createHarness({ reducedMotion = false, width = 1440 } = {}) {
   const signals = [];
   const rafQueue = [];
   const listeners = new Map();
@@ -173,7 +173,9 @@ function createHarness({ reducedMotion = false } = {}) {
   const storage = new Map();
   const win = {
     location: { protocol: 'https:', hostname: 'www.figma.com', pathname: '/design/abc/Test' },
-    innerWidth: 1440,
+    innerWidth: width,
+    figma: { on() {}, off() {} },
+    __ligmaMcp: { selection: () => JSON.stringify({ status: 'ok', pageId: '0:1', selection: [] }) },
     innerHeight: 900,
     document: doc,
     localStorage: {
@@ -226,6 +228,40 @@ function createHarness({ reducedMotion = false } = {}) {
   const resizer = doc.body.children.find(el => el.hasAttribute('data-pigma-pi-resizer'));
   return { win, doc, storage, leftPanel, rightSidebar, rightPanel, helpBtn, piBtn, resizer, signals, flushRaf, flushTimers, triggerMutation };
 }
+
+test('Canvas Pick Mode reports available width and reserves only Ctrl+Enter and Ctrl+Shift+Backquote for completion', () => {
+  for (const [width, available] of [[1440, 560], [1050, 180]]) {
+    const h = createHarness({ width });
+    h.win.__pigmaPiToggle();
+    h.win.__pigmaPiPickStart('canvas-7', 'abc');
+    h.flushRaf();
+    assert.ok(h.signals.includes(`https://pi-panel.ligma.invalid/pick_layout?canvas-7,${available}`));
+    const key = (key, opts = {}) => {
+      const event = { type: 'keydown', key, prevented: false, stopped: false,
+        preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, ...opts };
+      h.doc.dispatchEvent(event);
+      return [event.prevented, event.stopped];
+    };
+    assert.deepEqual(key('Escape'), [false, false]);
+    assert.deepEqual(key('Enter'), [false, false]);
+    assert.deepEqual(key('Enter', { shiftKey: true }), [false, false]);
+    assert.deepEqual(key('Enter', { ctrlKey: true }), [true, true]);
+    assert.deepEqual(key('~', { ctrlKey: true, shiftKey: true, code: 'Backquote' }), [true, true]);
+    assert.equal(h.signals.filter(url => url.endsWith('/pick_finish?canvas-7')).length, 2);
+    h.win.__pigmaPiPickStop('canvas-7');
+    assert.deepEqual(key('Enter', { ctrlKey: true }), [false, false]);
+  }
+});
+
+test('the injected bridge cannot commit a stale Pick Mode sample after the editor becomes unavailable', () => {
+  const h = createHarness();
+  h.win.__pigmaPiToggle();
+  h.win.__pigmaPiPickStart('canvas-7', 'abc');
+  assert.equal(h.win.__pigmaPiPickRead('canvas-6'), null);
+  assert.equal(JSON.parse(h.win.__pigmaPiPickRead('canvas-7'))[0].pageId, '0:1');
+  h.win.__ligmaMcp.selection = () => JSON.stringify({ status: 'error' });
+  assert.equal(h.win.__pigmaPiPickRead('canvas-7'), null);
+});
 
 test('Pi Panel collapses full outer right Properties Panel, runs full-height flush right, and hides/restores π and ? buttons', () => {
   const h = createHarness();

@@ -170,6 +170,10 @@ struct Envelope {
     node_id: Option<String>,
     #[serde(rename = "fileKey")]
     file_key: Option<String>,
+    #[serde(rename = "tabId")]
+    tab_id: Option<u32>,
+    count: Option<u8>,
+    limited: Option<bool>,
     #[serde(rename = "selectionContext")]
     selection_context: Option<SelectionContext>,
     #[serde(rename = "userTurnIndex")]
@@ -260,6 +264,9 @@ trait PanelTransport: Send + Sync + 'static {
     fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
         None
     }
+    fn foreground_selection_target(&self, host: &dyn canvas::FigwrightHost) -> Option<canvas::ConnectedFile> {
+        host.connected_files().into_iter().find(|file| file.shown)
+    }
     fn on_indicator_changed(&self, _state: PiIndicatorState) {}
     fn hide_panel(&self) {}
     fn toggle_properties_panel(&self) {}
@@ -349,6 +356,13 @@ impl PanelTransport for TauriPanelTransport {
 
     fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
         Some(canvas::TauriFigwrightHost::new(self.app.clone()))
+    }
+
+    fn foreground_selection_target(&self, host: &dyn canvas::FigwrightHost) -> Option<canvas::ConnectedFile> {
+        let (tab, _) = crate::tabs::active_pi_tab(&self.app)?;
+        let file_key = crate::tabs::file_key_of(&self.app, tab)?;
+        let name = host.connected_files().into_iter().find(|file| file.tab == tab).map(|file| file.name).unwrap_or_default();
+        Some(canvas::ConnectedFile { tab, file_key, name, shown: true })
     }
 
     fn on_indicator_changed(&self, state: PiIndicatorState) {
@@ -952,7 +966,7 @@ struct NavTreeAck {
 struct PiChatSession {
     state: Mutex<ChatState>,
     figwright: Arc<canvas::FigwrightSession>,
-    last_selection_emitted: Mutex<Option<canvas::SelectionSnapshot>>,
+    last_selection_emitted: Mutex<Option<(u32, canvas::SelectionSnapshot)>>,
     settled_cv: Condvar,
     launch_lock: Mutex<()>,
     rpc_events: Mutex<()>,
@@ -1355,7 +1369,12 @@ impl PiChatSession {
                 self.transport.toggle_properties_panel();
             }
             Some("get_selection") => {
-                self.handle_get_selection_command(false);
+                self.handle_get_selection_command(None);
+            }
+            Some("lock_canvas_selection") => {
+                if let (Some(tab), Some(file_key)) = (env.tab_id, env.file_key) {
+                    self.handle_get_selection_command(Some((tab, file_key)));
+                }
             }
             Some("capture_selection_snapshot") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -5265,70 +5284,46 @@ impl PiChatSession {
         s.current_assistant_id.or(s.last_assistant_id)
     }
 
-    fn post_selection_changed(&self, snapshot: &canvas::SelectionSnapshot, force_show: bool) {
-        let mut payload = json!({
-            "channel": CHANNEL,
-            "event": "selection_changed",
-            "fileKey": snapshot.file_key,
-            "fileName": snapshot.file_name,
-            "pageId": snapshot.page_id,
-            "pageName": snapshot.page_name,
-            "selectionCount": snapshot.selection_count,
-            "selection": snapshot.selection,
-        });
-        if force_show {
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("forceShow".to_string(), json!(true));
-            }
-        }
-        self.transport.post(payload);
-    }
-
-    fn post_empty_selection(&self, force_show: bool) {
-        let empty = canvas::SelectionSnapshot {
-            file_key: String::new(),
-            file_name: String::new(),
-            page_id: String::new(),
-            page_name: String::new(),
-            selection_count: 0,
-            selection: Vec::new(),
-        };
-        self.post_selection_changed(&empty, force_show);
-    }
-
-    fn refresh_selection_sync(&self, force_show: bool, only_if_changed: bool) {
-        let Some(host) = self.transport.figwright_host() else {
+    fn refresh_selection_sync(&self, lock: Option<&(u32, String)>, only_if_changed: bool) {
+        let Some(host) = self.transport.figwright_host() else { return; };
+        let target = || self.transport.foreground_selection_target(host.as_ref());
+        // Serialize background polls and shortcut reads so a slow sample cannot overtake a newer one
+        let mut last = self.last_selection_emitted.lock().unwrap();
+        let source = target();
+        let matches = |current: &canvas::ConnectedFile, tab: u32, key: &str| current.tab == tab && current.file_key == key;
+        if lock.is_some_and(|(tab, key)| !source.as_ref().is_some_and(|file| matches(file, *tab, key))) {
             return;
-        };
-        match canvas::read_foreground_selection(&host) {
-            Ok(snapshot) => {
-                let mut last = self.last_selection_emitted.lock().unwrap();
-                if only_if_changed && !force_show && last.as_ref() == Some(&snapshot) {
-                    return;
-                }
-                *last = Some(snapshot.clone());
-                drop(last);
-                self.post_selection_changed(&snapshot, force_show);
+        }
+        if let Some(file) = source {
+            let result = host.read_selection_snapshot(file.tab, &file.file_key);
+            if !target().as_ref().is_some_and(|current| matches(current, file.tab, &file.file_key)) {
+                return;
             }
-            Err(_) => {
-                let has_foreground = host.connected_files().iter().any(|f| f.shown);
-                if !has_foreground {
-                    let mut last = self.last_selection_emitted.lock().unwrap();
-                    let had_prev = last.take().is_some();
-                    drop(last);
-                    if !only_if_changed || had_prev || force_show {
-                        self.post_empty_selection(force_show);
-                    }
+            if let Ok(mut snapshot) = result {
+                if snapshot.file_name.is_empty() { snapshot.file_name = file.name; }
+                let selection = (file.tab, snapshot);
+                if !only_if_changed || lock.is_some() || last.as_ref() != Some(&selection) {
+                    let (tab, snapshot) = &selection;
+                    self.transport.post(json!({
+                        "channel": CHANNEL, "event": "selection_changed", "tabId": tab,
+                        "fileKey": snapshot.file_key, "fileName": snapshot.file_name,
+                        "pageId": snapshot.page_id, "pageName": snapshot.page_name,
+                        "selectionCount": snapshot.selection_count, "selection": snapshot.selection,
+                        "lock": lock.is_some(),
+                    }));
                 }
+                *last = Some(selection);
+                return;
             }
+        }
+        if last.take().is_some() || !only_if_changed {
+            self.transport.post(empty_selection_event());
         }
     }
 
-    fn handle_get_selection_command(self: &Arc<Self>, force_show: bool) {
+    fn handle_get_selection_command(self: &Arc<Self>, lock: Option<(u32, String)>) {
         let session = Arc::clone(self);
-        std::thread::spawn(move || {
-            session.refresh_selection_sync(force_show, false);
-        });
+        std::thread::spawn(move || session.refresh_selection_sync(lock.as_ref(), false));
     }
 
     fn handle_capture_selection_snapshot_command(self: &Arc<Self>, request_id: String) {
@@ -5468,7 +5463,24 @@ pub(super) fn attach(panel: &Webview) {
                     if let Ok(env) = serde_json::from_str::<Envelope>(&text) {
                         if env.channel.as_deref() == Some(CHANNEL) {
                             if let Some(rt) = app.try_state::<PiChatRuntime>() {
-                                rt.session.dispatch_command(env);
+                                match env.cmd.as_deref() {
+                                    Some("start_canvas_pick") => {
+                                        if let (Some(tab), Some(file), Some(id)) = (env.tab_id, env.file_key, env.request_id) {
+                                            super::canvas_pick::start(&app, tab, file, id);
+                                        }
+                                    }
+                                    Some("finish_canvas_pick") => {
+                                        if let Some(id) = env.request_id {
+                                            super::canvas_pick::finish(&app, None, &id);
+                                        }
+                                    }
+                                    Some("canvas_pick_count") => {
+                                        if let (Some(id), Some(count)) = (env.request_id, env.count) {
+                                            super::canvas_pick::count(&app, &id, count, env.limited.unwrap_or(false));
+                                        }
+                                    }
+                                    _ => rt.session.dispatch_command(env),
+                                }
                             }
                         }
                     }
@@ -5503,7 +5515,7 @@ pub(super) fn set_panel_open(app: &AppHandle, open: bool) {
                     if !session.is_panel_open_and_active() {
                         break;
                     }
-                    session.refresh_selection_sync(false, true);
+                    session.refresh_selection_sync(None, true);
                 }
                 active.store(false, Ordering::Release);
             });
@@ -5511,9 +5523,17 @@ pub(super) fn set_panel_open(app: &AppHandle, open: bool) {
     }
 }
 
-pub(super) fn request_selection_refresh(app: &AppHandle, force_show: bool) {
+fn empty_selection_event() -> Value {
+    json!({ "channel": CHANNEL, "event": "selection_changed", "selectionCount": 0, "selection": [] })
+}
+
+pub(super) fn clear_selection_source(app: &AppHandle) {
+    post_to_panel(app, empty_selection_event());
+}
+
+pub(super) fn request_selection_refresh(app: &AppHandle, lock: Option<(u32, String)>) {
     if let Some(rt) = app.try_state::<PiChatRuntime>() {
-        rt.session.handle_get_selection_command(force_show);
+        rt.session.handle_get_selection_command(lock);
     }
 }
 
@@ -5544,7 +5564,7 @@ pub(super) fn apply_theme(app: &AppHandle, theme: &Value) {
     post_to_panel(app, build_theme_event(theme));
 }
 
-fn post_to_panel(app: &AppHandle, payload: Value) {
+pub(super) fn post_to_panel(app: &AppHandle, payload: Value) {
     let Some(panel) = app.get_webview(LABEL) else {
         return;
     };
@@ -6291,6 +6311,9 @@ impl ImageThreadContext {
     }
 }
 
+const SELECTION_PROMPT_HEADER: &str = "[当前 Figma 选区上下文]\n";
+const MAX_SELECTION_PROMPT_NODES: usize = 30;
+
 fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContext>) -> String {
     let Some(ctx) = ctx else {
         return text.to_string();
@@ -6298,16 +6321,18 @@ fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContex
     if ctx.selection.is_empty() {
         return text.to_string();
     }
-    let mut out = String::from("[当前 Figma 选区上下文]\n");
-    let file_name = ctx.file_name.as_deref().map(str::trim).unwrap_or("");
+    let mut out = String::from(SELECTION_PROMPT_HEADER);
+    let file_name = ctx.file_name.as_deref().unwrap_or("").lines().collect::<Vec<_>>().join(" ");
+    let file_name = file_name.trim();
     let file_key = ctx.file_key.as_deref().map(str::trim).unwrap_or("");
     match (file_name.is_empty(), file_key.is_empty()) {
         (false, false) => out.push_str(&format!("文件：{file_name} ({file_key})\n")),
         (false, true) => out.push_str(&format!("文件：{file_name}\n")),
-        (true, false) => out.push_str(&format!("文件：{file_key}\n")),
+        (true, false) => out.push_str(&format!("文件标识：{file_key}\n")),
         (true, true) => {}
     }
-    let page_name = ctx.page_name.as_deref().map(str::trim).unwrap_or("");
+    let page_name = ctx.page_name.as_deref().unwrap_or("").lines().collect::<Vec<_>>().join(" ");
+    let page_name = page_name.trim();
     let page_id = ctx.page_id.as_deref().map(str::trim).unwrap_or("");
     match (page_name.is_empty(), page_id.is_empty()) {
         (false, false) => out.push_str(&format!("页面：{page_name} ({page_id})\n")),
@@ -6317,8 +6342,9 @@ fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContex
     }
     let count = ctx.selection_count.unwrap_or(ctx.selection.len()).max(ctx.selection.len());
     out.push_str(&format!("选中图层 ({count})："));
-    for node in ctx.selection.iter().take(25) {
-        let name = node.name.trim();
+    for node in ctx.selection.iter().take(MAX_SELECTION_PROMPT_NODES) {
+        let name = node.name.lines().collect::<Vec<_>>().join(" ");
+        let name = name.trim();
         let display_name = if name.is_empty() { "未命名图层" } else { name };
         let node_type = node.node_type.trim();
         let id = node.id.trim();
@@ -6557,32 +6583,62 @@ struct HydratedImageCandidate {
     tool_name: Option<String>,
 }
 
-fn strip_staged_files_prefix(text: &str) -> &str {
-    const PREFIXES: &[&str] = &[
-        "[当前 Figma 选区上下文]\n",
-        "[续改生图线程]\n",
-        "[用户参考图原件]\n",
-        "[用户附件文件]\n",
-    ];
-    let mut rest = text;
-    loop {
-        let mut stripped = false;
-        for prefix in PREFIXES {
-            if let Some(after_prefix) = rest.strip_prefix(prefix) {
-                if let Some(idx) = after_prefix.find("\n\n") {
-                    rest = &after_prefix[idx + 2..];
-                    stripped = true;
-                    break;
-                } else {
-                    return "";
-                }
-            }
+const STAGED_PROMPT_HEADERS: &[&str] = &[
+    SELECTION_PROMPT_HEADER,
+    "[续改生图线程]\n",
+    "[用户参考图原件]\n",
+    "[用户附件文件]\n",
+];
+
+fn split_staged_prompt(mut rest: &str) -> (&str, Option<&str>) {
+    let mut selection = None;
+    while let Some((header, block)) = STAGED_PROMPT_HEADERS
+        .iter()
+        .find_map(|&header| rest.strip_prefix(header).map(|block| (header, block)))
+    {
+        let (body, tail) = block.split_once("\n\n").unwrap_or((block, ""));
+        if header == SELECTION_PROMPT_HEADER && selection.is_none() {
+            selection = Some(body);
         }
-        if !stripped {
-            break;
-        }
+        rest = tail;
     }
-    rest
+    (rest, selection)
+}
+
+fn strip_staged_files_prefix(text: &str) -> &str {
+    split_staged_prompt(text).0
+}
+
+fn hydrated_selection_pills(context: Option<&str>) -> Vec<Value> {
+    let Some(context) = context else {
+        return Vec::new();
+    };
+    let file_key = context.lines().find_map(|line| {
+        line.strip_prefix("文件标识：").or_else(|| {
+            let file = line.strip_prefix("文件：")?;
+            file.rsplit_once(" (")?.1.strip_suffix(')')
+        })
+    });
+    context
+        .lines()
+        .filter_map(|line| {
+            let (label, metadata) = line.strip_prefix("- ")?.rsplit_once(" (")?;
+            let mut fields = metadata.strip_suffix(')')?.split(", ");
+            let _node_type = fields.next()?;
+            let node_id = fields.next()?;
+            let (width, height) = fields.next()?.split_once('x')?;
+            if fields.next().is_some()
+                || !node_id.contains([':', '-'])
+                || !node_id.chars().all(|c| c.is_ascii_digit() || "I:;-".contains(c))
+                || width.parse::<i64>().is_err()
+                || height.parse::<i64>().is_err()
+            {
+                return None;
+            }
+            Some(json!({"nodeId": node_id, "label": label, "fileKey": file_key}))
+        })
+        .take(MAX_SELECTION_PROMPT_NODES)
+        .collect()
 }
 
 fn normalize_fork_text(text: &str) -> String {
@@ -6993,6 +7049,7 @@ enum HydratedEntry {
         user_turn_index: usize,
         text: String,
         images: Vec<Value>,
+        node_pills: Vec<Value>,
     },
     Assistant {
         turn_id: u64,
@@ -7131,11 +7188,13 @@ fn build_hydrated_event_with_tree(
                 let user_turn_index = next_user_turn_index;
                 next_user_turn_index += 1;
                 current_user_turn_index = Some(user_turn_index);
+                let (display_text, selection) = split_staged_prompt(&text);
                 entries.push(HydratedEntry::User {
                     turn_id,
                     user_turn_index,
-                    text: strip_staged_files_prefix(&text).to_string(),
+                    text: display_text.to_string(),
                     images: ui_images,
+                    node_pills: hydrated_selection_pills(selection),
                 });
             }
             "assistant" => {
@@ -7435,14 +7494,19 @@ fn build_hydrated_event_with_tree(
                 user_turn_index,
                 text,
                 images,
+                node_pills,
             } => {
-                out_messages.push(json!({
+                let mut message = json!({
                     "role": "user",
                     "turnId": turn_id,
                     "userTurnIndex": user_turn_index,
                     "text": text,
                     "images": images,
-                }));
+                });
+                if !node_pills.is_empty() {
+                    message["nodePills"] = json!(node_pills);
+                }
+                out_messages.push(message);
             }
             HydratedEntry::Assistant {
                 turn_id,
@@ -12296,6 +12360,27 @@ rl.on('line', line => {
             format_prompt_with_selection_context("原样保留", None),
             "原样保留"
         );
+    }
+
+    #[test]
+    fn pi_selection_prompt_hydrates_thirty_file_scoped_node_pills() {
+        let selection = (1..=30)
+            .map(|i| json!({"id": format!("I12:34;56:{i}"), "name": "Button (small, blue)\nPressed", "type": "FRAME"}))
+            .collect::<Vec<_>>();
+        let ctx = serde_json::from_value(json!({
+            "fileKey": "design123", "fileName": "UI Kit (new)", "selection": selection,
+        })).unwrap();
+        let prompt = format_prompt_with_selection_context("检查图层", Some(&ctx));
+        let raw = format!("[用户附件文件]\n- notes.txt\n\n{prompt}");
+        let hydrated = build_hydrated_event(&mut ChatState::default(), &[json!({
+            "role": "user", "content": raw,
+        })]);
+        assert_eq!(hydrated["messages"][0]["text"], "检查图层");
+        let pills = hydrated["messages"][0]["nodePills"].as_array().unwrap();
+        assert_eq!(pills.len(), 30);
+        assert_eq!(pills[29], json!({
+            "nodeId": "I12:34;56:30", "label": "Button (small, blue) Pressed", "fileKey": "design123",
+        }));
     }
 
     #[test]

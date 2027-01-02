@@ -12,6 +12,8 @@ const ASSET_URL: &str = "http://tauri.localhost/pi-draft.html";
 mod chat;
 #[path = "pi_canvas.rs"]
 mod canvas;
+#[path = "pi_canvas_pick.rs"]
+mod canvas_pick;
 #[path = "pi_artifact.rs"]
 mod artifact;
 #[path = "pi_workspace.rs"]
@@ -43,6 +45,7 @@ struct Placement {
     generation: u64,
     sticky_open: bool,
     coexist: bool,
+    pick: Option<canvas_pick::CanvasPick>,
 }
 
 impl Placement {
@@ -136,6 +139,7 @@ pub fn apply_theme(app: &AppHandle, theme: &serde_json::Value) {
 }
 
 fn hide_inner(app: &AppHandle, id: u32, clear_sticky: bool) {
+    canvas_pick::cancel_for_tab(app, Some(id));
     insert::invalidate(app);
     let Some(state) = app.try_state::<Owner>() else {
         return;
@@ -186,6 +190,7 @@ fn send_indicator_to_tab(app: &AppHandle, id: u32, state: chat::PiIndicatorState
 }
 
 pub fn check_owner(app: &AppHandle) {
+    canvas_pick::cancel_for_tab(app, None);
     let Some(state) = app.try_state::<Owner>() else {
         return;
     };
@@ -194,6 +199,7 @@ pub fn check_owner(app: &AppHandle) {
         (owner.tab, owner.sticky_open)
     };
     if let Some(id) = id.filter(|&id| !crate::tabs::pi_panel_source(app, id)) {
+        chat::clear_selection_source(app);
         if !sticky_open || crate::tabs::active_pi_tab(app).is_none() {
             hide(app, id);
         }
@@ -201,6 +207,7 @@ pub fn check_owner(app: &AppHandle) {
 }
 
 pub fn on_tab_activated(app: &AppHandle) {
+    canvas_pick::cancel_for_tab(app, None);
     let Some(state) = app.try_state::<Owner>() else {
         return;
     };
@@ -225,7 +232,7 @@ pub fn on_tab_activated(app: &AppHandle) {
     if current_owner.is_some_and(|id| id != active_id) {
         state.0.lock().unwrap().set(None);
     }
-    chat::request_selection_refresh(app, false);
+    chat::request_selection_refresh(app, None);
 }
 
 fn maybe_restore_tab(app: &AppHandle, id: u32) {
@@ -291,6 +298,9 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
         || url.port().is_some()
         || url.fragment().is_some()
     {
+        return;
+    }
+    if canvas_pick::signal(app, id, url) {
         return;
     }
     if url.path() == "/hide" && url.query().is_none() {
@@ -408,6 +418,9 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
                 }
             }
         });
+        if owner.pick.as_ref().is_some_and(canvas_pick::CanvasPick::collapsed) {
+            return;
+        }
         if panel.show().is_ok() {
             if open {
                 owner.open_on(id);
@@ -419,9 +432,10 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
             if open {
                 let _ = panel.set_focus();
                 let _ = panel.eval("document.querySelector('textarea')?.focus()");
-                chat::request_selection_refresh(app, open_selection);
+                let lock = if open_selection { crate::tabs::file_key_of(app, id).map(|key| (id, key)) } else { None };
+                chat::request_selection_refresh(app, lock);
             } else if restore {
-                chat::request_selection_refresh(app, false);
+                chat::request_selection_refresh(app, None);
             }
         }
     }

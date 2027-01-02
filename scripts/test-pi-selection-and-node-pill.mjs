@@ -495,6 +495,97 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   assert.equal(panel.selectionChip.hidden, true);
 });
 
+test('cancel and stale picks preserve the pinned base, and only successful send unlocks it', async () => {
+  const env = installDomEnv();
+  const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+  const panel = env.createPanelEnv();
+  mountPiPanel(panel);
+  const a = { id: '1:1', name: 'Pinned', type: 'FRAME' };
+  const b = { id: '1:2', name: 'Live', type: 'FRAME' };
+  const sample = (selection, tabId = 7) => ({ fileKey: 'design', tabId, pageId: '0:1', selection });
+  const live = (...args) => panel.emitHost({ event: 'selection_changed', ...sample(...args) });
+  live([a]);
+  panel.selectionChip.querySelector('[data-role="selection-pin"]').dispatchEvent({ type: 'click' });
+  live([b]);
+  const start = () => {
+    panel.selectionChip.querySelector('[data-role="selection-continue"]').dispatchEvent({ type: 'click' });
+    return panel.posted.at(-1).requestId;
+  };
+  const first = start();
+  panel.emitHost({ event: 'canvas_pick_update', requestId: first, samples: [sample([b])] });
+  panel.emitHost({ event: 'canvas_pick_result', requestId: first, ok: false });
+  assert.match(collectText(panel.selectionChip), /Pinned/);
+  const second = start();
+  panel.emitHost({ event: 'canvas_pick_result', requestId: first, ok: true, samples: [sample([b])] });
+  assert.ok(panel.selectionChip.querySelector('[data-role="selection-finish"]'));
+  live([b], 8);
+  panel.emitHost({ event: 'canvas_pick_result', requestId: second, ok: true, samples: [sample([a])] });
+  assert.equal(panel.selectionChip.querySelector('[data-role="selection-finish"]'), null);
+  assert.match(collectText(panel.selectionChip), /Live/);
+  live([b]);
+  const third = start();
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: `2:${i}`, name: `Layer ${i}` }));
+  panel.emitHost({ event: 'canvas_pick_update', requestId: third, samples: [sample(many)] });
+  panel.emitHost({ event: 'canvas_pick_result', requestId: third, ok: true });
+  assert.match(collectText(panel.selectionChip), /已锁定前 30 个图层/);
+  panel.selectionChip.querySelector('.pi-selection-chip-summary').dispatchEvent({ type: 'click' });
+  const nodes = panel.selectionChip.querySelectorAll('[data-role="selection-layer"]');
+  assert.equal(nodes.length, 30);
+  assert.equal(collectText(nodes[0]), 'Pinned');
+  panel.selectionChip.querySelector('[data-role="selection-remove"]').dispatchEvent({ type: 'click' });
+  panel.typeDraft('优化设计');
+  const submit = async ok => {
+    panel.sendButton.dispatchEvent({ type: 'click' });
+    await flushMicrotasks();
+    const { selectionContext, requestId } = panel.posted.at(-1);
+    assert.equal(selectionContext.selectionCount, 29);
+    assert.equal(selectionContext.selection[0].id, '2:0');
+    panel.emitHost({ event: 'send_result', requestId, ok, disposition: 'started' });
+  };
+  await submit(false);
+  assert.ok(panel.selectionChip.querySelector('[data-role="selection-continue"]'));
+  await submit(true);
+  assert.ok(panel.selectionChip.querySelector('[data-role="selection-pin"]'));
+});
+
+test('Canvas Pick Mode follows native changes on the same page and keeps a deduplicated cross-page set', async () => {
+  const env = installDomEnv();
+  const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+  const panel = env.createPanelEnv();
+  const attachButton = env.doc.createElement('button');
+  env.doc.body.append(attachButton);
+  mountPiPanel({ ...panel, attachButton });
+  const sample = (pageId, selection) => ({ fileKey: 'design', tabId: 7, pageId, selection });
+  const node = (id, name) => ({ id, name, type: 'FRAME', owningInstanceId: '9:99' });
+  const a = node('1:1', 'A');
+  const b = node('1:2', 'B');
+  const c = node('2:3', 'C');
+  panel.emitHost({ event: 'selection_changed', ...sample('0:1', [a]) });
+  attachButton.dispatchEvent({ type: 'click' });
+  env.doc.body.querySelector('.pi-attach-menu').children[1].dispatchEvent({ type: 'click' });
+  const start = panel.posted.find(m => m.cmd === 'start_canvas_pick');
+  assert.equal(start?.tabId, 7);
+  const update = (...samples) => panel.emitHost({ event: 'canvas_pick_update', requestId: start.requestId, samples });
+  update(sample('0:1', [a, b]), sample('0:1', [b]), sample('0:2', [c]));
+  panel.selectionChip.querySelector('[data-role="selection-finish"]').dispatchEvent({ type: 'click' });
+  assert.equal(panel.posted.at(-1).cmd, 'finish_canvas_pick');
+  panel.emitHost({ event: 'canvas_pick_result', requestId: start.requestId, ok: true, samples: [sample('0:1', [b])] });
+  panel.selectionChip.querySelector('.pi-selection-chip-summary').dispatchEvent({ type: 'click' });
+  const names = panel.selectionChip.querySelectorAll('[data-role="selection-layer"]');
+  assert.deepEqual(names.map(collectText), ['B', 'C']);
+  names[1].dispatchEvent({ type: 'click' });
+  assert.equal(panel.posted.at(-1).cmd, 'reveal_node');
+  assert.equal(panel.posted.at(-1).fileKey, 'design');
+  assert.equal(panel.posted.at(-1).nodeId, '2:3');
+  panel.typeDraft('检查这些图层');
+  panel.sendButton.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  const send = panel.posted.at(-1);
+  assert.deepEqual(send.selectionContext.selection.map(n => [n.id, n.pageId, n.owningInstanceId]), [
+    ['1:2', '0:1', '9:99'], ['2:3', '0:2', '9:99'],
+  ]);
+});
+
 test('markdown.js renders figma:// node links as clickable .pi-node-pill buttons with normalized nodeId', async () => {
   installDomEnv();
   const { renderSafeMarkdown } = await import(`../dist/pi-panel/markdown.js?t=${Date.now()}-md`);
@@ -595,6 +686,79 @@ test('thread.js renders .pi-node-pill in tool headers and app.js dispatches reve
     text: '目标图层不在当前文件',
     isError: true,
   });
+});
+
+test('Ctrl+Shift+Backquote in the panel locks a freshly sampled foreground selection and focuses the composer', async () => {
+  const env = installDomEnv();
+  const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+  const panel = env.createPanelEnv();
+  let focused = false;
+  panel.draftInput.focus = () => { focused = true; };
+  mountPiPanel(panel);
+  const foreground = { event: 'selection_changed', tabId: 7, fileKey: 'design', pageId: '0:1' };
+  panel.emitHost({ ...foreground, selection: [{ id: '1:1', name: 'Old' }] });
+  env.doc.dispatchEvent({ type: 'keydown', ctrlKey: true, shiftKey: true, code: 'Backquote', key: '~' });
+  assert.deepEqual(panel.posted.at(-1), { channel: 'pi-chat', cmd: 'lock_canvas_selection', tabId: 7, fileKey: 'design' });
+  assert.equal(focused, true);
+  panel.emitHost({ ...foreground, lock: true, selection: [{ id: '1:2', name: 'Fresh' }] });
+  panel.emitHost({ ...foreground, selection: [{ id: '1:3', name: 'Moved' }] });
+  assert.equal(collectText(panel.selectionChip.querySelector('.pi-selection-chip-summary')), 'Fresh');
+});
+
+test('cross-page picking keeps the first 30 targets and retains the overflow notice on finish', async () => {
+  const env = installDomEnv();
+  const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+  const panel = env.createPanelEnv();
+  const attachButton = env.doc.createElement('button');
+  env.doc.body.append(attachButton);
+  mountPiPanel({ ...panel, attachButton });
+  const firstPage = { tabId: 7, fileKey: 'design', pageId: '0:1', selection: [] };
+  panel.emitHost({ event: 'selection_changed', ...firstPage });
+  attachButton.dispatchEvent({ type: 'click' });
+  env.doc.body.querySelector('.pi-attach-menu').children[1].dispatchEvent({ type: 'click' });
+  const { requestId } = panel.posted.at(-1);
+  const nodes = Array.from({ length: 30 }, (_, index) => ({ id: `1:${index}`, name: `Layer ${index}` }));
+  panel.emitHost({ event: 'canvas_pick_update', requestId, samples: [
+    { ...firstPage, selectionCount: 32, selection: nodes },
+  ] });
+  panel.emitHost({ event: 'canvas_pick_result', requestId, ok: true, samples: [{ ...firstPage, pageId: '0:2' }] });
+  assert.match(collectText(panel.selectionChip.querySelector('.pi-selection-chip-note')), /前 30 个图层.*外层父画框/);
+  panel.typeDraft('设置所选目标');
+  panel.sendButton.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  assert.deepEqual(panel.posted.at(-1).selectionContext.selection.map(node => node.id), nodes.map(node => node.id));
+});
+
+test('selected layers appear as file-scoped Node Pills in live and restored user messages', async () => {
+  const env = installDomEnv();
+  const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+  const panel = env.createPanelEnv();
+  mountPiPanel(panel);
+  panel.emitHost({ event: 'selection_changed', tabId: 7, fileKey: 'design', pageId: '0:1', selection: [
+    { id: 'I12:34;56:78', name: 'New Button', type: 'FRAME' },
+  ] });
+  panel.typeDraft('检查按钮');
+  panel.sendButton.dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  const send = panel.posted.find(m => m.cmd === 'send');
+  panel.emitHost({ event: 'send_result', requestId: send.requestId, ok: true, disposition: 'handled' });
+  const live = panel.viewport.querySelector('.aui-user-message');
+  const pill = live.querySelector('.pi-node-pill');
+  assert.equal(collectText(pill), 'New Button');
+  pill.dispatchEvent({ type: 'click' });
+  assert.equal(panel.posted.at(-1).nodeId, 'I12:34;56:78');
+  assert.equal(panel.posted.at(-1).fileKey, 'design');
+
+  panel.emitHost({ event: 'session_hydrated', sessionId: 'restored', messages: [{
+    role: 'user', text: '检查旧图层', nodePills: [{ nodeId: '4:9', fileKey: 'archived', label: 'Old Button' }],
+  }] });
+  const restored = panel.viewport.querySelector('.aui-user-message');
+  assert.doesNotMatch(collectText(restored), /当前 Figma 选区上下文/);
+  const oldPill = restored.querySelector('.pi-node-pill');
+  assert.equal(collectText(oldPill), 'Old Button');
+  oldPill.dispatchEvent({ type: 'click' });
+  assert.equal(panel.posted.at(-1).fileKey, 'archived');
+  assert.equal(panel.posted.at(-1).nodeId, '4:9');
 });
 
 test('toggle-properties button mounts icon, tracks coexist state, resets on collapse, and exists in HTML/CSS', async () => {

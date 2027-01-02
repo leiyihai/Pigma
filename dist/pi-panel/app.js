@@ -5,6 +5,7 @@ import { normalizeSteps } from './execution-timeline.js';
 import { ContextMenu, ImageCardController } from './image-card.js';
 import { MentionMenu } from './mention-menu.js';
 import { SessionBar } from './session-bar.js';
+import { LIMIT_NOTICE, SelectionChip } from './selection-chip.js';
 import { readBuiltin, SlashMenu } from './slash-menu.js';
 import { WorkspaceBar } from './workspace-bar.js';
 import { StatusBar } from './status-bar.js';
@@ -16,6 +17,14 @@ const CHANNEL = 'pi-chat';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const DRAFT_STORAGE_PREFIX = 'myfigma-pi-draft:';
 const NEW_SESSION_DRAFT_KEY = '__new__';
+
+function sentSelectionPills(context) {
+  return (context?.selection || []).slice(0, 30).map(node => ({
+    nodeId: node.id,
+    label: node.name || '未命名图层',
+    fileKey: context.fileKey,
+  }));
+}
 
 function createDraftStore() {
   const memory = new Map();
@@ -225,36 +234,6 @@ function createTogglePropertiesIcon(doc) {
   return svg;
 }
 
-function normalizeSelectionPayload(data) {
-  const rawItems = Array.isArray(data?.selection) ? data.selection : [];
-  const selection = rawItems
-    .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim())
-    .map(item => ({
-      id: item.id.trim(),
-      name: typeof item.name === 'string' ? item.name.trim() : '',
-      type: typeof item.type === 'string' ? item.type.trim() : '',
-      width: typeof item.width === 'number' && Number.isFinite(item.width) ? item.width : 0,
-      height: typeof item.height === 'number' && Number.isFinite(item.height) ? item.height : 0,
-    }));
-  const selectionCount = typeof data?.selectionCount === 'number' && Number.isFinite(data.selectionCount)
-    ? Math.max(0, Math.floor(data.selectionCount))
-    : selection.length;
-  return {
-    ...(typeof data?.fileKey === 'string' && data.fileKey.trim() ? { fileKey: data.fileKey.trim() } : {}),
-    ...(typeof data?.fileName === 'string' && data.fileName.trim() ? { fileName: data.fileName.trim() } : {}),
-    ...(typeof data?.pageId === 'string' && data.pageId.trim() ? { pageId: data.pageId.trim() } : {}),
-    ...(typeof data?.pageName === 'string' && data.pageName.trim() ? { pageName: data.pageName.trim() } : {}),
-    selectionCount,
-    selection,
-  };
-}
-
-function selectionSignature(ctx) {
-  if (!ctx || !ctx.selectionCount) return '';
-  const ids = (ctx.selection || []).map(item => item.id).join(',');
-  return `${ctx.fileKey || ''}|${ctx.pageId || ''}|${ctx.selectionCount}|${ids}`;
-}
-
 function formatSelectedLayerCount(count) {
   return `${count} 个图层`;
 }
@@ -413,8 +392,10 @@ export function mountPiPanel({
   let pendingImageThread = null;
   let threadChip = null;
   let threadChipText = null;
-  let currentSelection = null;
-  let dismissedSelectionSig = null;
+  const selectionState = new SelectionChip();
+  let attachCanvasItem = null;
+  let closeAttachMenu = () => {};
+  let selectionDetailsOpen = false;
   let pendingSelectionSnapshot = null;
   let renderedSelectionKey = null;
   let updateSelectionSnapshotButton = null;
@@ -542,24 +523,21 @@ export function mountPiPanel({
     }));
   };
 
+  const revealNode = ({ nodeId, fileKey }) => {
+    if (!host || !nodeId) return;
+    const requestId = nextId('reveal');
+    pendingReveals.add(requestId);
+    host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'reveal_node', requestId, nodeId,
+      ...(fileKey ? { fileKey } : {}),
+    }));
+  };
   let imageCards = null;
   const thread = new ThreadViewport(threadRoot, {
     onCopy: copyText,
     onQuoteSelection: text => addQuoteChip(text),
     onOpenExternalUrl: openExternalUrl,
     onExportText: exportText,
-    onRevealNode: ({ nodeId, fileKey }) => {
-      if (!host || !nodeId) return;
-      const requestId = nextId('reveal');
-      pendingReveals.add(requestId);
-      host.postMessage(JSON.stringify({
-        channel: CHANNEL,
-        cmd: 'reveal_node',
-        requestId,
-        nodeId,
-        ...(fileKey ? { fileKey } : {}),
-      }));
-    },
+    onRevealNode: revealNode,
     onRegenerateMessage: ({ userTurnIndex }) => {
       if (isLocked() || !host || typeof userTurnIndex !== 'number') return;
       const originalText = userTurnTexts.get(userTurnIndex) || '';
@@ -738,20 +716,52 @@ export function mountPiPanel({
     renderThreadChip();
   };
 
-  const getActiveSelectionContext = () => {
-    if (!currentSelection || currentSelection.selectionCount <= 0) return null;
-    const sig = selectionSignature(currentSelection);
-    if (!sig || sig === dismissedSelectionSig) return null;
-    return {
-      ...currentSelection,
-      selection: currentSelection.selection.map(item => ({ ...item })),
-    };
+  const getActiveSelectionContext = () => selectionState.context();
+  const refreshSelectionUi = () => {
+    renderSelectionChip();
+    if (attachCanvasItem) attachCanvasItem.disabled = !selectionState.source || selectionState.view().mode === 'picking';
+    welcomeView?.setSelectionContext(getActiveSelectionContext());
+  };
+  const startCanvasPick = () => {
+    const requestId = nextId('canvas');
+    if (!host || !selectionState.start(requestId)) return;
+    refreshSelectionUi();
+    updateControls();
+    host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'start_canvas_pick', requestId, ...selectionState.source }));
+  };
+  const finishCanvasPick = () => {
+    const requestId = selectionState.requestFinish();
+    if (!requestId) return;
+    refreshSelectionUi();
+    host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'finish_canvas_pick', requestId }));
+  };
+  const publishPickCount = () => {
+    const { requestId, context, truncated } = selectionState.view();
+    if (requestId) host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'canvas_pick_count',
+      requestId, count: context.selectionCount, limited: truncated,
+    }));
+  };
+  const sendSelection = context => {
+    selectionState.sent(context);
+    refreshSelectionUi();
+  };
+  const chipAction = (role, label, text, action) => {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'pi-selection-chip-button';
+    button.setAttribute('data-role', role);
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.textContent = text;
+    button.addEventListener('click', action);
+    return button;
   };
 
   const renderSelectionChip = () => {
     if (!resolvedSelectionChip || !doc) return;
-    const active = getActiveSelectionContext();
+    const { context: active, mode, truncated, finishing } = selectionState.view();
     if (!active) {
+      selectionDetailsOpen = false;
       renderedSelectionKey = null;
       updateSelectionSnapshotButton = null;
       resolvedSelectionChip.hidden = true;
@@ -761,8 +771,9 @@ export function mountPiPanel({
 
     const count = active.selectionCount;
     const names = active.selection.map(item => item.name || '未命名图层');
-    const key = JSON.stringify([selectionSignature(active), names]);
+    const key = JSON.stringify([active, mode, truncated, finishing, selectionState.source]);
     if (key === renderedSelectionKey) return;
+    if (mode === 'live') selectionDetailsOpen = false;
     renderedSelectionKey = key;
 
     const row = doc.createElement('div');
@@ -772,7 +783,7 @@ export function mountPiPanel({
     summary.type = 'button';
     summary.className = 'pi-selection-chip-button pi-selection-chip-summary';
     summary.setAttribute('aria-controls', 'pi-selection-details');
-    summary.setAttribute('aria-expanded', 'false');
+    summary.setAttribute('aria-expanded', String(selectionDetailsOpen));
     summary.title = count === 1 && names.length ? names[0] : '查看选中的图层';
     summary.append(createSelectionIcon(doc, 'M2 5.5L8 2l6 3.5L8 9zM2 8.5L8 12l6-3.5M2 11.5L8 15l6-3.5', 'pi-selection-chip-icon'));
     if (count > 1 || names.length === 0) {
@@ -793,15 +804,36 @@ export function mountPiPanel({
     const details = doc.createElement('div');
     details.id = 'pi-selection-details';
     details.className = 'pi-selection-chip-details';
-    details.hidden = true;
+    details.hidden = !selectionDetailsOpen;
     if (names.length) {
       const list = doc.createElement('ol');
       list.className = 'pi-selection-chip-list';
       list.setAttribute('aria-label', '选中的图层');
       list.tabIndex = 0;
-      for (const name of names) {
+      for (const [index, node] of active.selection.entries()) {
+        const name = names[index];
         const item = doc.createElement('li');
-        item.textContent = name;
+        const reveal = chipAction('selection-layer', `在画布中定位：${name}`, '',
+          () => revealNode({ nodeId: node.id, fileKey: active.fileKey }));
+        const path = node.type === 'TEXT' ? 'M3 4h10M8 4v8M6 12h4'
+          : ['COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(node.type) ? 'M8 2l6 6-6 6-6-6z'
+            : 'M3 3h10v10H3z';
+        reveal.append(createSelectionIcon(doc, path), doc.createTextNode(name));
+        if (node.type) reveal.title = [name, node.type, node.pageName].filter(Boolean).join(' · ');
+        item.append(reveal);
+        if (node.isRemoteComponent === true) {
+          const tag = doc.createElement('span');
+          tag.className = 'pi-selection-readonly';
+          tag.textContent = '外部库·只读';
+          item.append(tag);
+        }
+        const remove = chipAction('selection-remove', `移除 ${name}`, '', () => {
+          selectionState.remove(node.id);
+          refreshSelectionUi();
+          publishPickCount();
+        });
+        remove.append(createSelectionIcon(doc, 'M5 5l6 6M11 5l-6 6'));
+        item.append(remove);
         list.append(item);
       }
       details.append(list);
@@ -813,8 +845,9 @@ export function mountPiPanel({
       details.append(note);
     }
     summary.addEventListener('click', () => {
-      details.hidden = !details.hidden;
-      summary.setAttribute('aria-expanded', String(!details.hidden));
+      selectionDetailsOpen = details.hidden;
+      details.hidden = !selectionDetailsOpen;
+      summary.setAttribute('aria-expanded', String(selectionDetailsOpen));
     });
 
     const snapBtn = doc.createElement('button');
@@ -856,14 +889,36 @@ export function mountPiPanel({
     dismissBtn.title = '不附带当前选区';
     dismissBtn.append(createSelectionIcon(doc, 'M5 5l6 6M11 5l-6 6'));
     dismissBtn.addEventListener('click', () => {
-      dismissedSelectionSig = selectionSignature(currentSelection);
-      renderSelectionChip();
-      welcomeView?.setSelectionContext(getActiveSelectionContext());
+      selectionState.dismiss();
+      refreshSelectionUi();
       draftInput.focus();
     });
 
-    row.append(summary, snapBtn, dismissBtn);
+    row.append(summary);
+    if (mode === 'picking') {
+      const finish = chipAction('selection-finish', '完成选择', '✓ 完成', finishCanvasPick);
+      finish.disabled = finishing;
+      row.append(finish);
+    } else {
+      if (selectionState.source && mode === 'live') {
+        row.append(chipAction('selection-pin', '固定当前选区', '📌', () => {
+          selectionState.pin();
+          refreshSelectionUi();
+        }));
+      } else if (mode === 'locked' && selectionState.source) {
+        row.append(chipAction('selection-continue', '继续加选', '+ 继续加选', startCanvasPick));
+      }
+      if (count > 0) row.append(snapBtn);
+      row.append(dismissBtn);
+    }
     resolvedSelectionChip.replaceChildren(row, details);
+    if (truncated) {
+      const notice = doc.createElement('div');
+      notice.className = 'pi-selection-chip-note';
+      notice.setAttribute('role', 'status');
+      notice.textContent = LIMIT_NOTICE;
+      resolvedSelectionChip.append(notice);
+    }
     resolvedSelectionChip.hidden = false;
   };
 
@@ -1281,6 +1336,7 @@ export function mountPiPanel({
   const updateControls = () => {
     const active = busy || sending || stopping;
     const locked = isLocked();
+    const picking = selectionState.view().mode === 'picking';
     const fileCount = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments().length : 0;
     const hasContent = draftApi.getDraftText().trim().length > 0
       || quoteChips.length > 0
@@ -1292,11 +1348,11 @@ export function mountPiPanel({
       const mode = active ? 'queue' : 'send';
       sendButton.dataset.mode = mode;
       if (active) {
-        sendButton.disabled = !hasContent || !canQueueWhileBusy();
+        sendButton.disabled = picking || !hasContent || !canQueueWhileBusy();
         sendButton.setAttribute('aria-label', '加入排队');
         sendButton.setAttribute('title', '加入排队（Enter）');
       } else {
-        sendButton.disabled = locked || !hasContent;
+        sendButton.disabled = picking || locked || !hasContent;
         sendButton.setAttribute('aria-label', '发送');
         sendButton.setAttribute('title', '发送（Enter）');
       }
@@ -1322,7 +1378,7 @@ export function mountPiPanel({
       sendButton.dataset.mode = 'send';
       sendButton.setAttribute('aria-label', '发送');
       sendButton.setAttribute('title', '发送（Enter）');
-      sendButton.disabled = locked || !hasContent;
+      sendButton.disabled = picking || locked || !hasContent;
       if (lastActionMode !== 'send') {
         sendButton.replaceChildren(createSendIcon(doc));
         lastActionMode = 'send';
@@ -1332,7 +1388,7 @@ export function mountPiPanel({
     if (steerButton) {
       const showSteer = Boolean((busy || sending) && !stopping && hasContent);
       steerButton.hidden = !showSteer;
-      steerButton.disabled = !showSteer || !canSteerWhileBusy();
+      steerButton.disabled = picking || !showSteer || !canSteerWhileBusy();
       steerButton.setAttribute('aria-label', '立即转向');
       steerButton.setAttribute('title', '立即转向（Alt+Enter）');
       if (steerButton.children.length === 0 && !steerButton.textContent?.trim()) {
@@ -1348,6 +1404,7 @@ export function mountPiPanel({
     mentionMenu?.setDisabled(!canComposeSlash());
     if (attachButton) {
       attachButton.disabled = !host || !canComposeSlash() || stopping || Boolean(pendingPick);
+      if (attachButton.disabled) closeAttachMenu();
     }
 
     if (newSessionButton) {
@@ -1689,6 +1746,8 @@ export function mountPiPanel({
       text,
       images: encodedImages,
       files: displayFiles,
+      selectionContext,
+      nodePills: sentSelectionPills(selectionContext),
       fromQueue,
       queueEntry: fromQueue ? payload : null,
     };
@@ -1716,7 +1775,7 @@ export function mountPiPanel({
   };
 
   const submit = async () => {
-    if (resetting || switching || pendingWorkspace || pendingSlash || stopping || queueing) return;
+    if (resetting || switching || pendingWorkspace || pendingSlash || stopping || queueing || selectionState.view().mode === 'picking') return;
     const rawText = draftApi.getDraftText();
     const attachments = draftApi.getAttachments();
     const fileAttachments = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments() : [];
@@ -1796,7 +1855,7 @@ export function mountPiPanel({
   };
 
   const submitSteer = async () => {
-    if (!canSteerWhileBusy()) return;
+    if (!canSteerWhileBusy() || selectionState.view().mode === 'picking') return;
     const rawText = draftApi.getDraftText();
     const attachments = draftApi.getAttachments();
     const fileAttachments = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments() : [];
@@ -1833,6 +1892,8 @@ export function mountPiPanel({
       text,
       images: encoded.encodedImages,
       files: encoded.displayFiles,
+      selectionContext,
+      nodePills: sentSelectionPills(selectionContext),
     };
     host.postMessage(JSON.stringify({
       channel: CHANNEL,
@@ -1921,17 +1982,58 @@ export function mountPiPanel({
       host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'hide_panel' }));
     });
   }
-  attachButton?.addEventListener('click', () => {
-    if (!host || !canComposeSlash() || stopping || pendingPick) return;
-    const requestId = nextId('pick');
-    pendingPick = requestId;
-    updateControls();
-    host.postMessage(JSON.stringify({
-      channel: CHANNEL,
-      cmd: 'pick_attachments',
-      requestId,
-    }));
-  });
+  if (attachButton?.parentElement && doc) {
+    const menu = doc.createElement('div');
+    menu.className = 'pi-attach-menu';
+    menu.id = 'pi-attach-options';
+    menu.hidden = true;
+    attachButton.setAttribute('aria-controls', menu.id);
+    attachButton.setAttribute('aria-expanded', 'false');
+    const upload = doc.createElement('button');
+    upload.type = 'button';
+    upload.textContent = '上传图片或文档…';
+    attachCanvasItem = doc.createElement('button');
+    attachCanvasItem.type = 'button';
+    attachCanvasItem.textContent = '从画布选择';
+    attachCanvasItem.disabled = true;
+    attachCanvasItem.addEventListener('click', () => {
+      if (attachCanvasItem.disabled || attachButton.disabled) return;
+      closeAttachMenu();
+      startCanvasPick();
+    });
+    menu.append(upload, attachCanvasItem);
+    attachButton.parentElement.append(menu);
+    closeAttachMenu = () => {
+      menu.hidden = true;
+      attachButton.setAttribute('aria-expanded', 'false');
+    };
+    attachButton.addEventListener('click', () => {
+      if (attachButton.disabled) return;
+      if (menu.hidden) {
+        menu.hidden = false;
+        attachButton.setAttribute('aria-expanded', 'true');
+        upload.focus();
+      } else closeAttachMenu();
+    });
+    upload.addEventListener('click', () => {
+      if (attachButton.disabled) return;
+      closeAttachMenu();
+      const requestId = nextId('pick');
+      pendingPick = requestId;
+      updateControls();
+      host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'pick_attachments', requestId }));
+    });
+    doc.addEventListener('pointerdown', event => {
+      if (!menu.hidden && !menu.contains(event.target) && !attachButton.contains(event.target)) closeAttachMenu();
+    });
+    menu.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeAttachMenu();
+        attachButton.focus();
+      }
+    });
+  }
   if (slashRoot && host) {
     slashMenu = new SlashMenu(draftInput, slashRoot, {
       doc,
@@ -2138,6 +2240,22 @@ export function mountPiPanel({
   });
   if (doc && typeof doc.addEventListener === 'function') {
     doc.addEventListener('keydown', event => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+      const lockKey = event.code === 'Backquote' && event.shiftKey;
+      const picking = selectionState.view().mode === 'picking';
+      const source = selectionState.source;
+      if (!(picking && (lockKey || event.key === 'Enter' && !event.shiftKey) || lockKey && source && host)) return;
+      event.preventDefault?.();
+      event.stopImmediatePropagation?.();
+      if (event.repeat) return;
+      if (picking) {
+        finishCanvasPick();
+      } else {
+        host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'lock_canvas_selection', ...source }));
+        draftInput.focus();
+      }
+    }, true);
+    doc.addEventListener('keydown', event => {
       if (
         !event.defaultPrevented
         && !event.isComposing
@@ -2189,19 +2307,24 @@ export function mountPiPanel({
           applyTheme(data.theme);
           break;
         case 'selection_changed': {
-          const nextSel = normalizeSelectionPayload(data);
-          if (nextSel.selectionCount > 0) {
-            const nextSig = selectionSignature(nextSel);
-            currentSelection = nextSel;
-            if (data.forceShow === true || nextSig !== dismissedSelectionSig) {
-              dismissedSelectionSig = null;
-            }
-          } else {
-            currentSelection = null;
-            dismissedSelectionSig = null;
+          selectionState.update(data);
+          refreshSelectionUi();
+          updateControls();
+          break;
+        }
+        case 'canvas_pick_update': {
+          if (selectionState.sample(data)) {
+            refreshSelectionUi();
+            publishPickCount();
           }
-          renderSelectionChip();
-          welcomeView?.setSelectionContext(getActiveSelectionContext());
+          break;
+        }
+        case 'canvas_pick_result': {
+          if (selectionState.end(data)) {
+            refreshSelectionUi();
+            updateControls();
+            if (data.error) draftApi.setStatus(data.error, true);
+          }
           break;
         }
         case 'selection_snapshot_result': {
@@ -2472,7 +2595,13 @@ export function mountPiPanel({
                   firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
                 }
                 const branchInfo = branches ? (branches[turnIdx] ?? branches[String(turnIdx)] ?? null) : null;
-                thread.appendUserMessage({ text: userText, images: userImages, userTurnIndex: turnIdx, branch: branchInfo });
+                thread.appendUserMessage({
+                  text: userText,
+                  images: userImages,
+                  nodePills: Array.isArray(msg.nodePills) ? msg.nodePills : [],
+                  userTurnIndex: turnIdx,
+                  branch: branchInfo,
+                });
               } else if (msg.role === 'assistant') {
                 const msgId = msg.messageId;
                 const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : hydratedTurnIndex;
@@ -2625,12 +2754,14 @@ export function mountPiPanel({
               currentUserTurnIndex = turnIdx;
               if (data.disposition !== 'handled') thread.beginExecutionRequest(turnIdx);
               else thread.discardPendingExecutionSteps();
+              sendSelection(current.selectionContext);
               userTurnTexts.set(turnIdx, current.text || '');
               if (current.text?.trim()) sentPrompts.push(current.text);
               thread.appendUserMessage({
                 text: current.text,
                 images: current.images,
                 files: current.files || [],
+                nodePills: current.nodePills,
                 userTurnIndex: turnIdx,
               });
               const fallback = current.text?.trim()
@@ -2674,12 +2805,14 @@ export function mountPiPanel({
               const turnIdx = nextUserTurnIndex++;
               currentUserTurnIndex = turnIdx;
               thread.beginExecutionRequest(turnIdx);
+              sendSelection(current.selectionContext);
               userTurnTexts.set(turnIdx, current.text || '');
               if (current.text?.trim()) sentPrompts.push(current.text);
               thread.appendUserMessage({
                 text: current.text,
                 images: current.images,
                 files: current.files || [],
+                nodePills: current.nodePills,
                 userTurnIndex: turnIdx,
               });
               const fallback = current.text?.trim()

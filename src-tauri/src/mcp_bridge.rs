@@ -605,7 +605,7 @@ fn run_inner(
 
 /// Result of `script` in tab `tab`, as JSON, or None if the tab can't run
 /// JavaScript now
-fn eval(app: &AppHandle, tab: u32, script: &str) -> Option<String> {
+pub(crate) fn eval(app: &AppHandle, tab: u32, script: &str) -> Option<String> {
     let webview: Webview = crate::tabs::scriptable(app, tab)?;
     let (send, receive) = mpsc::channel();
     webview
@@ -815,7 +815,7 @@ __PLUGIN_JS__
       try {
         const page = found.currentPage;
         const sel = Array.isArray(page?.selection) ? page.selection : [];
-        const items = sel.slice(0, 25).map((node) => ({
+        const items = sel.slice(0, 30).map((node) => ({
           id: node.id,
           name: node.name,
           type: node.type,

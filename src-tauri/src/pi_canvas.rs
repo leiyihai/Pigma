@@ -369,20 +369,6 @@ fn parse_selection_snapshot(file_key: &str, raw: &Value) -> Result<SelectionSnap
     })
 }
 
-pub(super) fn read_foreground_selection(
-    host: &Arc<dyn FigwrightHost>,
-) -> Result<SelectionSnapshot, String> {
-    let files = host.connected_files();
-    let Some(target) = files.into_iter().find(|f| f.shown) else {
-        return Err("当前没有处于前台的 Figma 设计文件".into());
-    };
-    let mut snapshot = host.read_selection_snapshot(target.tab, &target.file_key)?;
-    if snapshot.file_name.is_empty() {
-        snapshot.file_name = target.name;
-    }
-    Ok(snapshot)
-}
-
 pub(super) fn capture_selection_snapshot(
     host: &Arc<dyn FigwrightHost>,
 ) -> Result<SnapshotImage, String> {

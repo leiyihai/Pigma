@@ -139,6 +139,34 @@
       div[data-pigma-pi-resizer][data-dragging="true"]::after {
         background: var(--color-bg-brand, #0d99ff);
       }
+      [data-pigma-pi-pick-hud] {
+        position: fixed;
+        top: 12px;
+        transform: translateX(-50%);
+        z-index: 2147483001;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 5px 4px 10px;
+        border-radius: 16px;
+        white-space: nowrap;
+        background: var(--color-bg, white);
+        color: var(--color-text, #202020);
+        box-shadow: var(--elevation-300, 0 2px 12px #0003);
+        font: 12px system-ui;
+      }
+      [data-pigma-pi-pick-hud] button {
+        padding: 5px 8px;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+      }
+      [data-pigma-pi-pick-hud] button:hover { background: var(--color-bg-hover, #8882); }
+      [data-pigma-pi-pick-hud] .pigma-pi-pick-finish { background: #0d79db; color: white; }
+      [data-pigma-pi-pick-hud] .pigma-pi-pick-finish:hover { background: #0966bc; }
       [data-pigma-pi-collapsing="true"] {
         transition: transform 200ms cubic-bezier(0.2, 0, 0, 1),
                     opacity 180ms ease,
@@ -520,8 +548,19 @@
     return { left, top, right: left + size, bottom: top + size, width: size, height: size };
   };
 
+  let pick = null;
   const syncResizer = bounds => {
-    if (!open || !bounds) {
+    if (pick && bounds) {
+      const left = leftSidebarRight();
+      const available = Math.max(0, bounds[0] - left);
+      const canvasRight = pick.collapsed ? dragAnchorRight : bounds[0];
+      setStyle(pick.hud, 'left', `${Math.max(135, Math.min(innerWidth - 135, (left + canvasRight) / 2))}px`);
+      if (available !== pick.available) {
+        pick.available = available;
+        signal('pick_layout', [pick.id, available]);
+      }
+    }
+    if (!open || !bounds || pick?.collapsed) {
       setStyle(resizer, 'display', 'none');
       return;
     }
@@ -667,6 +706,83 @@
     openPanel('open_selection', { preserveCoexist: open });
   };
 
+  const stopPick = id => {
+    if (!pick || pick.id !== id) return;
+    const { hud, api, capture } = pick;
+    pick = null;
+    api?.off?.('selectionchange', capture);
+    api?.off?.('currentpagechange', capture);
+    hud.remove();
+    schedule();
+  };
+
+  const startPick = (id, fileKey) => {
+    if (!open || document.hidden || location.pathname.split('/')[2] !== fileKey || !window.__ligmaMcp) {
+      signal('pick_cancel', [id]);
+      return;
+    }
+    if (pick) stopPick(pick.id);
+    const hud = document.createElement('div');
+    hud.setAttribute('data-pigma-pi-pick-hud', '');
+    hud.setAttribute('role', 'group');
+    hud.setAttribute('aria-label', '从画布选择');
+    const label = document.createElement('span');
+    label.textContent = '正在从画布选择（已选 0 项）';
+    const makeAction = (text, action) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = text;
+      btn.addEventListener('click', () => signal(action, [id]));
+      return btn;
+    };
+    const finish = makeAction('✓ 完成选择', 'pick_finish');
+    finish.className = 'pigma-pi-pick-finish';
+    hud.append(label, finish, makeAction('取消', 'pick_cancel'));
+    const api = window.figma;
+    const samples = [];
+    let seen = '';
+    const capture = () => {
+      if (document.hidden || location.pathname.split('/')[2] !== fileKey) return false;
+      const raw = window.__ligmaMcp?.selection(fileKey);
+      if (!raw) return false;
+      if (raw === seen) return true;
+      const snapshot = JSON.parse(raw);
+      if (snapshot.status !== 'ok') return false;
+      seen = raw;
+      // Keep the final native selection of each page visit, in visit order
+      if (samples.at(-1)?.pageId === snapshot.pageId) samples.pop();
+      samples.push(snapshot);
+      return true;
+    };
+    if (!capture()) {
+      signal('pick_cancel', [id]);
+      return;
+    }
+    pick = { id, hud, label, api, capture, samples, collapsed: false };
+    api?.on?.('selectionchange', capture);
+    api?.on?.('currentpagechange', capture);
+    document.body.append(hud);
+    schedule();
+  };
+
+  window.__pigmaPiPickStart = startPick;
+  window.__pigmaPiPickStop = stopPick;
+  window.__pigmaPiPickRead = id => {
+    if (!pick || pick.id !== id || !pick.capture()) return null;
+    return JSON.stringify(pick.samples.splice(0));
+  };
+  window.__pigmaPiPickLayout = (id, collapsed) => {
+    if (pick?.id !== id) return;
+    pick.collapsed = collapsed;
+    schedule();
+  };
+  window.__pigmaPiPickCount = (id, count, limited) => {
+    if (pick?.id !== id) return;
+    const text = `正在从画布选择（已选 ${count} 项）`;
+    if (pick.label.textContent !== text) pick.label.textContent = text;
+    pick.label.title = limited ? '已锁定前 30 个图层，如需整体处理请直接选外层父画框' : '';
+  };
+
   const restore = (opts = {}) => {
     const wantCoexist = typeof opts?.coexist === 'boolean' ? opts.coexist : coexisting;
     if (open) {
@@ -726,9 +842,15 @@
   });
 
   document.addEventListener('keydown', event => {
-    if (event.repeat || !event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!event.ctrlKey || event.altKey || event.metaKey) return;
     const isBackquote = event.code === 'Backquote' || event.key === '`' || event.key === '~';
-    if (!isBackquote) return;
+    if (pick && (isBackquote && event.shiftKey || event.key === 'Enter' && !event.shiftKey)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) signal('pick_finish', [pick.id]);
+      return;
+    }
+    if (event.repeat || !isBackquote) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.shiftKey) {
@@ -793,6 +915,7 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      if (pick) stopPick(pick.id);
       detach({ preserveCoexist: true });
     } else {
       signal('status');

@@ -177,7 +177,7 @@ export function parseFigmaNodeUrl(rawUrl) {
   return null;
 }
 
-function createNodePillNode(label, { nodeId, fileKey }, options = {}) {
+export function createNodePillNode(label, { nodeId, fileKey }, options = {}) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'pi-node-pill';

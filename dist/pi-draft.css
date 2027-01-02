@@ -858,6 +858,13 @@ main {
   word-break: break-word;
 }
 
+.aui-user-node-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
 /* Pi assistant reply: left-aligned, full content width, NO outer bubble */
 .aui-assistant-message {
   display: flex;
@@ -1881,9 +1888,21 @@ main {
   scrollbar-color: var(--border) transparent;
 }
 .pi-selection-chip-list li {
-  padding: 3px 0;
-  overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
+.pi-selection-chip-list { padding-inline-start: 0; }
+.pi-selection-chip-list [data-role="selection-layer"] {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.pi-selection-readonly { color: var(--text-secondary); white-space: nowrap; }
+.pi-selection-chip [data-role="selection-finish"] { color: var(--brand); }
 .pi-selection-chip-note {
   padding: 3px 0;
   color: var(--text-secondary);
@@ -2145,6 +2164,35 @@ main {
   min-width: 0;
   padding-top: 2px;
 }
+
+.pi-attach { position: relative; }
+.pi-attach-menu {
+  position: absolute;
+  z-index: 6;
+  bottom: calc(100% + 6px);
+  left: 0;
+  min-width: max-content;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  box-shadow: 0 4px 16px #0003;
+}
+.pi-attach-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+.pi-attach-menu button:hover:not(:disabled), .pi-attach-menu button:focus-visible {
+  background: var(--hover);
+}
+.pi-attach-menu button:disabled { opacity: .45; }
 
 .pi-attach-btn {
   width: 24px;

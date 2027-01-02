@@ -792,7 +792,7 @@ test('ArrowUp recalls last sent prompt only when draft is empty and resets on ne
   }
 });
 
-test('attach button triggers pick_attachments, appends items, handles cancel silently and surfaces errors', async () => {
+test('attachment menu offers file upload and only enables canvas picking on an editable tab', async () => {
   const env = setupPanelDom();
   const restore = installGlobalShim(env.doc);
   try {
@@ -816,9 +816,19 @@ test('attach button triggers pick_attachments, appends items, handles cancel sil
     });
 
     const picks = () => env.host.sent.filter(m => m.cmd === 'pick_attachments');
+    const openMenu = () => env.attachBtn.dispatchEvent(new FakeEvent('click'));
 
-    // Click -> cancelled silently (no error status)
-    env.attachBtn.dispatchEvent(new FakeEvent('click'));
+    openMenu();
+    assert.equal(picks().length, 0);
+    const menu = env.attachBtn.parentElement.querySelector('.pi-attach-menu');
+    assert.equal(menu.hidden, false);
+    const [upload, canvas] = menu.children;
+    assert.equal(upload.textContent, '上传图片或文档…');
+    assert.equal(canvas.textContent, '从画布选择');
+    assert.equal(canvas.disabled, true);
+    env.host.emit({ channel: 'pi-chat', event: 'selection_changed', tabId: 3, fileKey: 'design', pageId: '0:1', selection: [] });
+    assert.equal(canvas.disabled, false);
+    upload.dispatchEvent(new FakeEvent('click'));
     assert.equal(picks().length, 1);
     env.host.emit({
       channel: 'pi-chat',
@@ -831,8 +841,8 @@ test('attach button triggers pick_attachments, appends items, handles cancel sil
     assert.equal(env.externalAdded.length, 0);
     assert.equal(env.statusHistory.some(s => s.isError), false);
 
-    // Click -> returns items + partial error
-    env.attachBtn.dispatchEvent(new FakeEvent('click'));
+    openMenu();
+    upload.dispatchEvent(new FakeEvent('click'));
     assert.equal(picks().length, 2);
     env.host.emit({
       channel: 'pi-chat',

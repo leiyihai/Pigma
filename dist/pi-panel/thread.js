@@ -8,7 +8,7 @@
 // Zero external dependencies; DOM-only rendering (never uses innerHTML on model output).
 
 import { ExecutionTimeline, isToolPending, mergeToolProgress, readRecordedSteps } from './execution-timeline.js';
-import { normalizeFigmaNodeId, renderSafeMarkdown } from './markdown.js';
+import { createNodePillNode, normalizeFigmaNodeId, renderSafeMarkdown } from './markdown.js';
 export { renderSafeMarkdown };
 
 const BOTTOM_THRESHOLD_PX = 24;
@@ -1797,19 +1797,7 @@ export class ThreadViewport {
       if (match.index > lastIndex) {
         nodes.push(document.createTextNode(rawText.slice(lastIndex, match.index)));
       }
-      const displayLabel = label || nodeId;
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'pi-node-pill';
-      pill.setAttribute('data-node-id', nodeId);
-      pill.textContent = displayLabel;
-      pill.setAttribute('title', `在画布中定位：${displayLabel} (${nodeId})`);
-      pill.addEventListener('click', event => {
-        event?.preventDefault?.();
-        event?.stopPropagation?.();
-        this.onRevealNode?.({ nodeId, fileKey: null, label: displayLabel });
-      });
-      nodes.push(pill);
+      nodes.push(createNodePillNode(label, { nodeId }, { onRevealNode: this.onRevealNode }));
       lastIndex = match.index + match[0].length;
     }
     if (!matched) {
@@ -1822,7 +1810,7 @@ export class ThreadViewport {
     bubble.append(...nodes);
   }
 
-  appendUserMessage({ text = '', images = [], files = [], userTurnIndex = null, branch = null }) {
+  appendUserMessage({ text = '', images = [], files = [], nodePills = [], userTurnIndex = null, branch = null }) {
     const rawText = String(text ?? '');
     const article = document.createElement('article');
     article.className = 'aui-user-message';
@@ -1873,10 +1861,22 @@ export class ThreadViewport {
     }
 
     let bubble = null;
-    if (rawText.length > 0) {
+    const pills = [];
+    for (const node of nodePills) {
+      const nodeId = normalizeFigmaNodeId(node?.nodeId);
+      if (nodeId) pills.push(createNodePillNode(node.label, { nodeId, fileKey: node.fileKey }, { onRevealNode: this.onRevealNode }));
+    }
+    if (rawText.length > 0 || pills.length > 0) {
       bubble = document.createElement('div');
       bubble.className = 'aui-user-message-content';
       this.renderUserBubbleContent(bubble, rawText);
+      if (pills.length > 0) {
+        const list = document.createElement('div');
+        list.className = 'aui-user-node-pills';
+        list.setAttribute('aria-label', '随消息发送的图层');
+        list.append(...pills);
+        bubble.append(list);
+      }
       article.append(bubble);
     }
 
