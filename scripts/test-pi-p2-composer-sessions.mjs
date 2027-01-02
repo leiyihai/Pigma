@@ -403,7 +403,7 @@ async function mountTestPanel(tag) {
   };
 }
 
-test('MentionMenu triggers on @<query>, ignores mid-email, renders 3 categories, and replaces token on keyboard/click', async () => {
+test('Composer @ lists only workspace files and inserts references by keyboard and click', async () => {
   const ctx = await mountTestPanel('mention');
   const { draftInput, mentionRoot, host } = ctx;
 
@@ -427,34 +427,23 @@ test('MentionMenu triggers on @<query>, ignores mid-email, renders 3 categories,
     event: 'mention_targets_result',
     requestId: loadCmd.requestId,
     ok: true,
-    layers: [
-      { id: '10:2', name: 'HeroCard', type: 'FRAME', width: 320, height: 180 },
-      { id: '10:3', name: 'PrimaryButton', type: 'COMPONENT' },
-      { id: '10:4', name: 'HeadingText', type: 'TEXT' },
-    ],
-    files: ['src/App.tsx', 'dist/pi-draft.css'],
+    workspaceSelected: true,
+    layers: [{ id: '10:2', name: 'HeroCard', type: 'FRAME' }],
+    files: ['src/App.tsx', 'docs/design.md'],
   });
 
-  const options = mentionRoot.querySelectorAll('.pi-mention-option');
-  assert.equal(options.length, 6);
-  assert.equal(options[0].dataset.category, 'selection');
-  assert.equal(options[1].dataset.category, 'layer');
-  const frameIcon = options[1].querySelector('.pi-mention-type-icon');
-  assert.ok(frameIcon && frameIcon.querySelector('svg'), 'layer option prepends 12x12 SVG type icon');
-  assert.equal(frameIcon.dataset.layerType, 'FRAME');
-  assert.equal(options[1].querySelector('.pi-mention-badge')?.textContent, 'FRAME');
-  assert.equal(options[1].querySelector('.pi-mention-id')?.textContent, '10:2');
-  assert.equal(options[2].querySelector('.pi-mention-type-icon')?.dataset.layerType, 'COMPONENT');
-  assert.equal(options[3].querySelector('.pi-mention-type-icon')?.dataset.layerType, 'TEXT');
-  assert.equal(options[4].dataset.category, 'file');
+  const options = mentionRoot.querySelectorAll('[role="option"]');
+  assert.deepEqual(options.map(el => el.querySelector('.pi-mention-main').textContent), [
+    'src/App.tsx', 'docs/design.md',
+  ]);
 
-  // ArrowDown to HeroCard and select via Enter (should NOT submit composer)
+  // Enter chooses the highlighted file instead of submitting the composer
   const sentBefore = host.sent.filter(m => m.cmd === 'send').length;
   draftInput.dispatchEvent({ type: 'keydown', key: 'ArrowDown', isTrusted: true });
   assert.equal(options[1].getAttribute('aria-selected'), 'true');
   draftInput.dispatchEvent({ type: 'keydown', key: 'Enter', isTrusted: true });
   assert.equal(mentionRoot.hidden, true);
-  assert.equal(draftInput.value, '请参考 @图层:HeroCard(10:2) ');
+  assert.equal(draftInput.value, '请参考 @文件:docs/design.md ');
   assert.equal(host.sent.filter(m => m.cmd === 'send').length, sentBefore);
 
   // Trigger again and select file via click
@@ -462,18 +451,15 @@ test('MentionMenu triggers on @<query>, ignores mid-email, renders 3 categories,
   draftInput.setSelectionRange(draftInput.value.length, draftInput.value.length);
   draftInput.dispatchEvent({ type: 'input', isComposing: false });
   assert.equal(mentionRoot.hidden, false);
-  const fileOpt = mentionRoot.querySelectorAll('.pi-mention-option').find(el => el.dataset.category === 'file');
-  assert.ok(fileOpt);
-  fileOpt.click();
+  const searchCmd = host.sent.filter(m => m.cmd === 'list_mention_targets').at(-1);
+  assert.equal(searchCmd.query, 'App');
+  host.emit({
+    channel: 'pi-chat', event: 'mention_targets_result', requestId: searchCmd.requestId,
+    ok: true, workspaceSelected: true, files: ['src/App.tsx'],
+  });
+  mentionRoot.querySelector('[role="option"]').click();
   assert.equal(draftInput.value, '检查 @文件:src/App.tsx ');
   assert.equal(mentionRoot.hidden, true);
-
-  // Trigger selection via Tab
-  draftInput.value = '@选区';
-  draftInput.setSelectionRange(draftInput.value.length, draftInput.value.length);
-  draftInput.dispatchEvent({ type: 'input', isComposing: false });
-  draftInput.dispatchEvent({ type: 'keydown', key: 'Tab', isTrusted: true });
-  assert.equal(draftInput.value, '@选区 ');
 
   // Escape closes menu
   draftInput.value = '@';
@@ -482,6 +468,45 @@ test('MentionMenu triggers on @<query>, ignores mid-email, renders 3 categories,
   assert.equal(mentionRoot.hidden, false);
   draftInput.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
   assert.equal(mentionRoot.hidden, true);
+});
+
+test('Composer @ reports missing workspace separately from no matches and keeps the latest result', async () => {
+  const { draftInput, mentionRoot, host } = await mountTestPanel('mention-empty');
+  const search = query => {
+    draftInput.value = `@${query}`;
+    draftInput.setSelectionRange(draftInput.value.length, draftInput.value.length);
+    draftInput.dispatchEvent({ type: 'input', isComposing: false });
+    return host.sent.filter(m => m.cmd === 'list_mention_targets').at(-1);
+  };
+  const respond = (request, workspaceSelected, files = []) => host.emit({
+    channel: 'pi-chat', event: 'mention_targets_result', requestId: request.requestId,
+    ok: true, workspaceSelected, files,
+  });
+  const emptyText = () => mentionRoot.querySelector('.pi-mention-empty')?.textContent;
+
+  respond(search(''), false);
+  assert.equal(emptyText(), '请先选择工作区');
+
+  const previous = search('doc');
+  const current = search('missing');
+  assert.equal(current.query, 'missing');
+  respond(current, true);
+  respond(previous, true, ['docs/design.md']);
+  assert.equal(emptyText(), '没有匹配的工作区文件');
+  assert.equal(mentionRoot.querySelectorAll('[role="option"]').length, 0);
+});
+
+test('A legacy @图层 reference in a restored session reveals its node', async () => {
+  const { doc, host } = await mountTestPanel('legacy-node-pill');
+  host.emit({
+    channel: 'pi-chat', event: 'session_hydrated', sessionId: 'saved-session',
+    messages: [{ role: 'user', text: '请调整 @图层:HeroCard(10-2) 的圆角' }],
+  });
+  const pill = doc.querySelector('button.pi-node-pill');
+  assert.equal(pill?.textContent, 'HeroCard');
+  pill.click();
+  const reveal = host.sent.find(m => m.cmd === 'reveal_node');
+  assert.equal(reveal?.nodeId, '10:2');
 });
 
 test('Quote Chips stack, remove individually, prepend Markdown quotes on send/steer, and clear on send/steer/session change', async () => {
