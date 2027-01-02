@@ -291,6 +291,30 @@ function fileToBase64(file) {
   });
 }
 
+function normalizeSteps(rawSteps) {
+  if (!Array.isArray(rawSteps)) return [];
+  const validStatuses = new Set(['pending', 'in_progress', 'done', 'skipped', 'failed']);
+  const out = [];
+  for (const item of rawSteps) {
+    if (!item || typeof item !== 'object') continue;
+    const title = String(item.title ?? '').trim();
+    if (!title) continue;
+    const status = validStatuses.has(item.status) ? item.status : 'pending';
+    out.push({ title, status });
+  }
+  return out;
+}
+
+function stepSymbol(status) {
+  switch (status) {
+    case 'done': return '✓';
+    case 'in_progress': return '◉';
+    case 'skipped': return '–';
+    case 'failed': return '✕';
+    default: return '○';
+  }
+}
+
 export function mountPiPanel({
   headerRoot = null,
   threadRoot,
@@ -302,6 +326,8 @@ export function mountPiPanel({
   togglePropertiesButton = null,
   collapseButton = null,
   selectionChip = null,
+  stepsBarRoot = null,
+  contextWarningRoot = null,
   attachButton = null,
   draftInput,
   statusRoot = null,
@@ -319,6 +345,12 @@ export function mountPiPanel({
     || null;
   const resolvedSelectionChip = selectionChip
     || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="selection-chip"]')
+    || null;
+  const resolvedStepsBar = stepsBarRoot
+    || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="steps-bar"]')
+    || null;
+  const resolvedContextWarning = contextWarningRoot
+    || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="context-warning"]')
     || null;
 
   let busy = false;
@@ -343,6 +375,10 @@ export function mountPiPanel({
   let currentSelection = null;
   let dismissedSelectionSig = null;
   let pendingSelectionSnapshot = null;
+  let currentSteps = [];
+  let stepsExpanded = false;
+  let lastContextPercent = 0;
+  let contextWarningDismissedSession = null;
   let queueing = false;
   let nextUserTurnIndex = 0;
   let currentUserTurnIndex = null;
@@ -487,6 +523,43 @@ export function mountPiPanel({
         userTurnIndex,
         originalText,
         newText,
+      }));
+    },
+    onAnswerQuestion: ({ dialogId, value, cancelled }) => {
+      if (!host || !dialogId) return;
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'answer_question',
+        dialogId,
+        ...(cancelled ? { cancelled: true } : { value, cancelled: false }),
+      }));
+    },
+    onSwitchBranch: ({ targetLeafId }) => {
+      if (isLocked() || !host || !targetLeafId) return;
+      const requestId = nextId('branch');
+      switching = true;
+      updateControls();
+      draftApi.setStatus('正在切换分支…', false);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'switch_branch',
+        requestId,
+        targetLeafId,
+      }));
+    },
+    onForkToNewSession: ({ userTurnIndex }) => {
+      if (isLocked() || !host || typeof userTurnIndex !== 'number') return;
+      const originalText = userTurnTexts.get(userTurnIndex) || '';
+      const requestId = nextId('fork-session');
+      switching = true;
+      updateControls();
+      draftApi.setStatus('正在另存为新会话…', false);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'fork_to_new_session',
+        requestId,
+        userTurnIndex,
+        text: originalText,
       }));
     },
     onCopyImage: meta => {
@@ -655,6 +728,122 @@ export function mountPiPanel({
     resolvedSelectionChip.hidden = false;
   };
 
+  const renderStepsBar = () => {
+    if (!resolvedStepsBar || !doc) return;
+    if (currentSteps.length === 0) {
+      resolvedStepsBar.hidden = true;
+      resolvedStepsBar.replaceChildren();
+      return;
+    }
+
+    const doneCount = currentSteps.filter(s => s.status === 'done').length;
+    const total = currentSteps.length;
+    const activeStep = currentSteps.find(s => s.status === 'in_progress');
+    const summaryText = activeStep
+      ? `步骤进度 ${doneCount}/${total} · ${activeStep.title}`
+      : `步骤进度 ${doneCount}/${total}`;
+
+    const headerBtn = doc.createElement('button');
+    headerBtn.type = 'button';
+    headerBtn.className = 'pi-steps-header';
+    headerBtn.setAttribute('aria-expanded', String(stepsExpanded));
+
+    const labelEl = doc.createElement('span');
+    labelEl.className = 'pi-steps-header-text';
+    labelEl.textContent = summaryText;
+
+    const chevronEl = doc.createElement('span');
+    chevronEl.className = 'pi-steps-chevron';
+    chevronEl.setAttribute('aria-hidden', 'true');
+    chevronEl.textContent = stepsExpanded ? '▾' : '▸';
+
+    headerBtn.append(labelEl, chevronEl);
+
+    const listEl = doc.createElement('ul');
+    listEl.className = 'pi-steps-list';
+    listEl.hidden = !stepsExpanded;
+    for (const step of currentSteps) {
+      const li = doc.createElement('li');
+      li.className = 'pi-step-item';
+      li.dataset.status = step.status;
+      const icon = doc.createElement('span');
+      icon.className = 'pi-step-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = stepSymbol(step.status);
+      const title = doc.createElement('span');
+      title.className = 'pi-step-title';
+      title.textContent = step.title;
+      li.append(icon, title);
+      listEl.append(li);
+    }
+
+    headerBtn.addEventListener('click', () => {
+      stepsExpanded = !stepsExpanded;
+      headerBtn.setAttribute('aria-expanded', String(stepsExpanded));
+      chevronEl.textContent = stepsExpanded ? '▾' : '▸';
+      listEl.hidden = !stepsExpanded;
+    });
+
+    resolvedStepsBar.replaceChildren(headerBtn, listEl);
+    resolvedStepsBar.hidden = false;
+  };
+
+  const clearStepsBar = () => {
+    currentSteps = [];
+    stepsExpanded = false;
+    renderStepsBar();
+  };
+
+  const renderContextWarning = () => {
+    if (!resolvedContextWarning || !doc) return;
+    const shouldShow = lastContextPercent >= 80 && contextWarningDismissedSession !== currentSessionKey;
+    if (!shouldShow) {
+      resolvedContextWarning.hidden = true;
+      resolvedContextWarning.replaceChildren();
+      return;
+    }
+
+    const pct = Math.round(lastContextPercent);
+    const textEl = doc.createElement('span');
+    textEl.className = 'pi-context-warning-text';
+    textEl.textContent = `上下文使用率 ${pct}%，建议压缩对话`;
+
+    const actionsEl = doc.createElement('div');
+    actionsEl.className = 'pi-context-warning-actions';
+
+    const compactBtn = doc.createElement('button');
+    compactBtn.type = 'button';
+    compactBtn.className = 'pi-context-warning-compact';
+    compactBtn.setAttribute('data-action', 'compact');
+    compactBtn.textContent = '立即压缩';
+    compactBtn.disabled = isLocked() || !host;
+    compactBtn.addEventListener('click', () => {
+      if (isLocked() || !host) return;
+      dispatchPayload({ text: '/compact', encodedImages: [], encodedFiles: [], displayFiles: [] });
+    });
+
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'pi-context-warning-dismiss';
+    dismissBtn.setAttribute('data-action', 'dismiss');
+    dismissBtn.setAttribute('aria-label', '关闭上下文预警');
+    dismissBtn.textContent = '×';
+    dismissBtn.addEventListener('click', () => {
+      contextWarningDismissedSession = currentSessionKey;
+      renderContextWarning();
+    });
+
+    actionsEl.append(compactBtn, dismissBtn);
+    resolvedContextWarning.replaceChildren(textEl, actionsEl);
+    resolvedContextWarning.hidden = false;
+  };
+
+  const resetContextWarning = () => {
+    lastContextPercent = 0;
+    contextWarningDismissedSession = null;
+    renderContextWarning();
+  };
+
   const snapshotImageThread = () => (
     pendingImageThread
       ? {
@@ -790,6 +979,7 @@ export function mountPiPanel({
     pendingForkEditor = null;
     nextUserTurnIndex = 0;
     currentUserTurnIndex = null;
+    clearStepsBar();
     thread.clear();
     setHasMessages(false);
   };
@@ -1027,6 +1217,8 @@ export function mountPiPanel({
         newSessionButton.textContent = resetting ? '新建中…' : '新建会话';
       }
     }
+
+    renderContextWarning();
   };
 
   const workspaceHost = statusRoot?.querySelector?.('[data-role="workspace-btn"]')
@@ -1751,6 +1943,8 @@ export function mountPiPanel({
             resetHistoryNav();
             pendingContinueEdit = null;
             clearPendingImageThread();
+            clearStepsBar();
+            resetContextWarning();
           }
           draftApi.setStatus(data.ok
             ? (data.cancelled ? '已取消选择工作区' : '项目工作区已就绪')
@@ -1762,7 +1956,42 @@ export function mountPiPanel({
           break;
         case 'compact_result':
           finishSlash(data);
+          if (data.ok) {
+            lastContextPercent = 0;
+            renderContextWarning();
+          }
           draftApi.setStatus(data.ok ? '已压缩会话上下文' : (data.error || '压缩上下文失败'), !data.ok);
+          break;
+        case 'compaction_event':
+          setHasMessages(true);
+          thread.appendCompactionDivider({
+            tokensBefore: data.tokensBefore,
+            estimatedTokensAfter: data.estimatedTokensAfter,
+            summary: data.summary,
+            auto: Boolean(data.auto),
+          });
+          lastContextPercent = 0;
+          renderContextWarning();
+          break;
+        case 'steps_updated':
+          currentSteps = normalizeSteps(data.steps);
+          renderStepsBar();
+          break;
+        case 'question_prompt':
+          setHasMessages(true);
+          thread.renderQuestionCard(data.dialogId, data.payload, { messageId: data.messageId ?? null });
+          break;
+        case 'question_answered':
+          thread.resolveQuestionCard(data.dialogId, { cancelled: Boolean(data.cancelled) });
+          break;
+        case 'switch_branch_result':
+          switching = false;
+          if (data.ok) {
+            draftApi.setStatus('已切换分支', false);
+          } else {
+            draftApi.setStatus(data.error || '切换分支失败', true);
+          }
+          updateControls();
           break;
         case 'terminal_dialog_cancelled':
           draftApi.setStatus('此扩展指令需要在终端中使用', true);
@@ -1794,6 +2023,11 @@ export function mountPiPanel({
               }
             }
           }
+          const ctxPercent = data.status?.stats?.contextUsage?.percent;
+          if (typeof ctxPercent === 'number' && Number.isFinite(ctxPercent)) {
+            lastContextPercent = ctxPercent;
+            renderContextWarning();
+          }
           break;
         }
         case 'sessions_list':
@@ -1823,10 +2057,12 @@ export function mountPiPanel({
           break;
         case 'session_hydrated': {
           const nextSessionKey = normalizeSessionKey(data.sessionId);
-          if (nextSessionKey !== currentSessionKey) {
+          const sessionChanged = nextSessionKey !== currentSessionKey;
+          if (sessionChanged) {
             saveCurrentDraft();
             currentSessionKey = nextSessionKey;
             restoreDraftForSession(nextSessionKey);
+            resetContextWarning();
           } else if (draftApi.getDraftText() === '') {
             const saved = draftStore.get(nextSessionKey);
             if (saved) restoreDraftForSession(nextSessionKey);
@@ -1839,12 +2075,20 @@ export function mountPiPanel({
           renderQueue();
           clearConversationUi();
           const messages = Array.isArray(data.messages) ? data.messages : [];
+          const branches = data.branches && typeof data.branches === 'object' ? data.branches : null;
           let firstUserPreview = null;
           let userTurnCounter = 0;
           let hydratedTurnIndex = null;
           for (const msg of messages) {
             if (!msg || typeof msg !== 'object') continue;
-            if (msg.role === 'user') {
+            if (msg.role === 'compaction') {
+              thread.appendCompactionDivider({
+                tokensBefore: msg.tokensBefore,
+                estimatedTokensAfter: msg.estimatedTokensAfter,
+                summary: msg.summary,
+                auto: Boolean(msg.auto),
+              });
+            } else if (msg.role === 'user') {
               const userText = typeof msg.text === 'string' ? msg.text : '';
               const userImages = Array.isArray(msg.images) ? msg.images : [];
               const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : userTurnCounter;
@@ -1855,7 +2099,8 @@ export function mountPiPanel({
               if (!firstUserPreview) {
                 firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
               }
-              thread.appendUserMessage({ text: userText, images: userImages, userTurnIndex: turnIdx });
+              const branchInfo = branches ? (branches[turnIdx] ?? branches[String(turnIdx)] ?? null) : null;
+              thread.appendUserMessage({ text: userText, images: userImages, userTurnIndex: turnIdx, branch: branchInfo });
             } else if (msg.role === 'assistant') {
               const msgId = msg.messageId;
               const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : hydratedTurnIndex;
@@ -1920,20 +2165,24 @@ export function mountPiPanel({
           switching = false;
           if (data.ok) {
             editor?.closeEditor?.();
-            sending = true;
-            pendingSend = {
-              requestId: data.requestId,
-              text: typeof data.text === 'string' ? data.text : '',
-              images: [],
-              files: [],
-              fromQueue: false,
-              preserveDraft: true,
-              queueEntry: null,
-            };
-            draftApi.setStatus(
-              data.action === 'edit_and_resend' ? '正在编辑并重发…' : '正在重新生成…',
-              false,
-            );
+            if (data.action === 'fork_to_new_session') {
+              draftApi.setStatus('已另存为新会话', false);
+            } else {
+              sending = true;
+              pendingSend = {
+                requestId: data.requestId,
+                text: typeof data.text === 'string' ? data.text : '',
+                images: [],
+                files: [],
+                fromQueue: false,
+                preserveDraft: true,
+                queueEntry: null,
+              };
+              draftApi.setStatus(
+                data.action === 'edit_and_resend' ? '正在编辑并重发…' : '正在重新生成…',
+                false,
+              );
+            }
           } else {
             if (data.fallback) {
               editor?.closeEditor?.();
@@ -2097,6 +2346,7 @@ export function mountPiPanel({
             clearPendingImageThread();
             renderQueue();
             clearConversationUi();
+            resetContextWarning();
             sessionBar?.resetForNewSession();
             draftApi.setStatus('已开启新会话，可继续对话。', false);
           } else {
@@ -2322,6 +2572,10 @@ export function mountPiPanel({
           busy = false;
           sending = false;
           stopping = false;
+          if (currentSteps.length > 0) {
+            thread.attachStepsSummary(thread.lastAssistantId(), currentSteps);
+            clearStepsBar();
+          }
           thread.settleAll({ aborted: Boolean(data.aborted) });
           if (!data.terminalDialogCancelled) {
             if (data.aborted) {
@@ -2355,6 +2609,7 @@ export function mountPiPanel({
           pendingSteer = null;
           pendingForkEditor = null;
           pendingContinueEdit = null;
+          clearStepsBar();
           imageCards.resetInteractionState();
           thread.settleAll();
           draftApi.setStatus(data.error || 'Pi 进程已退出。', true);
@@ -2397,6 +2652,8 @@ function init() {
     togglePropertiesButton: document.querySelector('[data-role="toggle-properties"]'),
     collapseButton: document.querySelector('[data-role="collapse-panel"]') || document.querySelector('button[aria-label="收起 Pi 面板"]'),
     selectionChip: document.querySelector('[data-role="selection-chip"]'),
+    stepsBarRoot: document.querySelector('[data-role="steps-bar"]'),
+    contextWarningRoot: document.querySelector('[data-role="context-warning"]'),
     attachButton: document.querySelector('[data-role="attach-btn"]'),
     draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),
     statusRoot: document.querySelector('.pi-status-bar'),

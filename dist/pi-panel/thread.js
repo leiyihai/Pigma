@@ -196,6 +196,43 @@ function normalizeToolKey(name) {
     .replace(/^(?:mcp__figwright__|figwright[:_])/i, '');
 }
 
+const FILE_OPS_TOOLS = new Set(['read', 'write', 'edit', 'grep', 'find', 'ls']);
+const CANVAS_READ_TOOLS = new Set([
+  'ping', 'list_files', 'use_file', 'search_nodes', 'scan_text_nodes', 'scan_nodes_by_types',
+  'scan_components', 'analyze_project', 'component_map', 'token_map', 'icon_map', 'design_diff',
+]);
+const IMAGE_GEN_TOOLS = new Set(['generate_image', 'publish_generated_image']);
+
+export function classifyToolCategory(name) {
+  const key = normalizeToolKey(name);
+  if (!key) return { key: 'other', label: '工具调用' };
+  if (FILE_OPS_TOOLS.has(key)) return { key: 'file_ops', label: '文件操作' };
+  if (key === 'bash') return { key: 'shell', label: '命令执行' };
+  if (IMAGE_GEN_TOOLS.has(key)) return { key: 'image_gen', label: '图像生成' };
+  if (key.startsWith('get_') || CANVAS_READ_TOOLS.has(key)) return { key: 'canvas_read', label: '画布读取' };
+  if (TOOL_LABELS.has(key)) return { key: 'canvas_edit', label: '画布编辑' };
+  return { key: 'other', label: '工具调用' };
+}
+
+function formatCompactTokens(tokens) {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (tokens >= 1000) {
+    const k = tokens / 1000;
+    return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+function stepStatusSymbol(status) {
+  switch (status) {
+    case 'done': return '✓';
+    case 'in_progress': return '◉';
+    case 'skipped': return '–';
+    case 'failed': return '✕';
+    default: return '○';
+  }
+}
+
 export function formatToolLabel(name) {
   const key = normalizeToolKey(name);
   if (!key) return '工具';
@@ -324,11 +361,15 @@ export class ThreadViewport {
     this.onRegenerateMessage = typeof options.onRegenerateMessage === 'function' ? options.onRegenerateMessage : null;
     this.onEditAndResend = typeof options.onEditAndResend === 'function' ? options.onEditAndResend : null;
     this.onRevealNode = typeof options.onRevealNode === 'function' ? options.onRevealNode : null;
+    this.onAnswerQuestion = typeof options.onAnswerQuestion === 'function' ? options.onAnswerQuestion : null;
+    this.onSwitchBranch = typeof options.onSwitchBranch === 'function' ? options.onSwitchBranch : null;
+    this.onForkToNewSession = typeof options.onForkToNewSession === 'function' ? options.onForkToNewSession : null;
     this.pinnedToBottom = true;
     this.disclosurePaused = false;
     this.actionsDisabled = false;
     this.assistantEntries = new Map();
     this.userEntries = new Set();
+    this.questionCards = new Map();
     this.feedbackTimers = new Set();
     this.placeholders = new Map();
     this.pendingMarkdownEntries = new Set();
@@ -712,7 +753,7 @@ export class ThreadViewport {
   }
 
   collapseToolDetails(entry) {
-    if (!entry?.toolDetails || entry.userOpenedTools) return;
+    if (!entry?.toolDetails || entry.userOpenedTools || entry.hasToolError) return;
     entry.suppressToolToggle = true;
     entry.toolDetails.open = false;
     entry.suppressToolToggle = false;
@@ -762,13 +803,20 @@ export class ThreadViewport {
   setActionsDisabled(disabled) {
     this.actionsDisabled = Boolean(disabled);
     for (const entry of this.assistantEntries.values()) {
+      const noTarget = !this.hasForkTarget(entry.userTurnIndex);
       if (entry.regenBtn) {
-        entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+        entry.regenBtn.disabled = this.actionsDisabled || noTarget;
+      }
+      if (entry.forkSessionBtn) {
+        entry.forkSessionBtn.disabled = this.actionsDisabled || noTarget;
       }
     }
     for (const rec of this.userEntries) {
       if (rec.editBtn) {
         rec.editBtn.disabled = this.actionsDisabled || !this.hasForkTarget(rec.userTurnIndex);
+      }
+      if (rec.branchPager) {
+        rec.branchPager.syncDisabled();
       }
       if (rec.editor) {
         const hasText = Boolean(rec.editor.textarea.value.trim());
@@ -864,7 +912,7 @@ export class ThreadViewport {
     textarea.setSelectionRange?.(textarea.value.length, textarea.value.length);
   }
 
-  appendUserMessage({ text = '', images = [], files = [], userTurnIndex = null }) {
+  appendUserMessage({ text = '', images = [], files = [], userTurnIndex = null, branch = null }) {
     const rawText = String(text ?? '');
     const article = document.createElement('article');
     article.className = 'aui-user-message';
@@ -925,6 +973,59 @@ export class ThreadViewport {
     const actionsBar = document.createElement('div');
     actionsBar.className = 'aui-message-actions aui-user-actions';
     actionsBar.setAttribute('aria-label', '用户消息操作');
+
+    let branchPager = null;
+    if (branch && typeof branch.total === 'number' && branch.total > 1 && Array.isArray(branch.siblingLeafIds)) {
+      const total = Math.max(2, Math.floor(branch.total));
+      const safeIndex = Math.max(0, Math.min(total - 1, Number(branch.index) || 0));
+      const siblingLeafIds = branch.siblingLeafIds;
+      const pagerEl = document.createElement('div');
+      pagerEl.className = 'aui-branch-pager';
+      pagerEl.setAttribute('aria-label', '对话分支切换');
+
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'aui-branch-btn aui-branch-prev';
+      prevBtn.setAttribute('data-action', 'branch-prev');
+      prevBtn.setAttribute('aria-label', '上一分支');
+      prevBtn.textContent = '<';
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'aui-branch-indicator';
+      labelEl.textContent = `${safeIndex + 1}/${total}`;
+
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'aui-branch-btn aui-branch-next';
+      nextBtn.setAttribute('data-action', 'branch-next');
+      nextBtn.setAttribute('aria-label', '下一分支');
+      nextBtn.textContent = '>';
+
+      const syncDisabled = () => {
+        prevBtn.disabled = this.actionsDisabled || safeIndex <= 0 || !siblingLeafIds[safeIndex - 1];
+        nextBtn.disabled = this.actionsDisabled || safeIndex >= total - 1 || !siblingLeafIds[safeIndex + 1];
+      };
+      syncDisabled();
+
+      prevBtn.addEventListener('click', () => {
+        const targetIdx = safeIndex - 1;
+        const targetLeafId = siblingLeafIds[targetIdx];
+        if (this.actionsDisabled || targetIdx < 0 || !targetLeafId) return;
+        this.onSwitchBranch?.({ userTurnIndex, targetLeafId, nextIndex: targetIdx, direction: 'prev' });
+      });
+      nextBtn.addEventListener('click', () => {
+        const targetIdx = safeIndex + 1;
+        const targetLeafId = siblingLeafIds[targetIdx];
+        if (this.actionsDisabled || targetIdx >= total || !targetLeafId) return;
+        this.onSwitchBranch?.({ userTurnIndex, targetLeafId, nextIndex: targetIdx, direction: 'next' });
+      });
+
+      pagerEl.append(prevBtn, labelEl, nextBtn);
+      actionsBar.append(pagerEl);
+      article.dataset.hasBranches = 'true';
+      branchPager = { el: pagerEl, prevBtn, nextBtn, labelEl, syncDisabled };
+    }
+
     const copyBtn = this.createActionButton('复制', 'copy-user', '复制这条消息');
     copyBtn.disabled = !rawText;
     const editBtn = this.createActionButton('编辑并重发', 'edit-user', '编辑并重新发送');
@@ -936,6 +1037,7 @@ export class ThreadViewport {
       article,
       bubble,
       actionsBar,
+      branchPager,
       copyBtn,
       editBtn,
       text: rawText,
@@ -959,6 +1061,9 @@ export class ThreadViewport {
         existing.userTurnIndex = options.userTurnIndex;
         if (existing.regenBtn) {
           existing.regenBtn.disabled = this.actionsDisabled;
+        }
+        if (existing.forkSessionBtn) {
+          existing.forkSessionBtn.disabled = this.actionsDisabled;
         }
       }
       return existing;
@@ -1011,8 +1116,16 @@ export class ThreadViewport {
     toolDetails.append(toolSummary, toolList);
     toolGroup.append(toolDetails);
 
+    const stepsSlot = document.createElement('div');
+    stepsSlot.className = 'aui-assistant-steps';
+    stepsSlot.hidden = true;
+
     const content = document.createElement('div');
     content.className = 'aui-assistant-content';
+
+    const questionSlot = document.createElement('div');
+    questionSlot.className = 'aui-assistant-questions';
+    questionSlot.hidden = true;
 
     const imagesWrap = document.createElement('div');
     imagesWrap.className = 'aui-assistant-images';
@@ -1042,11 +1155,13 @@ export class ThreadViewport {
     actionsBar.hidden = true;
     const copyFullBtn = this.createActionButton('复制全文', 'copy-assistant', '复制回复全文');
     const regenBtn = this.createActionButton('重新生成', 'regenerate', '从该轮分叉并重新生成');
+    const forkSessionBtn = this.createActionButton('另存为新会话', 'fork-session', '从该轮另存为新会话');
     const userTurnIndex = this.hasForkTarget(options.userTurnIndex) ? options.userTurnIndex : null;
     regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
-    actionsBar.append(copyFullBtn, regenBtn);
+    forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
+    actionsBar.append(copyFullBtn, regenBtn, forkSessionBtn);
 
-    article.append(focusLine, reasoningGroup, toolGroup, content, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox, actionsBar);
+    article.append(focusLine, reasoningGroup, toolGroup, stepsSlot, content, questionSlot, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox, actionsBar);
     this.viewport.append(article);
 
     const entry = {
@@ -1063,7 +1178,10 @@ export class ThreadViewport {
       toolDetails,
       toolSummary,
       toolList,
+      stepsSlot,
+      questionSlot,
       userOpenedTools: false,
+      hasToolError: false,
       suppressToolToggle: false,
       content,
       imagesWrap,
@@ -1074,6 +1192,7 @@ export class ThreadViewport {
       actionsBar,
       copyFullBtn,
       regenBtn,
+      forkSessionBtn,
       userTurnIndex,
       text: '',
       thinking: '',
@@ -1083,6 +1202,13 @@ export class ThreadViewport {
     regenBtn.addEventListener('click', () => {
       if (this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex)) return;
       this.onRegenerateMessage?.({
+        userTurnIndex: entry.userTurnIndex,
+        messageId: entry.key,
+      });
+    });
+    forkSessionBtn.addEventListener('click', () => {
+      if (this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex)) return;
+      this.onForkToNewSession?.({
         userTurnIndex: entry.userTurnIndex,
         messageId: entry.key,
       });
@@ -1120,6 +1246,43 @@ export class ThreadViewport {
     this.scrollToBottom();
   }
 
+  syncToolDisclosure(tool) {
+    const hasPayload = tool.hasArgs || tool.hasDetail;
+    tool.detailToggle.hidden = !hasPayload;
+    tool.detailToggle.setAttribute('aria-expanded', String(tool.detailExpanded));
+    tool.detailToggle.textContent = tool.detailExpanded ? '收起明细' : '明细';
+    tool.argsBox.hidden = !(tool.detailExpanded && tool.hasArgs);
+    tool.output.hidden = !(tool.detailExpanded && tool.hasDetail);
+  }
+
+  refreshToolCategoryGroups(entry) {
+    const list = [...entry.tools.values()];
+    let i = 0;
+    let lastRun = null;
+    while (i < list.length) {
+      const cat = list[i].category;
+      let j = i + 1;
+      while (j < list.length && list[j].category.key === cat.key) j += 1;
+      const runLen = j - i;
+      for (let k = i; k < j; k++) {
+        const item = list[k];
+        item.li.dataset.category = cat.key;
+        if (k === i && runLen >= 2) {
+          item.groupBadge.textContent = `${cat.label} ×${runLen}`;
+          item.groupBadge.hidden = false;
+          item.li.dataset.groupCount = String(runLen);
+        } else {
+          item.groupBadge.textContent = '';
+          item.groupBadge.hidden = true;
+          delete item.li.dataset.groupCount;
+        }
+      }
+      lastRun = { cat, runLen };
+      i = j;
+    }
+    return lastRun;
+  }
+
   upsertToolEvent(messageId, { id, name, status, args, detail, durationMs, isError, stage, stageStatus }) {
     const entry = this.ensureAssistantMessage(messageId ?? this.lastAssistantId() ?? 'tool');
     const toolKey = id || name || `tool-${entry.tools.size + 1}`;
@@ -1130,12 +1293,21 @@ export class ThreadViewport {
       li.className = 'aui-tool-item';
       const title = document.createElement('div');
       title.className = 'aui-tool-title';
+      const groupBadge = document.createElement('span');
+      groupBadge.className = 'aui-tool-group-badge';
+      groupBadge.hidden = true;
       const titleText = document.createElement('span');
       titleText.className = 'aui-tool-title-text';
       const nodePills = document.createElement('span');
       nodePills.className = 'aui-tool-node-pills';
       nodePills.hidden = true;
-      title.append(titleText, nodePills);
+      const detailToggle = document.createElement('button');
+      detailToggle.type = 'button';
+      detailToggle.className = 'aui-tool-detail-toggle';
+      detailToggle.setAttribute('aria-expanded', 'false');
+      detailToggle.textContent = '明细';
+      detailToggle.hidden = true;
+      title.append(groupBadge, titleText, nodePills, detailToggle);
       const argsBox = document.createElement('pre');
       argsBox.className = 'aui-tool-args';
       argsBox.hidden = true;
@@ -1147,21 +1319,36 @@ export class ThreadViewport {
       tool = {
         li,
         title,
+        groupBadge,
         titleText,
         nodePills,
         nodeIdsKey: '',
+        detailToggle,
         argsBox,
         output,
         name: name || '工具',
+        category: classifyToolCategory(name || '工具'),
         status: status || '运行中',
         isError: false,
+        hasArgs: false,
+        hasDetail: false,
+        detailExpanded: false,
         startedAt: now,
         durationMs: null,
       };
+      detailToggle.addEventListener('click', event => {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        tool.detailExpanded = !tool.detailExpanded;
+        this.syncToolDisclosure(tool);
+      });
       entry.tools.set(toolKey, tool);
     }
 
-    if (name) tool.name = name;
+    if (name) {
+      tool.name = name;
+      tool.category = classifyToolCategory(name);
+    }
     if (status) tool.status = status;
     if (typeof isError === 'boolean') tool.isError = isError;
     if (typeof durationMs === 'number' && Number.isFinite(durationMs)) {
@@ -1203,18 +1390,31 @@ export class ThreadViewport {
 
     if (typeof args === 'string' && args.trim()) {
       tool.argsBox.textContent = `参数：${truncateSafeText(args, MAX_TOOL_ARGS_CHARS)}`;
-      tool.argsBox.hidden = false;
+      tool.hasArgs = true;
     }
     if (typeof detail === 'string' && detail.trim()) {
       tool.output.textContent = truncateSafeText(detail, MAX_TOOL_DETAIL_CHARS);
-      tool.output.hidden = false;
+      tool.hasDetail = true;
     }
+
+    if (tool.isError) {
+      tool.detailExpanded = true;
+      entry.hasToolError = true;
+      entry.suppressToolToggle = true;
+      entry.toolDetails.open = true;
+      entry.suppressToolToggle = false;
+    }
+    this.syncToolDisclosure(tool);
+    const lastRun = this.refreshToolCategoryGroups(entry);
 
     entry.toolGroup.hidden = false;
     const count = entry.tools.size;
-    entry.toolSummary.textContent = count > 1
-      ? `${label} · ${statusLabel}（共 ${count} 项）`
-      : `${label} · ${statusLabel}`;
+    if (count > 1) {
+      const groupPrefix = lastRun && lastRun.runLen >= 2 ? `${lastRun.cat.label} ×${lastRun.runLen} · ` : '';
+      entry.toolSummary.textContent = `${groupPrefix}${label} · ${statusLabel}（共 ${count} 项）`;
+    } else {
+      entry.toolSummary.textContent = `${label} · ${statusLabel}`;
+    }
 
     if (tool.status === '准备执行' || tool.status === '运行中') {
       this.setFocusText(entry, formatToolFocusAction(tool.name, stageStatus, stage));
@@ -1222,6 +1422,314 @@ export class ThreadViewport {
       this.setFocusText(entry, '正在整理回复…');
     }
     this.scrollToBottom();
+  }
+
+  attachStepsSummary(messageId, steps) {
+    if (!Array.isArray(steps) || steps.length === 0) return null;
+    const targetId = messageId ?? this.lastAssistantId();
+    if (!targetId) return null;
+    const entry = this.assistantEntries.get(String(targetId));
+    if (!entry) return null;
+
+    const doneCount = steps.filter(s => s.status === 'done').length;
+    const details = document.createElement('details');
+    details.className = 'aui-steps-summary-badge';
+    details.open = false;
+
+    const summary = document.createElement('summary');
+    summary.className = 'aui-steps-summary-toggle';
+    summary.textContent = `已完成 ${doneCount}/${steps.length} 步`;
+
+    const list = document.createElement('ul');
+    list.className = 'pi-steps-list';
+    for (const step of steps) {
+      const li = document.createElement('li');
+      li.className = 'pi-step-item';
+      li.dataset.status = step.status || 'pending';
+      const icon = document.createElement('span');
+      icon.className = 'pi-step-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = stepStatusSymbol(step.status);
+      const text = document.createElement('span');
+      text.className = 'pi-step-title';
+      text.textContent = String(step.title || '');
+      li.append(icon, text);
+      list.append(li);
+    }
+
+    details.append(summary, list);
+    entry.stepsSlot.replaceChildren(details);
+    entry.stepsSlot.hidden = false;
+    this.scrollToBottom();
+    return details;
+  }
+
+  renderQuestionCard(dialogId, payload = {}, { messageId = null } = {}) {
+    const id = String(dialogId ?? '').trim();
+    if (!id) return null;
+    if (this.questionCards.has(id)) {
+      return this.questionCards.get(id).card;
+    }
+
+    const kind = payload?.kind === 'confirm_destructive' ? 'confirm_destructive' : 'ask_question';
+    const card = document.createElement('section');
+    card.className = 'pi-question-card';
+    card.setAttribute('data-dialog-id', id);
+    card.setAttribute('data-kind', kind);
+    card.setAttribute('data-state', 'open');
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', kind === 'confirm_destructive' ? '危险操作确认' : '需要你确认');
+
+    const header = document.createElement('div');
+    header.className = 'pi-question-header';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'pi-question-title';
+    if (kind === 'confirm_destructive') {
+      const fallbackTitle = payload?.tool
+        ? `危险操作确认 · ${formatToolLabel(payload.tool)}`
+        : '危险操作确认';
+      titleEl.textContent = stripTrailingPeriod(payload?.title) || fallbackTitle;
+    } else {
+      titleEl.textContent = stripTrailingPeriod(payload?.title) || '请确认以下问题';
+    }
+    header.append(titleEl);
+
+    const body = document.createElement('div');
+    body.className = 'pi-question-body';
+    const actions = document.createElement('div');
+    actions.className = 'pi-question-actions';
+    const resultEl = document.createElement('div');
+    resultEl.className = 'pi-question-result';
+    resultEl.hidden = true;
+
+    const record = { id, kind, card, body, actions, resultEl, resolved: false };
+
+    const lockCard = (cancelled, summaryText) => {
+      if (record.resolved) return;
+      record.resolved = true;
+      card.setAttribute('data-state', cancelled ? 'cancelled' : 'answered');
+      for (const el of card.querySelectorAll('button, input, textarea')) {
+        el.disabled = true;
+      }
+      body.hidden = true;
+      actions.hidden = true;
+      resultEl.textContent = stripTrailingPeriod(summaryText) || (cancelled ? '已取消' : '已提交回答');
+      resultEl.hidden = false;
+    };
+    record.lock = lockCard;
+
+    if (kind === 'confirm_destructive') {
+      const summaryText = String(payload?.summary || payload?.message || '').trim();
+      if (summaryText) {
+        const summaryEl = document.createElement('p');
+        summaryEl.className = 'pi-question-summary';
+        summaryEl.textContent = summaryText;
+        body.append(summaryEl);
+      }
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'pi-question-btn pi-question-confirm';
+      confirmBtn.setAttribute('data-action', 'confirm');
+      confirmBtn.textContent = '确认执行';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'pi-question-btn pi-question-cancel';
+      cancelBtn.setAttribute('data-action', 'cancel');
+      cancelBtn.textContent = '取消';
+
+      confirmBtn.addEventListener('click', () => {
+        if (record.resolved) return;
+        const value = JSON.stringify({ confirmed: true, answer: '确认执行' });
+        lockCard(false, '已确认执行');
+        this.onAnswerQuestion?.({ dialogId: id, value, cancelled: false });
+      });
+      cancelBtn.addEventListener('click', () => {
+        if (record.resolved) return;
+        lockCard(true, '已取消操作');
+        this.onAnswerQuestion?.({ dialogId: id, cancelled: true });
+      });
+
+      actions.append(cancelBtn, confirmBtn);
+    } else {
+      const rawQuestions = Array.isArray(payload?.questions) && payload.questions.length > 0
+        ? payload.questions
+        : [{
+            question: String(payload?.message || payload?.summary || payload?.title || '请选择一项'),
+            options: Array.isArray(payload?.options) ? payload.options : [],
+            isMultiSelect: Boolean(payload?.isMultiSelect),
+          }];
+
+      const questionStates = [];
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'button';
+      submitBtn.className = 'pi-question-btn pi-question-submit';
+      submitBtn.setAttribute('data-action', 'submit');
+      submitBtn.textContent = '提交回答';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'pi-question-btn pi-question-cancel';
+      cancelBtn.setAttribute('data-action', 'cancel');
+      cancelBtn.textContent = '取消';
+
+      const syncSubmitDisabled = () => {
+        const hasAnyInput = questionStates.some(st => st.selected.size > 0 || st.noteInput.value.trim().length > 0);
+        submitBtn.disabled = !hasAnyInput;
+      };
+
+      for (const q of rawQuestions) {
+        const block = document.createElement('div');
+        block.className = 'pi-question-block';
+        const promptEl = document.createElement('div');
+        promptEl.className = 'pi-question-prompt';
+        promptEl.textContent = String(q?.question || '');
+        if (promptEl.textContent) block.append(promptEl);
+
+        const isMulti = Boolean(q?.isMultiSelect);
+        const selected = new Set();
+        const buttons = [];
+        const options = Array.isArray(q?.options) ? q.options : [];
+        if (options.length > 0) {
+          const optWrap = document.createElement('div');
+          optWrap.className = 'pi-question-options';
+          optWrap.dataset.multi = isMulti ? 'true' : 'false';
+          for (const opt of options) {
+            const optLabel = typeof opt === 'string' ? opt : String(opt?.label ?? opt?.value ?? '');
+            const optValue = typeof opt === 'string' ? opt : String(opt?.value ?? opt?.label ?? '');
+            if (!optLabel && !optValue) continue;
+            const pill = document.createElement('button');
+            pill.type = 'button';
+            pill.className = 'pi-question-pill';
+            pill.setAttribute('aria-pressed', 'false');
+            pill.setAttribute('data-value', optValue);
+            pill.textContent = optLabel || optValue;
+            pill.addEventListener('click', () => {
+              if (record.resolved) return;
+              if (isMulti) {
+                if (selected.has(optValue)) {
+                  selected.delete(optValue);
+                  pill.setAttribute('aria-pressed', 'false');
+                } else {
+                  selected.add(optValue);
+                  pill.setAttribute('aria-pressed', 'true');
+                }
+              } else {
+                const already = selected.has(optValue);
+                selected.clear();
+                for (const b of buttons) b.setAttribute('aria-pressed', 'false');
+                if (!already) {
+                  selected.add(optValue);
+                  pill.setAttribute('aria-pressed', 'true');
+                }
+              }
+              syncSubmitDisabled();
+            });
+            buttons.push(pill);
+            optWrap.append(pill);
+          }
+          block.append(optWrap);
+        }
+
+        const noteInput = document.createElement('input');
+        noteInput.type = 'text';
+        noteInput.className = 'pi-question-note';
+        noteInput.placeholder = '补充说明（可选）';
+        noteInput.setAttribute('aria-label', '补充说明');
+        noteInput.addEventListener('input', syncSubmitDisabled);
+        block.append(noteInput);
+
+        questionStates.push({
+          question: String(q?.question || ''),
+          isMultiSelect: isMulti,
+          selected,
+          noteInput,
+        });
+        body.append(block);
+      }
+
+      syncSubmitDisabled();
+
+      submitBtn.addEventListener('click', () => {
+        if (record.resolved || submitBtn.disabled) return;
+        const answers = questionStates.map(st => {
+          const picked = [...st.selected];
+          const note = st.noteInput.value.trim();
+          return {
+            question: st.question,
+            selected: picked,
+            ...(note ? { note } : {}),
+          };
+        });
+        const summaryParts = answers
+          .map(a => [...a.selected, ...(a.note ? [a.note] : [])].join('、'))
+          .filter(Boolean);
+        const summaryText = summaryParts.length > 0 ? `已回答：${summaryParts.join('；')}` : '已提交回答';
+        lockCard(false, summaryText);
+        this.onAnswerQuestion?.({
+          dialogId: id,
+          value: JSON.stringify({ answers }),
+          cancelled: false,
+        });
+      });
+
+      cancelBtn.addEventListener('click', () => {
+        if (record.resolved) return;
+        lockCard(true, '已取消回答');
+        this.onAnswerQuestion?.({ dialogId: id, cancelled: true });
+      });
+
+      actions.append(cancelBtn, submitBtn);
+    }
+
+    card.append(header, body, actions, resultEl);
+    this.questionCards.set(id, record);
+
+    const targetId = messageId ?? this.lastAssistantId();
+    const entry = targetId ? this.assistantEntries.get(String(targetId)) : null;
+    if (entry) {
+      entry.questionSlot.append(card);
+      entry.questionSlot.hidden = false;
+    } else {
+      this.viewport.append(card);
+    }
+    this.scrollToBottom();
+    return card;
+  }
+
+  resolveQuestionCard(dialogId, { cancelled = false, summaryText = '' } = {}) {
+    const record = this.questionCards.get(String(dialogId ?? '').trim());
+    if (!record) return false;
+    record.lock(Boolean(cancelled), summaryText);
+    return true;
+  }
+
+  appendCompactionDivider({ tokensBefore = null, estimatedTokensAfter = null, summary = '', auto = false } = {}) {
+    const details = document.createElement('details');
+    details.className = 'aui-compaction-divider';
+    details.dataset.auto = auto ? 'true' : 'false';
+
+    const summaryEl = document.createElement('summary');
+    summaryEl.className = 'aui-compaction-summary';
+    const beforeStr = formatCompactTokens(tokensBefore);
+    const afterStr = formatCompactTokens(estimatedTokensAfter);
+    if (beforeStr && afterStr) {
+      summaryEl.textContent = `上下文已压缩 · ${beforeStr} → ${afterStr} tokens`;
+    } else if (beforeStr) {
+      summaryEl.textContent = `上下文已压缩 · ${beforeStr} tokens`;
+    } else {
+      summaryEl.textContent = '上下文已压缩';
+    }
+
+    const body = document.createElement('div');
+    body.className = 'aui-compaction-body';
+    body.textContent = String(summary ?? '').trim() || '历史对话已压缩为摘要';
+
+    details.append(summaryEl, body);
+    this.viewport.append(details);
+    this.scrollToBottom();
+    return details;
   }
 
   startImagePlaceholder(messageId, { id, turnId = null, aspectRatio = '1:1', stage = 'connecting', status = '', container = null } = {}) {
@@ -1413,6 +1921,9 @@ export class ThreadViewport {
     entry.streamingIndicator.hidden = true;
     entry.copyFullBtn.disabled = !entry.text;
     entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+    if (entry.forkSessionBtn) {
+      entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+    }
     entry.actionsBar.hidden = false;
     this.scrollToBottom();
   }
@@ -1428,10 +1939,20 @@ export class ThreadViewport {
       this.collapseToolDetails(entry);
       entry.copyFullBtn.disabled = !entry.text;
       entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+      if (entry.forkSessionBtn) {
+        entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+      }
       entry.actionsBar.hidden = false;
       if (aborted && wasStreaming) {
         entry.article.dataset.aborted = 'true';
         entry.abortedNote.hidden = false;
+      }
+    }
+    if (aborted) {
+      for (const rec of this.questionCards.values()) {
+        if (!rec.resolved) {
+          rec.lock(true, '已取消（任务已停止）');
+        }
       }
     }
     this.settleImagePlaceholder({
@@ -1460,6 +1981,7 @@ export class ThreadViewport {
       this.stopPlaceholderTimer(rec);
     }
     this.placeholders.clear();
+    this.questionCards.clear();
     for (const timer of this.feedbackTimers) {
       clearTimeout(timer);
     }
