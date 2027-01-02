@@ -18,6 +18,28 @@ _Avoid_: Inspector bar, right sidebar
 Pigma's built-in left-sidebar launcher where the user manually pins frequently used development and saved Figma plugins.
 _Avoid_: Plugin rail, ExBar
 
+### Pi Panel
+
+**Selection Chip**:
+The live context pill above the Pi Panel composer reflecting the foreground Figma canvas selection and controlling whether selection metadata or a snapshot accompanies the next prompt.
+_Avoid_: Selection badge, active layer tag
+
+**Node Pill**:
+An inline clickable reference to a specific Figma layer in a Pi message or tool summary that selects and zooms to that layer on the canvas.
+_Avoid_: Layer link, node chip
+
+**Session Tree**:
+The single-session branching message graph formed by editing or regenerating turns, allowing in-place switching between sibling branches without rolling back Figma canvas edits.
+_Avoid_: Fork chain, version history
+
+**Steps Bar**:
+The live checklist in the Pi Panel tracking pending, active, and completed milestones during a multi-step task.
+_Avoid_: Todo widget, progress banner
+
+**Question Card**:
+An inline interactive prompt where Pi pauses a turn to collect structured single-choice, multi-choice, or free-text clarification from the user.
+_Avoid_: Clarify modal, survey box
+
 ### Image & Nine-Slice Tools
 
 **Image Toolbox**:
