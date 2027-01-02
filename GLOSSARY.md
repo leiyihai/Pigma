@@ -21,8 +21,16 @@ _Avoid_: Plugin rail, ExBar
 ### Pi Panel
 
 **Selection Chip**:
-The live context pill above the Pi Panel composer reflecting the foreground Figma canvas selection and controlling whether selection metadata or a snapshot accompanies the next prompt.
+The context widget in the Pi Panel composer holding the target Figma layers for the next prompt—mirroring the foreground canvas selection live by default, or holding a locked set of layers captured via Canvas Pick Mode—along with component target scope and reference snapshot actions.
 _Avoid_: Selection badge, active layer tag
+
+**Canvas Pick Mode**:
+An explicit layer-picking session initiated from the Pi Panel that hands focus to the Figma canvas for native multi-selection and locks the chosen layers into the Selection Chip upon exit.
+_Avoid_: Eyedropper mode, canvas overlay selector
+
+**Component Scope**:
+The edit target policy on the Selection Chip when the selection includes a local component instance or a layer inside one, specifying whether edits apply only as overrides on the selected instance or propagate to its main component.
+_Avoid_: Instance mode, master toggle
 
 **Node Pill**:
 An inline clickable reference to a specific Figma layer in a Pi message or tool summary that selects and zooms to that layer on the canvas.
