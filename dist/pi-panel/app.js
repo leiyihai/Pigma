@@ -1600,7 +1600,6 @@ export function mountPiPanel({
       } else if (historyIndex > 0) {
         historyIndex -= 1;
       } else {
-        event.preventDefault();
         return;
       }
       event.preventDefault();

@@ -510,8 +510,9 @@ test('multi-turn ArrowUp and ArrowDown navigate sentPrompts and restore stashed 
     panel.draftInput.dispatchEvent({ type: 'keydown', key: 'ArrowUp' });
     assert.equal(panel.draftInput.value, '第一条历史提示');
 
-    // Clamps at oldest entry
-    panel.draftInput.dispatchEvent({ type: 'keydown', key: 'ArrowUp' });
+    // Clamps at oldest entry without hijacking cursor movement
+    const clamped = panel.draftInput.dispatchEvent({ type: 'keydown', key: 'ArrowUp' });
+    assert.equal(clamped.defaultPrevented, false);
     assert.equal(panel.draftInput.value, '第一条历史提示');
 
     // Walk forwards and restore stashed draft
