@@ -4,9 +4,9 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STYLE_ID = 'pigma-pi-indicator-style';
   const WIDTH_KEY = 'pigma-pi-width';
-  const DEFAULT_WIDTH = 460;
   const MIN_WIDTH = 260;
   const MAX_WIDTH = 640;
+  const DEFAULT_WIDTH = MAX_WIDTH;
   const BTN_GAP = 8;
   const BTN_DEFAULT_SIZE = 32;
   const HELP_SELECTORS = [

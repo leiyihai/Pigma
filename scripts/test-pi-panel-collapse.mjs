@@ -240,12 +240,12 @@ test('Pi Panel collapses full outer right Properties Panel, runs full-height flu
   assert.equal(h.piBtn.getAttribute('data-pigma-pi-hidden'), 'true');
   assert.equal(h.helpBtn.getAttribute('data-pigma-pi-hidden-help'), 'true');
 
-  // Pi Panel bounds run full-height (height === innerHeight), default 460px wide, and flush right (x + width === innerWidth)
+  // Pi Panel bounds run full-height (height === innerHeight), default 640px wide, and flush right (x + width === innerWidth)
   const openSignal = h.signals.find(url => url.startsWith('https://pi-panel.ligma.invalid/open?'));
   assert.ok(openSignal, 'Expected /open signal');
   const [x, y, width, height] = openSignal.split('?')[1].split(',').map(Number);
   assert.equal(y, 0);
-  assert.equal(width, 460);
+  assert.equal(width, 640);
   assert.equal(height, h.win.innerHeight);
   assert.equal(x + width, h.win.innerWidth);
   assert.equal(h.signals.some(url => url.includes('Backslash')), false);
