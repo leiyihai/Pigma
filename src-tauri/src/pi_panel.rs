@@ -225,6 +225,7 @@ pub fn on_tab_activated(app: &AppHandle) {
     if current_owner.is_some_and(|id| id != active_id) {
         state.0.lock().unwrap().set(None);
     }
+    chat::request_selection_refresh(app, false);
 }
 
 fn maybe_restore_tab(app: &AppHandle, id: u32) {
@@ -254,7 +255,6 @@ pub fn toggle_active(app: &AppHandle) {
     let _ = webview.eval("window.__pigmaPiToggle?.()");
 }
 
-#[allow(dead_code)]
 pub(super) fn toggle_properties_panel(app: &AppHandle) {
     let Some(state) = app.try_state::<Owner>() else {
         return;
@@ -419,9 +419,9 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
             if open {
                 let _ = panel.set_focus();
                 let _ = panel.eval("document.querySelector('textarea')?.focus()");
-                if open_selection {
-                    // TODO(wave2): trigger selection refresh
-                }
+                chat::request_selection_refresh(app, open_selection);
+            } else if restore {
+                chat::request_selection_refresh(app, false);
             }
         }
     }

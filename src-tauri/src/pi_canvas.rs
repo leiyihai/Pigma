@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::AppHandle;
 
@@ -18,6 +19,8 @@ pub(super) const DIALOG: &str = "pigma:figwright:1";
 pub(super) const PROTOCOL_VERSION: &str = "0.1.0";
 const LIST_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
+const REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(180);
 
 const STRING_ID_FIELDS: &[&str] = &[
@@ -153,6 +156,41 @@ pub(super) struct ConnectedFile {
     pub shown: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct SelectionNode {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    #[serde(default)]
+    pub width: i64,
+    #[serde(default)]
+    pub height: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SelectionSnapshot {
+    pub file_key: String,
+    pub file_name: String,
+    pub page_id: String,
+    pub page_name: String,
+    pub selection_count: usize,
+    pub selection: Vec<SelectionNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RevealOutcome {
+    pub revealed: usize,
+    pub switched_page: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SnapshotImage {
+    pub data: String,
+    pub mime_type: String,
+}
+
 pub(super) trait FigwrightHost: Send + Sync + 'static {
     fn connected_files(&self) -> Vec<ConnectedFile>;
     fn run_tool(
@@ -172,6 +210,25 @@ pub(super) trait FigwrightHost: Send + Sync + 'static {
     ) -> Result<Result<Value, (String, String)>, String> {
         let _ = (tab, expected_file_key, params, timeout);
         Err("当前宿主未启用 Headless Nine-Slice".into())
+    }
+    fn select_tab(&self, _tab: u32) -> Result<(), String> {
+        Ok(())
+    }
+    fn read_selection_snapshot(
+        &self,
+        _tab: u32,
+        _expected_file_key: &str,
+    ) -> Result<SelectionSnapshot, String> {
+        Err("当前宿主不支持读取画布选区".into())
+    }
+    fn reveal_nodes(
+        &self,
+        _tab: u32,
+        _expected_file_key: &str,
+        _node_ids: &[String],
+        _timeout: Duration,
+    ) -> Result<RevealOutcome, String> {
+        Err("当前宿主不支持画布图层定位".into())
     }
 }
 
@@ -218,6 +275,177 @@ impl FigwrightHost for TauriFigwrightHost {
     ) -> Result<Result<Value, (String, String)>, String> {
         crate::pigma_image_tools::run_nine_slice(&self.app, tab, expected_file_key, params, timeout)
     }
+
+    fn select_tab(&self, tab: u32) -> Result<(), String> {
+        crate::tabs::select(&self.app, tab).map_err(|err| format!("切换页签失败：{err}"))
+    }
+
+    fn read_selection_snapshot(
+        &self,
+        tab: u32,
+        expected_file_key: &str,
+    ) -> Result<SelectionSnapshot, String> {
+        let raw = crate::mcp_bridge::read_selection_snapshot(&self.app, tab, expected_file_key)?;
+        parse_selection_snapshot(expected_file_key, &raw)
+    }
+
+    fn reveal_nodes(
+        &self,
+        tab: u32,
+        expected_file_key: &str,
+        node_ids: &[String],
+        timeout: Duration,
+    ) -> Result<RevealOutcome, String> {
+        let normalized: Vec<String> = node_ids
+            .iter()
+            .map(|id| normalize_node_id(id))
+            .filter(|id| !id.is_empty())
+            .collect();
+        let raw = crate::mcp_bridge::reveal_nodes(
+            &self.app,
+            tab,
+            expected_file_key,
+            &normalized,
+            timeout,
+        )?;
+        Ok(RevealOutcome {
+            revealed: raw
+                .get("revealed")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize,
+            switched_page: raw
+                .get("switchedPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
+fn parse_selection_snapshot(file_key: &str, raw: &Value) -> Result<SelectionSnapshot, String> {
+    let file_name = raw
+        .get("fileName")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let page_id = raw
+        .get("pageId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let page_name = raw
+        .get("pageName")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let selection: Vec<SelectionNode> = raw
+        .get("selection")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let selection_count = raw
+        .get("selectionCount")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(selection.len());
+    Ok(SelectionSnapshot {
+        file_key: file_key.to_string(),
+        file_name,
+        page_id,
+        page_name,
+        selection_count,
+        selection,
+    })
+}
+
+pub(super) fn read_foreground_selection(
+    host: &Arc<dyn FigwrightHost>,
+) -> Result<SelectionSnapshot, String> {
+    let files = host.connected_files();
+    let Some(target) = files.into_iter().find(|f| f.shown) else {
+        return Err("当前没有处于前台的 Figma 设计文件".into());
+    };
+    let mut snapshot = host.read_selection_snapshot(target.tab, &target.file_key)?;
+    if snapshot.file_name.is_empty() {
+        snapshot.file_name = target.name;
+    }
+    Ok(snapshot)
+}
+
+pub(super) fn capture_selection_snapshot(
+    host: &Arc<dyn FigwrightHost>,
+) -> Result<SnapshotImage, String> {
+    let files = host.connected_files();
+    let Some(target) = files.into_iter().find(|f| f.shown) else {
+        return Err("当前没有处于前台的 Figma 设计文件".into());
+    };
+    let snapshot = host.read_selection_snapshot(target.tab, &target.file_key)?;
+    let node_ids: Vec<String> = snapshot
+        .selection
+        .iter()
+        .take(1)
+        .map(|node| normalize_node_id(&node.id))
+        .filter(|id| !id.is_empty())
+        .collect();
+    if node_ids.is_empty() {
+        return Err("当前画布未选中任何图层".into());
+    }
+    let result = match host.run_tool(
+        target.tab,
+        &target.file_key,
+        "get_screenshot",
+        json!({
+            "nodeIds": node_ids,
+            "format": "PNG",
+            "forVision": true,
+        }),
+        SNAPSHOT_TIMEOUT,
+    ) {
+        Ok(Ok(value)) => value,
+        Ok(Err((_, message))) => return Err(message),
+        Err(message) => return Err(message),
+    };
+    let data = result
+        .get("images")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find_map(|item| item.get("base64").and_then(Value::as_str))
+        })
+        .filter(|b64| !b64.is_empty())
+        .ok_or_else(|| "未能导出所选图层的截图".to_string())?;
+    Ok(SnapshotImage {
+        data: data.to_string(),
+        mime_type: "image/png".to_string(),
+    })
+}
+
+pub(super) fn reveal_node(
+    host: &Arc<dyn FigwrightHost>,
+    node_id: &str,
+    file_key: Option<&str>,
+) -> Result<RevealOutcome, String> {
+    let normalized = normalize_node_id(node_id);
+    if normalized.is_empty() {
+        return Err("缺少图层 ID".into());
+    }
+    let files = host.connected_files();
+    let target_file_key = file_key.map(str::trim).filter(|s| !s.is_empty());
+    let target = if let Some(expected_key) = target_file_key {
+        let Some(found) = files.into_iter().find(|f| f.file_key == expected_key) else {
+            return Err("目标文件未在当前窗口打开".into());
+        };
+        if !found.shown {
+            host.select_tab(found.tab)?;
+        }
+        found
+    } else if let Some(shown) = files.iter().find(|f| f.shown).cloned() {
+        shown
+    } else if files.len() == 1 {
+        files[0].clone()
+    } else {
+        return Err("当前没有处于前台的 Figma 设计文件".into());
+    };
+    host.reveal_nodes(target.tab, &target.file_key, &[normalized], REVEAL_TIMEOUT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1078,5 +1306,72 @@ mod tests {
         assert_eq!(err["ok"], false);
         assert_eq!(err["code"], "ROTATED");
         assert_eq!(err["error"], "旋转图层不支持创建九宫格组件");
+    }
+
+    #[test]
+    fn reveal_node_switches_background_tab_and_normalizes_hyphen_id() {
+        struct RevealHost {
+            files: Vec<ConnectedFile>,
+            selected_tabs: Mutex<Vec<u32>>,
+            revealed_calls: Mutex<Vec<(u32, String, Vec<String>)>>,
+        }
+
+        impl FigwrightHost for RevealHost {
+            fn connected_files(&self) -> Vec<ConnectedFile> {
+                self.files.clone()
+            }
+
+            fn run_tool(
+                &self,
+                _tab: u32,
+                _expected_file_key: &str,
+                _method: &str,
+                _params: Value,
+                _timeout: Duration,
+            ) -> Result<Result<Value, (String, String)>, String> {
+                Ok(Ok(json!({})))
+            }
+
+            fn select_tab(&self, tab: u32) -> Result<(), String> {
+                self.selected_tabs.lock().unwrap().push(tab);
+                Ok(())
+            }
+
+            fn reveal_nodes(
+                &self,
+                tab: u32,
+                expected_file_key: &str,
+                node_ids: &[String],
+                _timeout: Duration,
+            ) -> Result<RevealOutcome, String> {
+                self.revealed_calls.lock().unwrap().push((
+                    tab,
+                    expected_file_key.to_string(),
+                    node_ids.to_vec(),
+                ));
+                Ok(RevealOutcome {
+                    revealed: node_ids.len(),
+                    switched_page: true,
+                })
+            }
+        }
+
+        let host = Arc::new(RevealHost {
+            files: vec![
+                ConnectedFile { tab: 1, file_key: "fileA".into(), name: "A".into(), shown: true },
+                ConnectedFile { tab: 2, file_key: "fileB".into(), name: "B".into(), shown: false },
+            ],
+            selected_tabs: Mutex::new(Vec::new()),
+            revealed_calls: Mutex::new(Vec::new()),
+        });
+        let host_dyn: Arc<dyn FigwrightHost> = host.clone();
+
+        let outcome = reveal_node(&host_dyn, "123-456", Some("fileB")).unwrap();
+        assert_eq!(outcome, RevealOutcome { revealed: 1, switched_page: true });
+        assert_eq!(*host.selected_tabs.lock().unwrap(), vec![2]);
+        assert_eq!(
+            *host.revealed_calls.lock().unwrap(),
+            vec![(2, "fileB".to_string(), vec!["123:456".to_string()])]
+        );
     }
 }

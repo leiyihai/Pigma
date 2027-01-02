@@ -417,6 +417,116 @@ pub(crate) fn run_for_file(
     run_inner(app, tab, Some(expected_file_key), &id, method, Some(&params), timeout)
 }
 
+/// Reads the current Figma selection snapshot directly from a pinned tab
+#[cfg(windows)]
+pub(crate) fn read_selection_snapshot(
+    app: &AppHandle,
+    tab: u32,
+    expected_file_key: &str,
+) -> Result<Value, String> {
+    if crate::tabs::file_key_of(app, tab).as_deref() != Some(expected_file_key) {
+        return Err("目标文件页签已关闭、重载或已切换文件".into());
+    }
+    let key_json = serde_json::to_string(expected_file_key).unwrap();
+    let call = format!("window.__ligmaMcp?.selection({key_json}) ?? \"missing\"");
+    let text = |json: String| serde_json::from_str::<String>(&json).ok();
+    let mut raw = text(eval(app, tab, &call).ok_or("目标文件页签当前不可执行脚本")?);
+    if raw.as_deref() == Some("missing") {
+        raw = text(
+            eval(app, tab, &format!("{}\n;{call}", runner()))
+                .ok_or("目标文件页签当前不可执行脚本")?,
+        );
+    }
+    let raw = raw.ok_or("未能读取当前画布选区")?;
+    if raw == "missing" {
+        return Err("未能初始化选区读取脚本".into());
+    }
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|err| format!("未能解析选区数据：{err}"))?;
+    match parsed.get("status").and_then(Value::as_str) {
+        Some("ok") => Ok(parsed),
+        Some("loading") => Err("当前文件仍在加载中".into()),
+        _ => Err(parsed
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("未能读取当前画布选区")
+            .to_string()),
+    }
+}
+
+/// Selects and zooms to `node_ids` on a pinned tab (switching page if needed,
+/// zoom capped at 4x like Figwright 0.9.0's `panel-reveal`)
+#[cfg(windows)]
+pub(crate) fn reveal_nodes(
+    app: &AppHandle,
+    tab: u32,
+    expected_file_key: &str,
+    node_ids: &[String],
+    timeout: Duration,
+) -> Result<Value, String> {
+    const ASLEEP: &str = "This file's tab in Ligma is asleep. Select it to wake it.";
+    let tab_matches = || crate::tabs::file_key_of(app, tab).as_deref() == Some(expected_file_key);
+    if !tab_matches() {
+        return Err("目标文件页签已关闭、重载或已切换文件，未改投其他文件".into());
+    }
+    let id = new_id();
+    let payload = json!({
+        "id": id,
+        "nodeIds": node_ids,
+        "expectedFileKey": expected_file_key,
+    });
+    let start = format!("window.__ligmaMcp?.reveal({payload}) ?? \"missing\"");
+    let text = |json: String| serde_json::from_str::<String>(&json).ok();
+    let loading_until = Instant::now() + LOADING_TIMEOUT.min(timeout);
+    loop {
+        if !tab_matches() {
+            return Err("目标文件页签已关闭、重载或已切换文件，未改投其他文件".into());
+        }
+        let mut started = text(eval(app, tab, &start).ok_or(ASLEEP)?);
+        if started.as_deref() == Some("missing") {
+            started = text(eval(app, tab, &format!("{}\n;{start}", runner())).ok_or(ASLEEP)?);
+        }
+        match started.as_deref() {
+            Some("ok") => break,
+            Some("loading") if Instant::now() < loading_until => {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Some("loading") => return Err("当前文件仍在加载中，请稍后再试".into()),
+            Some("missing") | None => return Err("未能在当前页签初始化图层定位脚本".into()),
+            Some(error) => return Err(error.into()),
+        }
+    }
+    let id_json = serde_json::to_string(&id).unwrap();
+    let take = format!("window.__ligmaMcp ? window.__ligmaMcp.take({id_json}) : \"missing\"");
+    let deadline = Instant::now() + timeout;
+    let mut wait = Duration::from_millis(5);
+    while Instant::now() < deadline {
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_millis(50));
+        if !tab_matches() {
+            return Err("目标文件页签已关闭、重载或已切换文件".into());
+        }
+        let result = eval(app, tab, &take).ok_or(ASLEEP)?;
+        let answer = match serde_json::from_str::<Option<String>>(&result) {
+            Ok(Some(answer)) if answer == "missing" => {
+                return Err("目标文件页签在完成定位前已重载".into());
+            }
+            Ok(Some(answer)) => answer,
+            _ => continue,
+        };
+        let answer: Value =
+            serde_json::from_str(&answer).map_err(|err| format!("未能读取定位结果：{err}"))?;
+        if answer["kind"] == "tool-result" {
+            return Ok(answer.get("result").cloned().unwrap_or(Value::Null));
+        }
+        return Err(answer["message"]
+            .as_str()
+            .unwrap_or("定位图层失败")
+            .to_string());
+    }
+    Err(format!("定位图层超时（{}s）", timeout.as_secs()))
+}
+
 fn run_inner(
     app: &AppHandle,
     tab: u32,
@@ -678,6 +788,118 @@ __PLUGIN_JS__
       } catch (error) {
         fail(id, error);
       }
+      return "ok";
+    },
+    selection(expectedFileKey) {
+      if (!ready()) return JSON.stringify({ status: "loading" });
+      const found = current();
+      if (found == null) {
+        return JSON.stringify({
+          status: "error",
+          error: window.figma == null
+            ? "Figma's plugin API isn't available in this file"
+            : "Figma's plugin API in this tab was closed",
+        });
+      }
+      if (expectedFileKey) {
+        const urlKey = location.pathname.split("/")[2] ?? "";
+        if (urlKey && urlKey !== expectedFileKey) {
+          return JSON.stringify({ status: "error", error: "Target tab navigated to a different file" });
+        }
+        try {
+          if (found.fileKey && found.fileKey !== expectedFileKey) {
+            return JSON.stringify({ status: "error", error: "Target tab navigated to a different file" });
+          }
+        } catch {}
+      }
+      try {
+        const page = found.currentPage;
+        const sel = Array.isArray(page?.selection) ? page.selection : [];
+        const items = sel.slice(0, 25).map((node) => ({
+          id: node.id,
+          name: node.name,
+          type: node.type,
+          width: "width" in node ? Math.round(node.width) : 0,
+          height: "height" in node ? Math.round(node.height) : 0,
+        }));
+        return JSON.stringify({
+          status: "ok",
+          fileName: found.root?.name ?? "",
+          pageId: page?.id ?? "",
+          pageName: page?.name ?? "",
+          selectionCount: sel.length,
+          selection: items,
+        });
+      } catch (error) {
+        return JSON.stringify({
+          status: "error",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    reveal({ id, nodeIds, expectedFileKey }) {
+      if (!ready()) return "loading";
+      const found = current();
+      if (found == null) {
+        return window.figma == null
+          ? "Figma's plugin API isn't available in this file. AI tools can only use files you can edit, once they've loaded."
+          : "Figma's plugin API in this tab was closed. Reload the tab in Ligma (right-click it, then Reload) and try again.";
+      }
+      if (expectedFileKey) {
+        const urlKey = location.pathname.split("/")[2] ?? "";
+        if (urlKey && urlKey !== expectedFileKey) {
+          return "Target tab navigated to a different file";
+        }
+        try {
+          if (found.fileKey && found.fileKey !== expectedFileKey) {
+            return "Target tab navigated to a different file";
+          }
+        } catch {}
+      }
+      waiting.add(id);
+      lastUsed = Date.now();
+      const ids = Array.isArray(nodeIds) ? nodeIds : [];
+      const findPage = (node) => {
+        let cur = node;
+        while (cur != null) {
+          if (cur.type === "PAGE") return cur;
+          cur = cur.parent;
+        }
+        return null;
+      };
+      (async () => {
+        try {
+          const foundNodes = (await Promise.all(
+            ids.map((nid) => found.getNodeByIdAsync(nid).catch(() => null))
+          )).filter((n) => n != null && !n.removed && n.type !== "DOCUMENT" && n.type !== "PAGE");
+          if (foundNodes.length === 0) {
+            waiting.delete(id);
+            answers.set(id, { tag: BRIDGE, kind: "tool-result", id, result: { revealed: 0, switchedPage: false } });
+            return;
+          }
+          const page = findPage(foundNodes[0]);
+          if (page == null) {
+            waiting.delete(id);
+            answers.set(id, { tag: BRIDGE, kind: "tool-result", id, result: { revealed: 0, switchedPage: false } });
+            return;
+          }
+          const onPage = foundNodes.filter((n) => findPage(n) === page);
+          const switchedPage = page.id !== found.currentPage.id;
+          if (switchedPage) {
+            await found.setCurrentPageAsync(page);
+          }
+          found.currentPage.selection = onPage;
+          found.viewport.scrollAndZoomIntoView(onPage);
+          if (found.viewport.zoom > 4) {
+            found.viewport.zoom = 4;
+          }
+          waiting.delete(id);
+          lastUsed = Date.now();
+          answers.set(id, { tag: BRIDGE, kind: "tool-result", id, result: { revealed: onPage.length, switchedPage } });
+        } catch (error) {
+          fail(id, error);
+        }
+      })();
       return "ok";
     },
     // As JSON text, like the plugin's window sends it: WebKit hands Ligma

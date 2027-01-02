@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +52,7 @@ const THINKING_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
 const ABORT_TIMEOUT: Duration = Duration::from_secs(65);
 const ABORT_SETTLE_WAIT: Duration = Duration::from_millis(1500);
 const NEW_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+const SELECTION_POLL_INTERVAL: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct PiIndicatorState {
@@ -103,6 +104,38 @@ struct PromptFile {
     data: String,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SelectionContextNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "type", default)]
+    node_type: String,
+    #[serde(default)]
+    width: i64,
+    #[serde(default)]
+    height: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SelectionContext {
+    #[serde(default)]
+    file_key: Option<String>,
+    #[serde(default)]
+    file_name: Option<String>,
+    #[serde(default)]
+    page_id: Option<String>,
+    #[serde(default)]
+    page_name: Option<String>,
+    #[serde(default)]
+    selection_count: Option<usize>,
+    #[serde(default)]
+    selection: Vec<SelectionContextNode>,
+}
+
 #[derive(Default, Deserialize)]
 struct Envelope {
     channel: Option<String>,
@@ -124,6 +157,12 @@ struct Envelope {
     data: Option<String>,
     name: Option<String>,
     key: Option<String>,
+    #[serde(rename = "nodeId")]
+    node_id: Option<String>,
+    #[serde(rename = "fileKey")]
+    file_key: Option<String>,
+    #[serde(rename = "selectionContext")]
+    selection_context: Option<SelectionContext>,
     #[serde(rename = "userTurnIndex")]
     user_turn_index: Option<usize>,
     #[serde(rename = "originalText")]
@@ -202,6 +241,7 @@ trait PanelTransport: Send + Sync + 'static {
     }
     fn on_indicator_changed(&self, _state: PiIndicatorState) {}
     fn hide_panel(&self) {}
+    fn toggle_properties_panel(&self) {}
     fn copy_text(&self, _text: &str) -> bool {
         false
     }
@@ -290,6 +330,10 @@ impl PanelTransport for TauriPanelTransport {
 
     fn hide_panel(&self) {
         super::hide_active(&self.app);
+    }
+
+    fn toggle_properties_panel(&self) {
+        super::toggle_properties_panel(&self.app);
     }
 
     fn session_dir(&self) -> Result<PathBuf, String> {
@@ -841,6 +885,7 @@ impl ChatState {
 struct PiChatSession {
     state: Mutex<ChatState>,
     figwright: Arc<canvas::FigwrightSession>,
+    last_selection_emitted: Mutex<Option<canvas::SelectionSnapshot>>,
     settled_cv: Condvar,
     launch_lock: Mutex<()>,
     rpc_events: Mutex<()>,
@@ -1003,6 +1048,7 @@ impl PiChatSession {
         Arc::new(Self {
             state: Mutex::new(ChatState::default()),
             figwright: Arc::new(canvas::FigwrightSession::new()),
+            last_selection_emitted: Mutex::new(None),
             settled_cv: Condvar::new(),
             launch_lock: Mutex::new(()),
             rpc_events: Mutex::new(()),
@@ -1035,6 +1081,11 @@ impl PiChatSession {
 
     fn is_busy(&self) -> bool {
         self.state.lock().unwrap().is_busy()
+    }
+
+    fn is_panel_open_and_active(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.panel_open && !state.shutting_down
     }
 
     #[cfg(test)]
@@ -1169,7 +1220,14 @@ impl PiChatSession {
                     env.image_thread_path.as_deref(),
                     env.image_thread_turn,
                 );
-                self.handle_send_command(request_id, text, images, files, image_thread);
+                self.handle_send_command(
+                    request_id,
+                    text,
+                    images,
+                    files,
+                    image_thread,
+                    env.selection_context,
+                );
             }
             Some("steer") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -1181,7 +1239,14 @@ impl PiChatSession {
                     env.image_thread_path.as_deref(),
                     env.image_thread_turn,
                 );
-                self.handle_steer_command(request_id, text, images, files, image_thread);
+                self.handle_steer_command(
+                    request_id,
+                    text,
+                    images,
+                    files,
+                    image_thread,
+                    env.selection_context,
+                );
             }
             Some("read_clipboard_files") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -1197,6 +1262,21 @@ impl PiChatSession {
             }
             Some("hide_panel") => {
                 self.transport.hide_panel();
+            }
+            Some("toggle_properties_panel") => {
+                self.transport.toggle_properties_panel();
+            }
+            Some("get_selection") => {
+                self.handle_get_selection_command(false);
+            }
+            Some("capture_selection_snapshot") => {
+                let request_id = env.request_id.unwrap_or_default();
+                self.handle_capture_selection_snapshot_command(request_id);
+            }
+            Some("reveal_node") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let node_id = env.node_id.unwrap_or_default();
+                self.handle_reveal_node_command(request_id, node_id, env.file_key);
             }
             Some("new_session") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -2513,6 +2593,7 @@ impl PiChatSession {
         images: Vec<PromptImage>,
         files: Vec<PromptFile>,
         image_thread: Option<ImageThreadContext>,
+        selection_context: Option<SelectionContext>,
     ) {
         if text.trim().is_empty() && images.is_empty() && files.is_empty() {
             self.post_send_error(&request_id, "请输入内容或粘贴附件后再发送。");
@@ -2561,7 +2642,9 @@ impl PiChatSession {
             (staged_images, staged_files)
         };
         let base_prompt = format_prompt_with_attachments(&text, &staged_images, &staged_files);
-        let prompt_text = format_prompt_with_image_thread(&base_prompt, image_thread.as_ref());
+        let with_thread = format_prompt_with_image_thread(&base_prompt, image_thread.as_ref());
+        let prompt_text =
+            format_prompt_with_selection_context(&with_thread, selection_context.as_ref());
 
         let current_turn_id = {
             let mut state = self.state.lock().unwrap();
@@ -2616,6 +2699,7 @@ impl PiChatSession {
         images: Vec<PromptImage>,
         files: Vec<PromptFile>,
         image_thread: Option<ImageThreadContext>,
+        selection_context: Option<SelectionContext>,
     ) {
         if text.trim().is_empty() && images.is_empty() && files.is_empty() {
             self.post_steer_result(
@@ -2708,7 +2792,9 @@ impl PiChatSession {
             (staged_images, staged_files)
         };
         let base_prompt = format_prompt_with_attachments(&text, &staged_images, &staged_files);
-        let prompt_text = format_prompt_with_image_thread(&base_prompt, image_thread.as_ref());
+        let with_thread = format_prompt_with_image_thread(&base_prompt, image_thread.as_ref());
+        let prompt_text =
+            format_prompt_with_selection_context(&with_thread, selection_context.as_ref());
 
         {
             let mut state = self.state.lock().unwrap();
@@ -4066,10 +4152,173 @@ impl PiChatSession {
         let s = self.state.lock().unwrap();
         s.current_assistant_id.or(s.last_assistant_id)
     }
+
+    fn post_selection_changed(&self, snapshot: &canvas::SelectionSnapshot, force_show: bool) {
+        let mut payload = json!({
+            "channel": CHANNEL,
+            "event": "selection_changed",
+            "fileKey": snapshot.file_key,
+            "fileName": snapshot.file_name,
+            "pageId": snapshot.page_id,
+            "pageName": snapshot.page_name,
+            "selectionCount": snapshot.selection_count,
+            "selection": snapshot.selection,
+        });
+        if force_show {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("forceShow".to_string(), json!(true));
+            }
+        }
+        self.transport.post(payload);
+    }
+
+    fn post_empty_selection(&self, force_show: bool) {
+        let empty = canvas::SelectionSnapshot {
+            file_key: String::new(),
+            file_name: String::new(),
+            page_id: String::new(),
+            page_name: String::new(),
+            selection_count: 0,
+            selection: Vec::new(),
+        };
+        self.post_selection_changed(&empty, force_show);
+    }
+
+    fn refresh_selection_sync(&self, force_show: bool, only_if_changed: bool) {
+        let Some(host) = self.transport.figwright_host() else {
+            return;
+        };
+        match canvas::read_foreground_selection(&host) {
+            Ok(snapshot) => {
+                let mut last = self.last_selection_emitted.lock().unwrap();
+                if only_if_changed && !force_show && last.as_ref() == Some(&snapshot) {
+                    return;
+                }
+                *last = Some(snapshot.clone());
+                drop(last);
+                self.post_selection_changed(&snapshot, force_show);
+            }
+            Err(_) => {
+                let has_foreground = host.connected_files().iter().any(|f| f.shown);
+                if !has_foreground {
+                    let mut last = self.last_selection_emitted.lock().unwrap();
+                    let had_prev = last.take().is_some();
+                    drop(last);
+                    if !only_if_changed || had_prev || force_show {
+                        self.post_empty_selection(force_show);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_get_selection_command(self: &Arc<Self>, force_show: bool) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            session.refresh_selection_sync(force_show, false);
+        });
+    }
+
+    fn handle_capture_selection_snapshot_command(self: &Arc<Self>, request_id: String) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(host) = session.transport.figwright_host() else {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "selection_snapshot_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "error": "当前环境不支持画布截图",
+                }));
+                return;
+            };
+            match canvas::capture_selection_snapshot(&host) {
+                Ok(image) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "selection_snapshot_result",
+                        "requestId": request_id,
+                        "ok": true,
+                        "image": {
+                            "data": image.data,
+                            "mimeType": image.mime_type,
+                        },
+                    }));
+                }
+                Err(error) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "selection_snapshot_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "error": error,
+                    }));
+                }
+            }
+        });
+    }
+
+    fn handle_reveal_node_command(
+        self: &Arc<Self>,
+        request_id: String,
+        node_id: String,
+        file_key: Option<String>,
+    ) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(host) = session.transport.figwright_host() else {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "reveal_node_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "revealed": 0,
+                    "switchedPage": false,
+                    "error": "当前环境不支持画布图层定位",
+                }));
+                return;
+            };
+            match canvas::reveal_node(&host, &node_id, file_key.as_deref()) {
+                Ok(outcome) if outcome.revealed == 0 => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "reveal_node_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "revealed": 0,
+                        "switchedPage": outcome.switched_page,
+                        "error": "该图层在当前画布中已不存在",
+                    }));
+                }
+                Ok(outcome) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "reveal_node_result",
+                        "requestId": request_id,
+                        "ok": true,
+                        "revealed": outcome.revealed,
+                        "switchedPage": outcome.switched_page,
+                    }));
+                }
+                Err(error) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "reveal_node_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "revealed": 0,
+                        "switchedPage": false,
+                        "error": error,
+                    }));
+                }
+            }
+        });
+    }
 }
 
 pub(super) struct PiChatRuntime {
     session: Arc<PiChatSession>,
+    selection_watcher_active: Arc<AtomicBool>,
 }
 
 pub(super) fn attach(panel: &Webview) {
@@ -4081,6 +4330,7 @@ pub(super) fn attach(panel: &Webview) {
         let transport = Arc::new(TauriPanelTransport { app: app.clone() });
         app.manage(PiChatRuntime {
             session: PiChatSession::new(transport),
+            selection_watcher_active: Arc::new(AtomicBool::new(false)),
         });
     }
     let _ = panel.with_webview(move |platform| unsafe {
@@ -4127,6 +4377,31 @@ pub(super) fn is_busy(app: &AppHandle) -> bool {
 pub(super) fn set_panel_open(app: &AppHandle, open: bool) {
     if let Some(rt) = app.try_state::<PiChatRuntime>() {
         rt.session.set_panel_open(open);
+        if open
+            && rt
+                .selection_watcher_active
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let session = Arc::clone(&rt.session);
+            let active = Arc::clone(&rt.selection_watcher_active);
+            std::thread::spawn(move || {
+                while session.is_panel_open_and_active() {
+                    std::thread::sleep(SELECTION_POLL_INTERVAL);
+                    if !session.is_panel_open_and_active() {
+                        break;
+                    }
+                    session.refresh_selection_sync(false, true);
+                }
+                active.store(false, Ordering::Release);
+            });
+        }
+    }
+}
+
+pub(super) fn request_selection_refresh(app: &AppHandle, force_show: bool) {
+    if let Some(rt) = app.try_state::<PiChatRuntime>() {
+        rt.session.handle_get_selection_command(force_show);
     }
 }
 
@@ -4901,6 +5176,49 @@ impl ImageThreadContext {
     }
 }
 
+fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContext>) -> String {
+    let Some(ctx) = ctx else {
+        return text.to_string();
+    };
+    if ctx.selection.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::from("[当前 Figma 选区上下文]\n");
+    let file_name = ctx.file_name.as_deref().map(str::trim).unwrap_or("");
+    let file_key = ctx.file_key.as_deref().map(str::trim).unwrap_or("");
+    match (file_name.is_empty(), file_key.is_empty()) {
+        (false, false) => out.push_str(&format!("文件：{file_name} ({file_key})\n")),
+        (false, true) => out.push_str(&format!("文件：{file_name}\n")),
+        (true, false) => out.push_str(&format!("文件：{file_key}\n")),
+        (true, true) => {}
+    }
+    let page_name = ctx.page_name.as_deref().map(str::trim).unwrap_or("");
+    let page_id = ctx.page_id.as_deref().map(str::trim).unwrap_or("");
+    match (page_name.is_empty(), page_id.is_empty()) {
+        (false, false) => out.push_str(&format!("页面：{page_name} ({page_id})\n")),
+        (false, true) => out.push_str(&format!("页面：{page_name}\n")),
+        (true, false) => out.push_str(&format!("页面：{page_id}\n")),
+        (true, true) => {}
+    }
+    let count = ctx.selection_count.unwrap_or(ctx.selection.len()).max(ctx.selection.len());
+    out.push_str(&format!("选中图层 ({count})："));
+    for node in ctx.selection.iter().take(25) {
+        let name = node.name.trim();
+        let display_name = if name.is_empty() { "未命名图层" } else { name };
+        let node_type = node.node_type.trim();
+        let id = node.id.trim();
+        out.push_str(&format!(
+            "\n- {display_name} ({node_type}, {id}, {}x{})",
+            node.width, node.height
+        ));
+    }
+    if !text.trim().is_empty() {
+        out.push_str("\n\n");
+        out.push_str(text);
+    }
+    out
+}
+
 fn format_prompt_with_image_thread(text: &str, thread: Option<&ImageThreadContext>) -> String {
     let Some(thread) = thread else {
         return text.to_string();
@@ -5125,7 +5443,12 @@ struct HydratedImageCandidate {
 }
 
 fn strip_staged_files_prefix(text: &str) -> &str {
-    const PREFIXES: &[&str] = &["[续改生图线程]\n", "[用户参考图原件]\n", "[用户附件文件]\n"];
+    const PREFIXES: &[&str] = &[
+        "[当前 Figma 选区上下文]\n",
+        "[续改生图线程]\n",
+        "[用户参考图原件]\n",
+        "[用户附件文件]\n",
+    ];
     let mut rest = text;
     loop {
         let mut stripped = false;
@@ -9986,5 +10309,239 @@ rl.on('line', line => {
 
         session.shut_down();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn selection_context_prompt_formatting_and_display_stripping() {
+        let ctx = SelectionContext {
+            file_key: Some("fileAbc".into()),
+            file_name: Some("Design System".into()),
+            page_id: Some("0:1".into()),
+            page_name: Some("Components".into()),
+            selection_count: Some(2),
+            selection: vec![
+                SelectionContextNode {
+                    id: "12:34".into(),
+                    name: "Primary Button".into(),
+                    node_type: "COMPONENT".into(),
+                    width: 120,
+                    height: 40,
+                },
+                SelectionContextNode {
+                    id: "12:35".into(),
+                    name: "Label".into(),
+                    node_type: "TEXT".into(),
+                    width: 64,
+                    height: 20,
+                },
+            ],
+        };
+
+        let formatted = format_prompt_with_selection_context("把按钮圆角改成 8px", Some(&ctx));
+        assert!(formatted.starts_with("[当前 Figma 选区上下文]\n"));
+        assert!(formatted.contains("文件：Design System (fileAbc)"));
+        assert!(formatted.contains("页面：Components (0:1)"));
+        assert!(formatted.contains("选中图层 (2)："));
+        assert!(formatted.contains("- Primary Button (COMPONENT, 12:34, 120x40)"));
+        assert!(formatted.contains("- Label (TEXT, 12:35, 64x20)"));
+        assert!(formatted.ends_with("\n\n把按钮圆角改成 8px"));
+
+        // Hydrated/fork display strips the injected metadata block cleanly
+        assert_eq!(strip_staged_files_prefix(&formatted), "把按钮圆角改成 8px");
+
+        // Empty selection leaves prompt untouched
+        let empty = SelectionContext {
+            file_key: Some("fileAbc".into()),
+            selection: Vec::new(),
+            ..SelectionContext::default()
+        };
+        assert_eq!(
+            format_prompt_with_selection_context("原样保留", Some(&empty)),
+            "原样保留"
+        );
+        assert_eq!(
+            format_prompt_with_selection_context("原样保留", None),
+            "原样保留"
+        );
+    }
+
+    #[test]
+    fn toggle_properties_panel_and_reveal_node_missing_and_snapshot_commands() {
+        struct SelectionBridgeHost {
+            files: Vec<canvas::ConnectedFile>,
+            reveal_result: Mutex<Result<canvas::RevealOutcome, String>>,
+            snapshot_b64: String,
+        }
+
+        impl canvas::FigwrightHost for SelectionBridgeHost {
+            fn connected_files(&self) -> Vec<canvas::ConnectedFile> {
+                self.files.clone()
+            }
+
+            fn run_tool(
+                &self,
+                _tab: u32,
+                _expected_file_key: &str,
+                method: &str,
+                params: Value,
+                _timeout: Duration,
+            ) -> Result<Result<Value, (String, String)>, String> {
+                if method == "get_screenshot" {
+                    assert_eq!(params["forVision"], json!(true));
+                    assert_eq!(params["nodeIds"], json!(["12:34"]));
+                    return Ok(Ok(json!({
+                        "images": [{ "nodeId": "12:34", "format": "PNG", "base64": self.snapshot_b64 }]
+                    })));
+                }
+                Ok(Ok(json!({})))
+            }
+
+            fn read_selection_snapshot(
+                &self,
+                _tab: u32,
+                expected_file_key: &str,
+            ) -> Result<canvas::SelectionSnapshot, String> {
+                Ok(canvas::SelectionSnapshot {
+                    file_key: expected_file_key.to_string(),
+                    file_name: "Demo".into(),
+                    page_id: "0:1".into(),
+                    page_name: "Page 1".into(),
+                    selection_count: 1,
+                    selection: vec![canvas::SelectionNode {
+                        id: "12:34".into(),
+                        name: "Card".into(),
+                        node_type: "FRAME".into(),
+                        width: 320,
+                        height: 180,
+                    }],
+                })
+            }
+
+            fn reveal_nodes(
+                &self,
+                _tab: u32,
+                _expected_file_key: &str,
+                _node_ids: &[String],
+                _timeout: Duration,
+            ) -> Result<canvas::RevealOutcome, String> {
+                self.reveal_result.lock().unwrap().clone()
+            }
+        }
+
+        struct BridgeTransport {
+            events: Mutex<Vec<Value>>,
+            toggled_properties: AtomicU64,
+            host: Arc<SelectionBridgeHost>,
+        }
+
+        impl PanelTransport for BridgeTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".into())
+            }
+
+            fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
+                Some(self.host.clone())
+            }
+
+            fn toggle_properties_panel(&self) {
+                self.toggled_properties.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let host = Arc::new(SelectionBridgeHost {
+            files: vec![canvas::ConnectedFile {
+                tab: 1,
+                file_key: "fileKey1".into(),
+                name: "Demo".into(),
+                shown: true,
+            }],
+            reveal_result: Mutex::new(Ok(canvas::RevealOutcome {
+                revealed: 0,
+                switched_page: false,
+            })),
+            snapshot_b64: VALID_PNG_B64.into(),
+        });
+        let transport = Arc::new(BridgeTransport {
+            events: Mutex::new(Vec::new()),
+            toggled_properties: AtomicU64::new(0),
+            host: Arc::clone(&host),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Some(ev) = transport.events.lock().unwrap().iter().find(|e| pred(e)).cloned() {
+                    return ev;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for event; got: {:?}", transport.events.lock().unwrap());
+        };
+
+        // 1. toggle_properties_panel dispatches to PanelTransport
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("toggle_properties_panel".into()),
+            ..Envelope::default()
+        });
+        assert_eq!(transport.toggled_properties.load(Ordering::Relaxed), 1);
+
+        // 2. reveal_node with revealed == 0 emits missing-node error
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("reveal_node".into()),
+            request_id: Some("rev-missing".into()),
+            node_id: Some("99-99".into()),
+            ..Envelope::default()
+        });
+        let missing = wait_event(&|e| e["event"] == "reveal_node_result" && e["requestId"] == "rev-missing");
+        assert_eq!(missing["ok"], false);
+        assert_eq!(missing["revealed"], 0);
+        assert_eq!(missing["error"], "该图层在当前画布中已不存在");
+
+        // 3. reveal_node succeeding with cross-page switch
+        *host.reveal_result.lock().unwrap() = Ok(canvas::RevealOutcome {
+            revealed: 1,
+            switched_page: true,
+        });
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("reveal_node".into()),
+            request_id: Some("rev-ok".into()),
+            node_id: Some("12-34".into()),
+            ..Envelope::default()
+        });
+        let ok_rev = wait_event(&|e| e["event"] == "reveal_node_result" && e["requestId"] == "rev-ok");
+        assert_eq!(ok_rev["ok"], true);
+        assert_eq!(ok_rev["revealed"], 1);
+        assert_eq!(ok_rev["switchedPage"], true);
+
+        // 4. get_selection emits selection_changed
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("get_selection".into()),
+            ..Envelope::default()
+        });
+        let sel = wait_event(&|e| e["event"] == "selection_changed");
+        assert_eq!(sel["fileKey"], "fileKey1");
+        assert_eq!(sel["selectionCount"], 1);
+        assert_eq!(sel["selection"][0]["id"], "12:34");
+
+        // 5. capture_selection_snapshot emits PNG image payload
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("capture_selection_snapshot".into()),
+            request_id: Some("snap-1".into()),
+            ..Envelope::default()
+        });
+        let snap = wait_event(&|e| e["event"] == "selection_snapshot_result" && e["requestId"] == "snap-1");
+        assert_eq!(snap["ok"], true);
+        assert_eq!(snap["image"]["mimeType"], "image/png");
+        assert_eq!(snap["image"]["data"], VALID_PNG_B64);
     }
 }
