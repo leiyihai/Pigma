@@ -7,7 +7,7 @@
 //
 // Zero external dependencies; DOM-only rendering (never uses innerHTML on model output).
 
-import { renderSafeMarkdown } from './markdown.js';
+import { normalizeFigmaNodeId, renderSafeMarkdown } from './markdown.js';
 export { renderSafeMarkdown };
 
 const BOTTOM_THRESHOLD_PX = 24;
@@ -284,6 +284,34 @@ function truncateSafeText(raw, maxChars) {
   return `${text.slice(0, maxChars)}\n…（已截断，共 ${text.length} 字符）`;
 }
 
+function extractToolNodeIds(args) {
+  let parsed = null;
+  if (args && typeof args === 'object') {
+    parsed = args;
+  } else if (typeof args === 'string' && args.trim().startsWith('{')) {
+    try {
+      parsed = JSON.parse(args);
+    } catch {
+      return [];
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return [];
+  const seen = new Set();
+  const out = [];
+  const addId = raw => {
+    if (typeof raw !== 'string') return;
+    const id = normalizeFigmaNodeId(raw);
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  addId(parsed.nodeId);
+  if (Array.isArray(parsed.nodeIds)) {
+    for (const item of parsed.nodeIds) addId(item);
+  }
+  return out.slice(0, 8);
+}
+
 export class ThreadViewport {
   constructor(rootEl, options = {}) {
     this.root = rootEl;
@@ -295,6 +323,7 @@ export class ThreadViewport {
     this.onImageContextMenu = typeof options.onImageContextMenu === 'function' ? options.onImageContextMenu : null;
     this.onRegenerateMessage = typeof options.onRegenerateMessage === 'function' ? options.onRegenerateMessage : null;
     this.onEditAndResend = typeof options.onEditAndResend === 'function' ? options.onEditAndResend : null;
+    this.onRevealNode = typeof options.onRevealNode === 'function' ? options.onRevealNode : null;
     this.pinnedToBottom = true;
     this.disclosurePaused = false;
     this.actionsDisabled = false;
@@ -617,7 +646,10 @@ export class ThreadViewport {
   }
 
   renderMarkdownInto(container, text) {
-    renderSafeMarkdown(container, text, this.onCopy ? { onCopy: this.onCopy } : {});
+    const mdOptions = {};
+    if (this.onCopy) mdOptions.onCopy = this.onCopy;
+    if (this.onRevealNode) mdOptions.onRevealNode = this.onRevealNode;
+    renderSafeMarkdown(container, text, mdOptions);
   }
 
   scheduleMarkdownRender(entry) {
@@ -1098,6 +1130,12 @@ export class ThreadViewport {
       li.className = 'aui-tool-item';
       const title = document.createElement('div');
       title.className = 'aui-tool-title';
+      const titleText = document.createElement('span');
+      titleText.className = 'aui-tool-title-text';
+      const nodePills = document.createElement('span');
+      nodePills.className = 'aui-tool-node-pills';
+      nodePills.hidden = true;
+      title.append(titleText, nodePills);
       const argsBox = document.createElement('pre');
       argsBox.className = 'aui-tool-args';
       argsBox.hidden = true;
@@ -1109,6 +1147,9 @@ export class ThreadViewport {
       tool = {
         li,
         title,
+        titleText,
+        nodePills,
+        nodeIdsKey: '',
         argsBox,
         output,
         name: name || '工具',
@@ -1133,8 +1174,32 @@ export class ThreadViewport {
     const label = formatToolLabel(tool.name);
     const dur = formatDuration(tool.durationMs);
     const statusLabel = dur ? `${tool.status} · ${dur}` : tool.status;
-    tool.title.textContent = `${label} · ${statusLabel}`;
+    tool.titleText.textContent = `${label} · ${statusLabel}`;
     tool.li.dataset.error = tool.isError ? 'true' : 'false';
+
+    const extractedNodeIds = extractToolNodeIds(args);
+    if (extractedNodeIds.length > 0) {
+      const nextKey = extractedNodeIds.join(',');
+      if (nextKey !== tool.nodeIdsKey) {
+        tool.nodeIdsKey = nextKey;
+        const buttons = extractedNodeIds.map(nodeId => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pi-node-pill';
+          btn.setAttribute('data-node-id', nodeId);
+          btn.textContent = nodeId;
+          btn.setAttribute('title', `在画布中定位：${nodeId}`);
+          btn.addEventListener('click', event => {
+            event?.preventDefault?.();
+            event?.stopPropagation?.();
+            this.onRevealNode?.({ nodeId, fileKey: null, label: nodeId });
+          });
+          return btn;
+        });
+        tool.nodePills.replaceChildren(...buttons);
+        tool.nodePills.hidden = false;
+      }
+    }
 
     if (typeof args === 'string' && args.trim()) {
       tool.argsBox.textContent = `参数：${truncateSafeText(args, MAX_TOOL_ARGS_CHARS)}`;

@@ -23,6 +23,50 @@ function isSafeDisplayUrl(rawUrl) {
   return SAFE_SCHEME_RE.test(trimmed);
 }
 
+export function normalizeFigmaNodeId(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  const decoded = text.replace(/%3a/gi, ':');
+  // Normalize hyphenated Figma node IDs (e.g. 12-34 or I12-34;56-78) to colon form
+  return decoded.replace(/(\d+)-(\d+)/g, '$1:$2');
+}
+
+export function parseFigmaNodeUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const nodeOnly = /^figma:\/\/node\/([^/?#\s]+)(?:[?#].*)?$/i.exec(trimmed);
+  if (nodeOnly) {
+    const nodeId = normalizeFigmaNodeId(nodeOnly[1]);
+    return nodeId ? { nodeId, fileKey: null } : null;
+  }
+  const withFile = /^figma:\/\/file\/([^/?#\s]+)\/node\/([^/?#\s]+)(?:[?#].*)?$/i.exec(trimmed);
+  if (withFile) {
+    const fileKey = withFile[1].trim();
+    const nodeId = normalizeFigmaNodeId(withFile[2]);
+    return nodeId ? { nodeId, fileKey: fileKey || null } : null;
+  }
+  return null;
+}
+
+function createNodePillNode(label, { nodeId, fileKey }, options = {}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'pi-node-pill';
+  btn.setAttribute('data-node-id', nodeId);
+  if (fileKey) {
+    btn.setAttribute('data-file-key', fileKey);
+  }
+  const displayLabel = String(label ?? '').trim() || nodeId;
+  btn.textContent = displayLabel;
+  btn.setAttribute('title', `在画布中定位：${displayLabel} (${nodeId})`);
+  btn.addEventListener('click', event => {
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    options.onRevealNode?.({ nodeId, fileKey: fileKey || null, label: displayLabel });
+  });
+  return btn;
+}
+
 function appendText(container, text) {
   if (!text) return;
   container.append(document.createTextNode(text));
@@ -82,21 +126,25 @@ function parseLinkTarget(text, openParenIdx) {
   return null;
 }
 
-function createSafeLinkNode(label, url, renderLabelInline) {
+function createSafeLinkNode(label, url, renderLabelInline, options = {}) {
   const span = document.createElement('span');
   span.className = 'aui-md-link';
   span.setAttribute('role', 'note');
   span.setAttribute('title', url);
   span.setAttribute('data-href', url);
   if (renderLabelInline) {
-    renderInlineSafe(span, label);
+    renderInlineSafe(span, label, 0, options);
   } else {
     span.textContent = label;
   }
   return span;
 }
 
-export function renderInlineSafe(container, input, depth = 0) {
+export function renderInlineSafe(container, input, depthOrOptions = 0, maybeOptions = {}) {
+  const depth = typeof depthOrOptions === 'number' ? depthOrOptions : 0;
+  const options = typeof depthOrOptions === 'object' && depthOrOptions !== null
+    ? depthOrOptions
+    : (maybeOptions || {});
   const text = String(input ?? '');
   if (!text) return;
   if (depth > 8) {
@@ -159,16 +207,23 @@ export function renderInlineSafe(container, input, depth = 0) {
       }
     }
 
-    // Markdown link `[label](url)` -> non-navigating safe display for http(s)/mailto; inert text for others
+    // Markdown link `[label](url)` -> figma:// node pills or non-navigating safe display for http(s)/mailto
     if (ch === '[') {
       const closeBracket = text.indexOf(']', i + 1);
       if (closeBracket > i + 1 && text[closeBracket + 1] === '(') {
         const target = parseLinkTarget(text, closeBracket + 1);
         if (target) {
           const label = text.slice(i + 1, closeBracket);
+          const figmaTarget = parseFigmaNodeUrl(target.url);
+          if (figmaTarget) {
+            flush();
+            container.append(createNodePillNode(label, figmaTarget, options));
+            i = target.endIdx + 1;
+            continue;
+          }
           if (isSafeDisplayUrl(target.url)) {
             flush();
-            container.append(createSafeLinkNode(label, target.url, true));
+            container.append(createSafeLinkNode(label, target.url, true, options));
             i = target.endIdx + 1;
             continue;
           }
@@ -188,7 +243,7 @@ export function renderInlineSafe(container, input, depth = 0) {
         while (/[.,;:!?。，；：！？]$/.test(url)) url = url.slice(0, -1);
         if (isSafeDisplayUrl(url)) {
           flush();
-          container.append(createSafeLinkNode(url, url, false));
+          container.append(createSafeLinkNode(url, url, false, options));
           i += url.length;
           continue;
         }
@@ -202,7 +257,7 @@ export function renderInlineSafe(container, input, depth = 0) {
         flush();
         const strong = document.createElement('strong');
         const em = document.createElement('em');
-        renderInlineSafe(em, text.slice(i + 3, closeIdx), depth + 1);
+        renderInlineSafe(em, text.slice(i + 3, closeIdx), depth + 1, options);
         strong.append(em);
         container.append(strong);
         i = closeIdx + 3;
@@ -217,7 +272,7 @@ export function renderInlineSafe(container, input, depth = 0) {
       if (closeIdx > i + 2) {
         flush();
         const strong = document.createElement('strong');
-        renderInlineSafe(strong, text.slice(i + 2, closeIdx), depth + 1);
+        renderInlineSafe(strong, text.slice(i + 2, closeIdx), depth + 1, options);
         container.append(strong);
         i = closeIdx + 2;
         continue;
@@ -231,7 +286,7 @@ export function renderInlineSafe(container, input, depth = 0) {
         flush();
         const del = document.createElement('del');
         del.className = 'aui-md-del';
-        renderInlineSafe(del, text.slice(i + 2, closeIdx), depth + 1);
+        renderInlineSafe(del, text.slice(i + 2, closeIdx), depth + 1, options);
         container.append(del);
         i = closeIdx + 2;
         continue;
@@ -245,7 +300,7 @@ export function renderInlineSafe(container, input, depth = 0) {
         if (closeIdx > i + 1 && text[closeIdx - 1] !== ' ') {
           flush();
           const em = document.createElement('em');
-          renderInlineSafe(em, text.slice(i + 1, closeIdx), depth + 1);
+          renderInlineSafe(em, text.slice(i + 1, closeIdx), depth + 1, options);
           container.append(em);
           i = closeIdx + 1;
           continue;
@@ -400,7 +455,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
     p.className = 'aui-md-p';
     for (let idx = 0; idx < paragraphLines.length; idx++) {
       if (idx > 0) p.append(document.createElement('br'));
-      renderInlineSafe(p, paragraphLines[idx]);
+      renderInlineSafe(p, paragraphLines[idx], 0, options);
     }
     container.append(p);
     paragraphLines = [];
@@ -436,7 +491,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
       const level = Math.min(heading[1].length, 4);
       const h = document.createElement(`h${level}`);
       h.className = `aui-md-heading aui-md-h${level}`;
-      renderInlineSafe(h, heading[2]);
+      renderInlineSafe(h, heading[2], 0, options);
       container.append(h);
       i++;
       continue;
@@ -470,7 +525,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
       for (let c = 0; c < headers.length; c++) {
         const th = document.createElement('th');
         if (aligns[c] && aligns[c] !== 'left') th.dataset.align = aligns[c];
-        renderInlineSafe(th, headers[c]);
+        renderInlineSafe(th, headers[c], 0, options);
         headTr.append(th);
       }
       thead.append(headTr);
@@ -483,7 +538,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
           for (let c = 0; c < headers.length; c++) {
             const td = document.createElement('td');
             if (aligns[c] && aligns[c] !== 'left') td.dataset.align = aligns[c];
-            renderInlineSafe(td, r[c] ?? '');
+            renderInlineSafe(td, r[c] ?? '', 0, options);
             tr.append(td);
           }
           tbody.append(tr);
@@ -521,7 +576,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
       } else {
         const qp = document.createElement('p');
         qp.className = 'aui-md-p';
-        renderInlineSafe(qp, quoteLines.join('\n'));
+        renderInlineSafe(qp, quoteLines.join('\n'), 0, options);
         quote.append(qp);
       }
       container.append(quote);
@@ -549,7 +604,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
         const li = document.createElement('li');
         for (let idx = 0; idx < itemLines.length; idx++) {
           if (idx > 0) li.append(document.createElement('br'));
-          renderInlineSafe(li, itemLines[idx]);
+          renderInlineSafe(li, itemLines[idx], 0, options);
         }
         ul.append(li);
       }
@@ -583,7 +638,7 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
         const li = document.createElement('li');
         for (let idx = 0; idx < itemLines.length; idx++) {
           if (idx > 0) li.append(document.createElement('br'));
-          renderInlineSafe(li, itemLines[idx]);
+          renderInlineSafe(li, itemLines[idx], 0, options);
         }
         ol.append(li);
       }

@@ -246,11 +246,13 @@ header, .pi-header {
   display: block;
 }
 
+.pi-toggle-properties,
 .pi-collapse-panel {
   transition: background-color 140ms ease, color 140ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .pi-toggle-properties,
   .pi-collapse-panel {
     transition: none;
   }
@@ -905,9 +907,25 @@ main {
 }
 
 .aui-tool-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
   font-weight: 550;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.aui-tool-title-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.aui-tool-node-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
 
 .aui-tool-args,
@@ -977,6 +995,40 @@ main {
   text-underline-offset: 2px;
   cursor: help;
   overflow-wrap: anywhere;
+}
+
+.pi-node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 42%, var(--border));
+  background: color-mix(in srgb, var(--brand) 11%, var(--bg-secondary));
+  color: var(--brand);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.45;
+  vertical-align: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.pi-node-pill:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand) 20%, var(--bg-secondary));
+  border-color: var(--brand);
+}
+.pi-node-pill:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.pi-node-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .aui-md-inline-code {
@@ -1357,6 +1409,85 @@ main {
   cursor: pointer;
 }
 .pi-queue-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pi-selection-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--brand) 9%, var(--bg-secondary));
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.pi-selection-chip[hidden] {
+  display: none;
+}
+
+.pi-selection-chip-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.pi-selection-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.pi-selection-chip-btn {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--brand) 42%, var(--border));
+  border-radius: 4px;
+  background: transparent;
+  color: var(--brand);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.pi-selection-chip-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  border-color: var(--brand);
+}
+.pi-selection-chip-btn:focus-visible,
+.pi-selection-chip-dismiss:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.pi-selection-chip-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pi-selection-chip-dismiss {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.pi-selection-chip-dismiss:hover {
   background: var(--hover);
   color: var(--text);
 }

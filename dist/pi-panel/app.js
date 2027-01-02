@@ -163,6 +163,78 @@ function createSteerIcon(doc) {
   return svg;
 }
 
+function createTogglePropertiesIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-header-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl(doc, 'rect', {
+      x: 2,
+      y: 2.5,
+      width: 12,
+      height: 11,
+      rx: 2,
+      stroke: 'currentColor',
+      'stroke-width': '1.3',
+    }),
+    svgEl(doc, 'path', {
+      d: 'M8.5 2.5v11',
+      stroke: 'currentColor',
+      'stroke-width': '1.3',
+    }),
+    svgEl(doc, 'path', {
+      d: 'M10.5 5.75h2M10.5 8.25h2M10.5 10.75h1.5',
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+      'stroke-linecap': 'round',
+    }),
+  );
+  return svg;
+}
+
+function normalizeSelectionPayload(data) {
+  const rawItems = Array.isArray(data?.selection) ? data.selection : [];
+  const selection = rawItems
+    .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim())
+    .map(item => ({
+      id: item.id.trim(),
+      name: typeof item.name === 'string' ? item.name.trim() : '',
+      type: typeof item.type === 'string' ? item.type.trim() : '',
+      width: typeof item.width === 'number' && Number.isFinite(item.width) ? item.width : 0,
+      height: typeof item.height === 'number' && Number.isFinite(item.height) ? item.height : 0,
+    }));
+  const selectionCount = typeof data?.selectionCount === 'number' && Number.isFinite(data.selectionCount)
+    ? Math.max(0, Math.floor(data.selectionCount))
+    : selection.length;
+  return {
+    ...(typeof data?.fileKey === 'string' && data.fileKey.trim() ? { fileKey: data.fileKey.trim() } : {}),
+    ...(typeof data?.fileName === 'string' && data.fileName.trim() ? { fileName: data.fileName.trim() } : {}),
+    ...(typeof data?.pageId === 'string' && data.pageId.trim() ? { pageId: data.pageId.trim() } : {}),
+    ...(typeof data?.pageName === 'string' && data.pageName.trim() ? { pageName: data.pageName.trim() } : {}),
+    selectionCount,
+    selection,
+  };
+}
+
+function selectionSignature(ctx) {
+  if (!ctx || !ctx.selectionCount) return '';
+  const ids = (ctx.selection || []).map(item => item.id).join(',');
+  return `${ctx.fileKey || ''}|${ctx.pageId || ''}|${ctx.selectionCount}|${ids}`;
+}
+
+function formatSelectionChipLabel(ctx) {
+  const count = ctx?.selectionCount || 0;
+  if (count <= 0) return '';
+  const first = ctx.selection?.[0];
+  const primaryName = first?.name || first?.id || '图层';
+  return count > 1 ? `已选：${primaryName} 等 ${count} 项` : `已选：${primaryName}`;
+}
+
 function createCollapsePanelIcon(doc) {
   const svg = svgEl(doc, 'svg', {
     class: 'pi-header-icon',
@@ -227,7 +299,9 @@ export function mountPiPanel({
   stopButton = null,
   steerButton = null,
   newSessionButton = null,
+  togglePropertiesButton = null,
   collapseButton = null,
+  selectionChip = null,
   attachButton = null,
   draftInput,
   statusRoot = null,
@@ -239,6 +313,13 @@ export function mountPiPanel({
   doc = typeof document !== 'undefined' ? document : null,
 }) {
   if (!threadRoot || !sendButton || !draftInput || !draftApi) return null;
+
+  const resolvedTogglePropertiesBtn = togglePropertiesButton
+    || headerRoot?.querySelector?.('[data-role="toggle-properties"]')
+    || null;
+  const resolvedSelectionChip = selectionChip
+    || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="selection-chip"]')
+    || null;
 
   let busy = false;
   let sending = false;
@@ -259,6 +340,9 @@ export function mountPiPanel({
   let pendingImageThread = null;
   let threadChip = null;
   let threadChipText = null;
+  let currentSelection = null;
+  let dismissedSelectionSig = null;
+  let pendingSelectionSnapshot = null;
   let queueing = false;
   let nextUserTurnIndex = 0;
   let currentUserTurnIndex = null;
@@ -274,6 +358,7 @@ export function mountPiPanel({
   const pendingCopies = new Map();
   const pendingImageCopies = new Map();
   const pendingClipboardFiles = new Map();
+  const pendingReveals = new Set();
 
   const requestClipboardFiles = () => {
     if (!host) return Promise.resolve(null);
@@ -358,6 +443,18 @@ export function mountPiPanel({
   let imageCards = null;
   const thread = new ThreadViewport(threadRoot, {
     onCopy: copyText,
+    onRevealNode: ({ nodeId, fileKey }) => {
+      if (!host || !nodeId) return;
+      const requestId = nextId('reveal');
+      pendingReveals.add(requestId);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'reveal_node',
+        requestId,
+        nodeId,
+        ...(fileKey ? { fileKey } : {}),
+      }));
+    },
     onRegenerateMessage: ({ userTurnIndex }) => {
       if (isLocked() || !host || typeof userTurnIndex !== 'number') return;
       const originalText = userTurnTexts.get(userTurnIndex) || '';
@@ -485,6 +582,77 @@ export function mountPiPanel({
   const clearPendingImageThread = () => {
     pendingImageThread = null;
     renderThreadChip();
+  };
+
+  const getActiveSelectionContext = () => {
+    if (!currentSelection || currentSelection.selectionCount <= 0) return null;
+    const sig = selectionSignature(currentSelection);
+    if (!sig || sig === dismissedSelectionSig) return null;
+    return {
+      ...currentSelection,
+      selection: currentSelection.selection.map(item => ({ ...item })),
+    };
+  };
+
+  const renderSelectionChip = () => {
+    if (!resolvedSelectionChip || !doc) return;
+    const active = getActiveSelectionContext();
+    if (!active) {
+      resolvedSelectionChip.hidden = true;
+      resolvedSelectionChip.replaceChildren();
+      return;
+    }
+
+    const labelEl = doc.createElement('span');
+    labelEl.className = 'pi-selection-chip-label';
+    const labelText = formatSelectionChipLabel(active);
+    labelEl.textContent = labelText;
+    const names = active.selection.map(item => item.name || item.id).filter(Boolean).join('、');
+    labelEl.title = names ? `${labelText}（${names}）` : labelText;
+
+    const actionsEl = doc.createElement('div');
+    actionsEl.className = 'pi-selection-chip-actions';
+
+    const snapBtn = doc.createElement('button');
+    snapBtn.type = 'button';
+    snapBtn.className = 'pi-selection-chip-btn';
+    snapBtn.setAttribute('data-role', 'selection-snapshot');
+    snapBtn.setAttribute('aria-label', '附加当前选区截图');
+    snapBtn.setAttribute('title', '截取当前选中图层作为参考图');
+    snapBtn.textContent = pendingSelectionSnapshot ? '截图中…' : '附图';
+    snapBtn.disabled = Boolean(pendingSelectionSnapshot) || !host;
+    snapBtn.addEventListener('click', () => {
+      if (!host || pendingSelectionSnapshot || !getActiveSelectionContext()) return;
+      if (draftApi.getAttachments().length >= 4) {
+        draftApi.setStatus('参考图已满 4 张，请先移除一张再附图', true);
+        return;
+      }
+      const requestId = nextId('sel-snap');
+      pendingSelectionSnapshot = requestId;
+      renderSelectionChip();
+      draftApi.setStatus('正在截取选中图层…', false);
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'capture_selection_snapshot',
+        requestId,
+      }));
+    });
+
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'pi-selection-chip-dismiss';
+    dismissBtn.setAttribute('data-role', 'selection-dismiss');
+    dismissBtn.setAttribute('aria-label', '取消附加当前选区');
+    dismissBtn.setAttribute('title', '本次不附加当前选区');
+    dismissBtn.textContent = '×';
+    dismissBtn.addEventListener('click', () => {
+      dismissedSelectionSig = selectionSignature(currentSelection);
+      renderSelectionChip();
+    });
+
+    actionsEl.append(snapBtn, dismissBtn);
+    resolvedSelectionChip.replaceChildren(labelEl, actionsEl);
+    resolvedSelectionChip.hidden = false;
   };
 
   const snapshotImageThread = () => (
@@ -1121,7 +1289,7 @@ export function mountPiPanel({
   };
 
   const dispatchPayload = (payload, { fromQueue = false } = {}) => {
-    const { text, encodedImages, encodedFiles, displayFiles, imageThread = null } = payload;
+    const { text, encodedImages, encodedFiles, displayFiles, imageThread = null, selectionContext = null } = payload;
     const builtin = readBuiltin(text);
     if (builtin) {
       if (builtin.name === 'new' || builtin.name === 'clear') {
@@ -1167,6 +1335,7 @@ export function mountPiPanel({
       text,
       images: encodedImages,
       ...(encodedFiles.length > 0 ? { files: encodedFiles.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
+      ...(selectionContext ? { selectionContext } : {}),
       ...(imageThread?.threadId ? {
         imageThreadId: imageThread.threadId,
         ...(imageThread.sourcePath ? { imageThreadPath: imageThread.sourcePath } : {}),
@@ -1195,6 +1364,7 @@ export function mountPiPanel({
 
     const builtin = readBuiltin(text);
     const imageThread = snapshotImageThread();
+    const selectionContext = getActiveSelectionContext();
     const imageThreadAttachmentIndex = pendingImageThread
       ? attachments.findIndex(att => att?.continueEditId === pendingImageThread.attachmentToken)
       : -1;
@@ -1224,6 +1394,7 @@ export function mountPiPanel({
         text,
         imageThread,
         imageThreadAttachmentIndex,
+        selectionContext,
         ...encoded,
       });
       draftApi.clearDraft();
@@ -1255,7 +1426,7 @@ export function mountPiPanel({
       return;
     }
 
-    dispatchPayload({ text, imageThread, ...encoded });
+    dispatchPayload({ text, imageThread, selectionContext, ...encoded });
   };
 
   const submitSteer = async () => {
@@ -1274,6 +1445,7 @@ export function mountPiPanel({
       return;
     }
     const imageThread = snapshotImageThread();
+    const selectionContext = getActiveSelectionContext();
     steering = true;
     updateControls();
     draftApi.setStatus('正在发送转向指令…', false);
@@ -1302,6 +1474,7 @@ export function mountPiPanel({
       text,
       images: encoded.encodedImages,
       ...(encoded.encodedFiles.length > 0 ? { files: encoded.encodedFiles.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
+      ...(selectionContext ? { selectionContext } : {}),
       ...(imageThread?.threadId ? {
         imageThreadId: imageThread.threadId,
         ...(imageThread.sourcePath ? { imageThreadPath: imageThread.sourcePath } : {}),
@@ -1357,6 +1530,15 @@ export function mountPiPanel({
     void submitSteer();
   });
   newSessionButton?.addEventListener('click', () => requestNewSession());
+  if (resolvedTogglePropertiesBtn) {
+    if (resolvedTogglePropertiesBtn.children.length === 0 && !resolvedTogglePropertiesBtn.textContent?.trim()) {
+      resolvedTogglePropertiesBtn.append(createTogglePropertiesIcon(doc));
+    }
+    resolvedTogglePropertiesBtn.addEventListener('click', () => {
+      if (!host) return;
+      host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'toggle_properties_panel' }));
+    });
+  }
   if (collapseButton) {
     if (collapseButton.children.length === 0 && !collapseButton.textContent?.trim()) {
       collapseButton.append(createCollapsePanelIcon(doc));
@@ -1480,6 +1662,49 @@ export function mountPiPanel({
         case 'theme':
           applyTheme(data.theme);
           break;
+        case 'selection_changed': {
+          const nextSel = normalizeSelectionPayload(data);
+          if (nextSel.selectionCount > 0) {
+            const nextSig = selectionSignature(nextSel);
+            currentSelection = nextSel;
+            if (data.forceShow === true || nextSig !== dismissedSelectionSig) {
+              dismissedSelectionSig = null;
+            }
+          } else {
+            currentSelection = null;
+            dismissedSelectionSig = null;
+          }
+          renderSelectionChip();
+          break;
+        }
+        case 'selection_snapshot_result': {
+          if (pendingSelectionSnapshot && data.requestId && data.requestId !== pendingSelectionSnapshot) {
+            break;
+          }
+          pendingSelectionSnapshot = null;
+          renderSelectionChip();
+          if (data.ok && data.image?.data) {
+            draftApi.addExternalAttachments?.([{
+              kind: 'image',
+              data: data.image.data,
+              mimeType: data.image.mimeType || 'image/png',
+            }]);
+            draftApi.setStatus('已附加当前选区截图', false);
+            updateControls();
+          } else {
+            draftApi.setStatus(data.error || '截取当前选区失败', true);
+          }
+          break;
+        }
+        case 'reveal_node_result': {
+          if (data.requestId) pendingReveals.delete(data.requestId);
+          if (!data.ok) {
+            draftApi.setStatus(data.error || '该图层在当前画布中已不存在', true);
+          } else if (data.switchedPage) {
+            draftApi.setStatus('已切换页面并定位到目标图层', false);
+          }
+          break;
+        }
         case 'copy_result':
           pendingCopies.get(data.requestId)?.(Boolean(data.ok));
           break;
@@ -2138,9 +2363,17 @@ export function mountPiPanel({
           break;
       }
     });
+    const requestSelection = () => {
+      host.postMessage(JSON.stringify({
+        channel: CHANNEL,
+        cmd: 'get_selection',
+        requestId: nextId('sel'),
+      }));
+    };
     const notifyReady = () => {
       if (!doc || !doc.hidden) {
         host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'ready' }));
+        requestSelection();
       }
     };
     notifyReady();
@@ -2162,7 +2395,9 @@ function init() {
     stopButton: document.querySelector('.pi-stop'),
     steerButton: document.querySelector('.pi-steer'),
     newSessionButton: document.querySelector('button[aria-label="新建会话"]'),
+    togglePropertiesButton: document.querySelector('[data-role="toggle-properties"]'),
     collapseButton: document.querySelector('[data-role="collapse-panel"]') || document.querySelector('button[aria-label="收起 Pi 面板"]'),
+    selectionChip: document.querySelector('[data-role="selection-chip"]'),
     attachButton: document.querySelector('[data-role="attach-btn"]'),
     draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),
     statusRoot: document.querySelector('.pi-status-bar'),

@@ -20,6 +20,7 @@
     </div>
     <div class="pi-header-actions">
       <button type="button" class="pi-icon-btn pi-new-session" aria-label="新建会话" title="新建会话"></button>
+      <button type="button" class="pi-icon-btn pi-toggle-properties" data-role="toggle-properties" aria-label="切换属性面板 / 并排" title="切换属性面板 / 并排"></button>
       <button type="button" class="pi-icon-btn pi-collapse-panel" data-role="collapse-panel" aria-label="收起 Pi 面板" title="收起 Pi 面板（Ctrl+`）"></button>
     </div>
     <div class="pi-session-popover" data-role="session-popover" hidden></div>
@@ -34,6 +35,7 @@
       <div id="pi-slash-commands" class="pi-slash-menu" role="listbox" aria-label="斜杠指令" data-role="slash-menu" hidden></div>
       <section class="pi-queue" data-role="queue" aria-label="排队消息" hidden></section>
       <p role="status" data-idle="true">支持粘贴或拖入图片、Excel、Markdown、TXT 等文件</p>
+      <div class="pi-selection-chip" data-role="selection-chip" hidden></div>
       <div class="pi-composer-box">
         <ul aria-label="参考图附件"></ul>
         <textarea aria-label="Pi 草稿" placeholder="输入内容，或粘贴/拖入图片与文档（Enter 发送，Shift+Enter 换行）" autocomplete="off" spellcheck="false"></textarea>
