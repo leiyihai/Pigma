@@ -7,7 +7,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -667,16 +667,51 @@ fn extract_user_preview_from_content(content: Option<&Value>) -> Option<String> 
     saw_image.then(|| "[参考图]".to_string())
 }
 
-fn scan_session_file(path: &Path, file_name: String) -> Option<SessionListItem> {
-    let file = std::fs::File::open(path).ok()?;
-    let updated_at_ms = file
-        .metadata()
+type SessionScanCache = HashMap<PathBuf, (u64, u64, Option<SessionListItem>)>;
+
+static SESSION_SCAN_CACHE: OnceLock<Mutex<SessionScanCache>> = OnceLock::new();
+
+#[cfg(test)]
+static SESSION_SCAN_READS_BY_PATH: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+
+#[cfg(test)]
+fn session_scan_reads_for(path: &Path) -> u64 {
+    SESSION_SCAN_READS_BY_PATH
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(path)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn session_scan_cache() -> &'static Mutex<SessionScanCache> {
+    SESSION_SCAN_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_mtime_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
         .ok()
-        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
 
+fn scan_session_file_uncached(
+    path: &Path,
+    file_name: String,
+    updated_at_ms: u64,
+) -> Option<SessionListItem> {
+    #[cfg(test)]
+    {
+        let mut counts = SESSION_SCAN_READS_BY_PATH
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap();
+        *counts.entry(path.to_path_buf()).or_insert(0) += 1;
+    }
+
+    let file = std::fs::File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
     let mut id: Option<String> = None;
@@ -774,11 +809,41 @@ fn scan_session_file(path: &Path, file_name: String) -> Option<SessionListItem> 
     })
 }
 
+fn scan_session_file(path: &Path, file_name: String) -> Option<SessionListItem> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_ms = file_mtime_ms(&meta);
+    let file_len = meta.len();
+
+    if let Some((cached_ms, cached_len, cached_item)) =
+        session_scan_cache().lock().unwrap().get(path)
+    {
+        if *cached_ms == modified_ms && *cached_len == file_len {
+            return cached_item.clone();
+        }
+    }
+
+    let scanned = scan_session_file_uncached(path, file_name, modified_ms);
+    session_scan_cache()
+        .lock()
+        .unwrap()
+        .insert(path.to_path_buf(), (modified_ms, file_len, scanned.clone()));
+    scanned
+}
+
+pub fn read_session_list_item(path: &Path) -> Option<SessionListItem> {
+    let file_name = path.file_name()?.to_str()?.to_string();
+    if !is_safe_session_file_name(&file_name) {
+        return None;
+    }
+    scan_session_file(path, file_name)
+}
+
 pub fn list_sessions_in_dir(session_dir: &Path) -> Vec<SessionListItem> {
     let Ok(entries) = std::fs::read_dir(session_dir) else {
         return Vec::new();
     };
     let mut items = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -792,16 +857,204 @@ pub fn list_sessions_in_dir(session_dir: &Path) -> Vec<SessionListItem> {
         if !is_safe_session_file_name(&file_name) {
             continue;
         }
-        if let Some(item) = scan_session_file(&entry.path(), file_name) {
+        let path = entry.path();
+        seen_paths.insert(path.clone());
+        if let Some(item) = scan_session_file(&path, file_name) {
             items.push(item);
         }
     }
+    // Prune cache entries for deleted files in this session_dir
+    session_scan_cache()
+        .lock()
+        .unwrap()
+        .retain(|cached_path, _| {
+            cached_path.parent() != Some(session_dir) || seen_paths.contains(cached_path)
+        });
     items.sort_by(|a, b| {
         b.updated_at_ms
             .cmp(&a.updated_at_ms)
             .then_with(|| b.file_name.cmp(&a.file_name))
     });
     items
+}
+
+struct ParsedTreeEntry {
+    id: String,
+    parent_id: Option<String>,
+    record: Value,
+    children: Vec<usize>,
+}
+
+fn slim_tree_entry(record: &Value) -> Value {
+    if record.get("type").and_then(Value::as_str) != Some("message") {
+        return record.clone();
+    }
+    let Some(obj) = record.as_object() else {
+        return record.clone();
+    };
+    let mut slim = Map::new();
+    for key in ["id", "parentId", "type", "timestamp"] {
+        if let Some(val) = obj.get(key) {
+            slim.insert(key.to_string(), val.clone());
+        }
+    }
+    if let Some(msg_obj) = obj.get("message").and_then(Value::as_object) {
+        let mut slim_msg = Map::new();
+        if let Some(role) = msg_obj.get("role") {
+            slim_msg.insert("role".to_string(), role.clone());
+        }
+        if let Some(content) = msg_obj.get("content") {
+            match content {
+                Value::String(_) => {
+                    slim_msg.insert("content".to_string(), content.clone());
+                }
+                Value::Array(blocks) => {
+                    // Omit raw base64 image payloads from tree nodes so hydration does not duplicate them
+                    let slim_blocks: Vec<Value> = blocks
+                        .iter()
+                        .filter(|b| b.get("type").and_then(Value::as_str) != Some("image"))
+                        .cloned()
+                        .collect();
+                    slim_msg.insert("content".to_string(), Value::Array(slim_blocks));
+                }
+                _ => {}
+            }
+        }
+        slim.insert("message".to_string(), Value::Object(slim_msg));
+    }
+    Value::Object(slim)
+}
+
+fn build_jsonl_tree_node(
+    idx: usize,
+    entries: &[ParsedTreeEntry],
+    visited: &mut [bool],
+) -> Option<Value> {
+    if visited[idx] {
+        return None;
+    }
+    visited[idx] = true;
+    let children: Vec<Value> = entries[idx]
+        .children
+        .iter()
+        .filter_map(|&child_idx| build_jsonl_tree_node(child_idx, entries, visited))
+        .collect();
+    Some(json!({
+        "entry": slim_tree_entry(&entries[idx].record),
+        "children": children,
+    }))
+}
+
+/// Reads a Pi v3 `.jsonl` session file directly from disk, building the `SessionTreeSnapshot`
+/// and extracting the active root-to-leaf `AgentMessage` list without RPC round-trips
+pub fn load_session_from_jsonl(path: &Path) -> Option<(Vec<Value>, SessionTreeSnapshot)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::new();
+    let mut entries: Vec<ParsedTreeEntry> = Vec::new();
+    let mut id_to_index: HashMap<String, usize> = HashMap::new();
+
+    while let Ok(Some(line)) = read_jsonl_line(&mut reader, &mut buf) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: Value = serde_json::from_str(&line).ok()?;
+        let rec_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+        if rec_type == "session" {
+            continue;
+        }
+        let id = record
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let Some(id) = id else {
+            if matches!(rec_type, "message" | "compaction") {
+                return None;
+            }
+            continue;
+        };
+        let parent_id = record
+            .get("parentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let idx = entries.len();
+        id_to_index.insert(id.clone(), idx);
+        entries.push(ParsedTreeEntry {
+            id,
+            parent_id,
+            record,
+            children: Vec::new(),
+        });
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let leaf_idx = entries.len() - 1;
+    let leaf_id = entries[leaf_idx].id.clone();
+
+    let mut roots: Vec<usize> = Vec::new();
+    for idx in 0..entries.len() {
+        let parent_idx = entries[idx]
+            .parent_id
+            .as_deref()
+            .and_then(|pid| id_to_index.get(pid).copied())
+            .filter(|&p| p != idx);
+        if let Some(p) = parent_idx {
+            entries[p].children.push(idx);
+        } else {
+            roots.push(idx);
+        }
+    }
+
+    let mut active_indices = Vec::new();
+    let mut active_visited = vec![false; entries.len()];
+    let mut cur = Some(leaf_idx);
+    while let Some(idx) = cur {
+        if active_visited[idx] {
+            break;
+        }
+        active_visited[idx] = true;
+        active_indices.push(idx);
+        cur = entries[idx]
+            .parent_id
+            .as_deref()
+            .and_then(|pid| id_to_index.get(pid).copied());
+    }
+    active_indices.reverse();
+
+    let mut tree_visited = vec![false; entries.len()];
+    let tree: Vec<Value> = roots
+        .iter()
+        .filter_map(|&root_idx| build_jsonl_tree_node(root_idx, &entries, &mut tree_visited))
+        .collect();
+
+    let mut messages = Vec::new();
+    for idx in active_indices {
+        if entries[idx].record.get("type").and_then(Value::as_str) == Some("message") {
+            if let Some(msg) = entries[idx]
+                .record
+                .as_object_mut()
+                .and_then(|obj| obj.remove("message"))
+                .filter(|v| v.is_object())
+            {
+                messages.push(msg);
+            }
+        }
+    }
+
+    Some((
+        messages,
+        SessionTreeSnapshot {
+            tree,
+            leaf_id: Some(leaf_id),
+        },
+    ))
 }
 
 fn user_home_dir() -> Option<PathBuf> {
@@ -3709,6 +3962,132 @@ async function handle(rec) {
         assert!(deltas2.contains("ask=cancelled"), "deltas2={deltas2}");
 
         client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_sessions_in_dir_caches_unchanged_files_and_invalidates_on_change() {
+        let dir = temp_dir("scan-cache");
+        let file_a = dir.join("2026-02-01_a.jsonl");
+        let file_b = dir.join("2026-02-02_b.jsonl");
+        std::fs::write(
+            &file_a,
+            concat!(
+                "{\"type\":\"session\",\"id\":\"cache-a\"}\n",
+                "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hello a\"}}\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &file_b,
+            concat!(
+                "{\"type\":\"session\",\"id\":\"cache-b\"}\n",
+                "{\"type\":\"message\",\"id\":\"m2\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hello b\"}}\n",
+            ),
+        )
+        .unwrap();
+
+        let first = list_sessions_in_dir(&dir);
+        assert_eq!(first.len(), 2);
+        assert_eq!(session_scan_reads_for(&file_a), 1);
+        assert_eq!(session_scan_reads_for(&file_b), 1);
+
+        // Second scan on unchanged files must hit the (mtime, len) cache with zero disk reads
+        let second = list_sessions_in_dir(&dir);
+        assert_eq!(second, first);
+        assert_eq!(
+            session_scan_reads_for(&file_a),
+            1,
+            "unchanged file_a should be served from in-memory cache"
+        );
+        assert_eq!(
+            session_scan_reads_for(&file_b),
+            1,
+            "unchanged file_b should be served from in-memory cache"
+        );
+
+        // Mutating file_a (size + content) invalidates only file_a while file_b remains cached
+        std::fs::write(
+            &file_a,
+            concat!(
+                "{\"type\":\"session\",\"id\":\"cache-a\"}\n",
+                "{\"type\":\"session_info\",\"id\":\"si1\",\"parentId\":null,\"name\":\"Renamed A\"}\n",
+                "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":\"si1\",\"message\":{\"role\":\"user\",\"content\":\"hello a\"}}\n",
+                "{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"message\":{\"role\":\"assistant\",\"content\":\"reply a\"}}\n",
+            ),
+        )
+        .unwrap();
+        let third = list_sessions_in_dir(&dir);
+        assert_eq!(
+            session_scan_reads_for(&file_a),
+            2,
+            "modified file_a should be re-parsed from disk"
+        );
+        assert_eq!(
+            session_scan_reads_for(&file_b),
+            1,
+            "unchanged file_b should remain cached"
+        );
+        let item_a = third.iter().find(|i| i.id == "cache-a").unwrap();
+        assert_eq!(item_a.name.as_deref(), Some("Renamed A"));
+        assert_eq!(item_a.message_count, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_session_from_jsonl_reconstructs_active_branch_and_multi_branch_tree() {
+        let dir = temp_dir("jsonl-fast-load");
+        let path = dir.join("2026-02-03_branched.jsonl");
+        let content = format!(
+            concat!(
+                "{{\"type\":\"session\",\"version\":3,\"id\":\"sess-br\"}}\n",
+                "{{\"type\":\"message\",\"id\":\"u0\",\"parentId\":null,\"message\":{{\"role\":\"user\",\"content\":\"第一轮\"}}}}\n",
+                "{{\"type\":\"message\",\"id\":\"a0\",\"parentId\":\"u0\",\"message\":{{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{{\"type\":\"text\",\"text\":\"回答一\"}}]}}}}\n",
+                "{{\"type\":\"compaction\",\"id\":\"c1\",\"parentId\":\"a0\",\"tokensBefore\":80000,\"estimatedTokensAfter\":12000,\"summary\":\"压缩摘要\"}}\n",
+                "{{\"type\":\"message\",\"id\":\"u1-old\",\"parentId\":\"c1\",\"message\":{{\"role\":\"user\",\"content\":\"旧第二轮\"}}}}\n",
+                "{{\"type\":\"message\",\"id\":\"a1-old\",\"parentId\":\"u1-old\",\"message\":{{\"role\":\"assistant\",\"content\":\"旧回答二\"}}}}\n",
+                "{{\"type\":\"message\",\"id\":\"u1\",\"parentId\":\"c1\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"第二轮\"}},{{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"{img}\"}}]}}}}\n",
+                "{{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{{\"type\":\"text\",\"text\":\"回答二\"}}]}}}}\n"
+            ),
+            img = PNG_16X16_B64
+        );
+        std::fs::write(&path, content).unwrap();
+
+        let (messages, snap) = load_session_from_jsonl(&path).expect("should parse v3 jsonl");
+        assert_eq!(snap.leaf_id.as_deref(), Some("a1"));
+        assert_eq!(messages.len(), 4, "active path should contain only u0, a0, u1, a1");
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "第一轮");
+        assert_eq!(messages[2]["role"], "user");
+        let u1_blocks = messages[2]["content"].as_array().unwrap();
+        assert_eq!(u1_blocks.len(), 2, "messages must preserve image blocks");
+        assert_eq!(u1_blocks[1]["type"], "image");
+
+        // Tree preserves multi-branch structure and compaction entry without duplicating image payloads
+        assert_eq!(snap.tree.len(), 1);
+        let c1 = &snap.tree[0]["children"][0]["children"][0];
+        assert_eq!(c1["entry"]["id"], "c1");
+        assert_eq!(c1["entry"]["type"], "compaction");
+        let c1_children = c1["children"].as_array().unwrap();
+        assert_eq!(c1_children.len(), 2);
+        assert_eq!(c1_children[0]["entry"]["id"], "u1-old");
+        assert_eq!(c1_children[1]["entry"]["id"], "u1");
+        let tree_u1_blocks = c1_children[1]["entry"]["message"]["content"].as_array().unwrap();
+        assert!(
+            tree_u1_blocks.iter().all(|b| b["type"] != "image"),
+            "tree nodes should omit raw base64 image blocks"
+        );
+
+        // Legacy/stub file without entry ids returns None so caller falls back to RPC
+        let legacy = dir.join("2026-02-04_legacy.jsonl");
+        std::fs::write(
+            &legacy,
+            "{\"type\":\"session\",\"id\":\"legacy\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+        assert!(load_session_from_jsonl(&legacy).is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

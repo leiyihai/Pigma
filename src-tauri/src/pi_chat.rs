@@ -21,12 +21,12 @@ use webview2_com::{take_pwstr, CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
 use crate::pi_rpc::{
-    is_safe_session_file_name, list_sessions_in_dir, migrate_legacy_sessions,
-    native_pi_session_dir, parse_usage_extension_record, read_git_branch, resolve_workspace_root,
-    save_last_session_in, ForkMessage, ModelOption, NewSessionOutcome, PiEventHandler, PiLaunch,
-    PiRpcClient, PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot,
-    SessionTreeSnapshot, SubscriptionUsage, SwitchSessionOutcome, ASK_DIALOG, NAV_TREE_STATUS_KEY,
-    STEPS_STATUS_KEY,
+    is_safe_session_file_name, list_sessions_in_dir, load_session_from_jsonl,
+    migrate_legacy_sessions, native_pi_session_dir, parse_usage_extension_record, read_git_branch,
+    read_session_list_item, resolve_workspace_root, save_last_session_in, ForkMessage, ModelOption,
+    NewSessionOutcome, PiEventHandler, PiLaunch, PiRpcClient, PrivateUiJob, PromptDisposition,
+    PromptImage, SessionStatsSnapshot, SessionTreeSnapshot, SubscriptionUsage,
+    SwitchSessionOutcome, ASK_DIALOG, NAV_TREE_STATUS_KEY, STEPS_STATUS_KEY,
 };
 
 use super::insert::{self, GeneratedImagePayload, InsertOutcome, InsertProposal};
@@ -755,6 +755,7 @@ struct ChatState {
     workspaces: Option<(PathBuf, Workspaces)>,
     workspace_switching: bool,
     client_epoch: u64,
+    switch_epoch: u64,
     terminal_dialog_cancelled: bool,
     shutting_down: bool,
     status: SessionStatusPayload,
@@ -1196,6 +1197,7 @@ impl PiChatSession {
             state.unread_result = false;
             state.turn_user_aborted = false;
             state.client_epoch = 0;
+            state.switch_epoch = state.switch_epoch.wrapping_add(1);
             state.workspace_switching = false;
             state.busy = false;
             state.sending = false;
@@ -2294,6 +2296,7 @@ impl PiChatSession {
                 let state_ev = {
                     let mut state = session.state.lock().unwrap();
                     state.resetting = false;
+                    state.switch_epoch = state.switch_epoch.wrapping_add(1);
                     state.current_assistant_id = None;
                     state.last_assistant_id = None;
                     state.buffering_turn = false;
@@ -2588,34 +2591,75 @@ impl PiChatSession {
             match client.switch_session(&target_path, NEW_SESSION_TIMEOUT) {
                 Ok(SwitchSessionOutcome::Switched) => {
                     session.figwright.reset();
-                    {
+                    let session_meta = read_session_list_item(&target_path);
+                    let target_file_str = target_path.to_string_lossy().into_owned();
+                    let (expected_client_epoch, expected_switch_epoch) = {
                         let mut state = session.state.lock().unwrap();
+                        state.switch_epoch = state.switch_epoch.wrapping_add(1);
                         state.current_assistant_id = None;
                         state.last_assistant_id = None;
                         state.buffering_turn = false;
                         state.buffered_events.clear();
                         state.pending_model_target = None;
+                        state.status.session_file = Some(target_file_str.clone());
+                        if let Some(meta) = &session_meta {
+                            state.status.session_id = Some(meta.id.clone());
+                            state.status.session_name = meta.name.clone();
+                        } else {
+                            state.status.session_name = None;
+                        }
                         state.status.set_usage(SubscriptionUsage::unavailable());
                         state.reset_turn_image_state();
                         state.reset_session_title_state();
                         state.generated_images.clear();
                         state.hydrated_once = true;
-                    }
+                        (state.client_epoch, state.switch_epoch)
+                    };
                     session.transport.invalidate_insert();
                     if let (Ok(session_dir), Ok(support_dir)) =
                         (session.active_session_dir(), session.active_support_dir())
                     {
                         let _ = save_last_session_in(&session_dir, &support_dir, &target_path);
                     }
-                    let status =
-                        refresh_status_with_client(&session.state, &client, &workspace, false);
-                    session.hydrate_switched_session(&client);
+
+                    // Hydrate directly from local .jsonl without blocking on RPC get_messages/get_tree
+                    let local_hydrated = load_session_from_jsonl(&target_path)
+                        .filter(|(msgs, _)| !msgs.is_empty());
+                    let hydrated_payload = if let Some((messages, tree_snapshot)) = local_hydrated {
+                        let mut state = session.state.lock().unwrap();
+                        state.successful_turns_in_session =
+                            state.successful_turns_in_session.max(1);
+                        state.auto_title_attempted = true;
+                        Some(build_hydrated_event_with_tree(
+                            &mut state,
+                            &messages,
+                            Some(&tree_snapshot),
+                        ))
+                    } else if let Ok(messages) = client.get_messages(STATUS_TIMEOUT) {
+                        let tree_snapshot = client.get_tree(STATUS_TIMEOUT).ok();
+                        let mut state = session.state.lock().unwrap();
+                        if !messages.is_empty() {
+                            state.successful_turns_in_session =
+                                state.successful_turns_in_session.max(1);
+                            state.auto_title_attempted = true;
+                        }
+                        Some(build_hydrated_event_with_tree(
+                            &mut state,
+                            &messages,
+                            tree_snapshot.as_ref(),
+                        ))
+                    } else {
+                        None
+                    };
+
                     let state_ev = {
                         let mut state = session.state.lock().unwrap();
                         state.switching = false;
                         state.state_event()
                     };
-                    session.post_session_status(&status);
+                    if let Some(payload) = hydrated_payload {
+                        session.transport.post(payload);
+                    }
                     session.transport.post(json!({
                         "channel": CHANNEL,
                         "event": "switch_session_result",
@@ -2624,7 +2668,42 @@ impl PiChatSession {
                         "cancelled": false,
                     }));
                     session.transport.post(state_ev);
-                    session.post_sessions_list(None);
+
+                    // Refresh RPC status and sessions list in the background after unlocking the UI
+                    let bg_session = Arc::clone(&session);
+                    let bg_client = Arc::clone(&client);
+                    let _ = std::thread::Builder::new()
+                        .name("pi-switch-refresh".into())
+                        .spawn(move || {
+                            let is_current = || {
+                                let state = bg_session.state.lock().unwrap();
+                                !state.shutting_down
+                                    && state.client_epoch == expected_client_epoch
+                                    && state.switch_epoch == expected_switch_epoch
+                                    && state.status.session_file.as_deref()
+                                        == Some(target_file_str.as_str())
+                            };
+                            if !is_current() {
+                                return;
+                            }
+                            let apply = read_status(&bg_client, &workspace, false);
+                            let status = {
+                                let mut state = bg_session.state.lock().unwrap();
+                                if state.shutting_down
+                                    || state.client_epoch != expected_client_epoch
+                                    || state.switch_epoch != expected_switch_epoch
+                                    || state.status.session_file.as_deref()
+                                        != Some(target_file_str.as_str())
+                                {
+                                    return;
+                                }
+                                apply(&mut state)
+                            };
+                            bg_session.post_session_status(&status);
+                            if is_current() {
+                                bg_session.post_sessions_list(None);
+                            }
+                        });
                 }
                 Ok(SwitchSessionOutcome::Cancelled) => {
                     let state_ev = {
@@ -3920,6 +3999,7 @@ impl PiChatSession {
                 let state_ev = {
                     let mut state = session.state.lock().unwrap();
                     state.resetting = false;
+                    state.switch_epoch = state.switch_epoch.wrapping_add(1);
                     state.current_assistant_id = None;
                     state.last_assistant_id = None;
                     state.buffering_turn = false;
@@ -3948,6 +4028,7 @@ impl PiChatSession {
                     let state_ev = {
                         let mut state = session.state.lock().unwrap();
                         state.resetting = false;
+                        state.switch_epoch = state.switch_epoch.wrapping_add(1);
                         state.current_assistant_id = None;
                         state.last_assistant_id = None;
                         state.buffering_turn = false;
@@ -5518,7 +5599,9 @@ fn read_status(
     workspace: &Path,
     include_models: bool,
 ) -> impl FnOnce(&mut ChatState) -> SessionStatusPayload + use<> {
-    let workspace = workspace.to_path_buf();
+    let ws_str = workspace.to_string_lossy().trim().to_string();
+    let workspace_value = (!ws_str.is_empty()).then_some(ws_str);
+    let git_branch = read_git_branch(workspace);
     let state_res = client.get_state(STATUS_TIMEOUT).ok();
     let models_res = if include_models {
         client.get_available_models(STATUS_TIMEOUT).ok()
@@ -5529,7 +5612,8 @@ fn read_status(
     let stats_res = client.get_session_stats(STATUS_TIMEOUT).ok();
 
     move |state| {
-        apply_workspace_fields(&mut state.status, &workspace);
+        state.status.workspace = workspace_value;
+        state.status.git_branch = git_branch;
         if let Some(s) = state_res {
             state.status.model = s.model;
             state.status.thinking_level = s.thinking_level;
@@ -13238,5 +13322,69 @@ rl.on('line', line => {
 
         // Empty / noise-only returns None
         assert_eq!(derive_auto_session_title("   \n```js\n```\n", "   "), None);
+    }
+
+    #[test]
+    fn load_session_from_jsonl_hydrates_compaction_and_branches_matching_rpc() {
+        let dir = std::env::temp_dir().join(format!(
+            "myfigma-pi-chat-jsonl-hydrate-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-02-05_fast_hydrate.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"session\",\"version\":3,\"id\":\"sess-fast\"}\n",
+                "{\"type\":\"session_info\",\"id\":\"si0\",\"parentId\":null,\"name\":\"快速切换测试\"}\n",
+                "{\"type\":\"message\",\"id\":\"u0\",\"parentId\":\"si0\",\"message\":{\"role\":\"user\",\"content\":\"第一轮\"}}\n",
+                "{\"type\":\"message\",\"id\":\"a0\",\"parentId\":\"u0\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"回答一\"}]}}\n",
+                "{\"type\":\"compaction\",\"id\":\"c1\",\"parentId\":\"a0\",\"tokensBefore\":80000,\"estimatedTokensAfter\":12000,\"summary\":\"压缩摘要\"}\n",
+                "{\"type\":\"message\",\"id\":\"u1-old\",\"parentId\":\"c1\",\"message\":{\"role\":\"user\",\"content\":\"旧第二轮\"}}\n",
+                "{\"type\":\"message\",\"id\":\"a1-old\",\"parentId\":\"u1-old\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"旧回答二\"}]}}\n",
+                "{\"type\":\"message\",\"id\":\"u1\",\"parentId\":\"c1\",\"message\":{\"role\":\"user\",\"content\":\"第二轮\"}}\n",
+                "{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"回答二\"}]}}\n",
+            ),
+        )
+        .unwrap();
+
+        let (messages, tree_snap) = load_session_from_jsonl(&path).expect("should parse jsonl");
+        let meta = read_session_list_item(&path).expect("should read cached meta");
+        let mut state = ChatState::default();
+        state.status.session_id = Some(meta.id);
+        state.status.session_name = meta.name;
+        state.status.session_file = Some(path.to_string_lossy().into_owned());
+
+        let hydrated = build_hydrated_event_with_tree(&mut state, &messages, Some(&tree_snap));
+        assert_eq!(hydrated["sessionId"], "sess-fast");
+        assert_eq!(hydrated["sessionName"], "快速切换测试");
+        assert_eq!(hydrated["sessionFile"], "2026-02-05_fast_hydrate.jsonl");
+
+        let msgs = hydrated["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 5, "compaction divider should be inserted between turn 0 and turn 1");
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["text"], "第一轮");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["text"], "回答一");
+        assert_eq!(msgs[2]["role"], "compaction");
+        assert_eq!(msgs[2]["tokensBefore"], 80000);
+        assert_eq!(msgs[2]["estimatedTokensAfter"], 12000);
+        assert_eq!(msgs[2]["summary"], "压缩摘要");
+        assert_eq!(msgs[3]["role"], "user");
+        assert_eq!(msgs[3]["text"], "第二轮");
+        assert_eq!(msgs[4]["role"], "assistant");
+        assert_eq!(msgs[4]["text"], "回答二");
+
+        assert_eq!(hydrated["branches"]["1"]["index"], 2);
+        assert_eq!(hydrated["branches"]["1"]["total"], 2);
+        assert_eq!(
+            hydrated["branches"]["1"]["siblingLeafIds"],
+            json!(["a1-old", "a1"])
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
