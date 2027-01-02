@@ -26,6 +26,7 @@ mod gradients;
 #[cfg(windows)]
 mod frame;
 mod game_mode;
+mod gpu;
 #[cfg(target_os = "macos")]
 mod gpu_process;
 mod handoff;
