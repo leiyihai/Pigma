@@ -253,6 +253,44 @@ test('Canvas Pick Mode reports available width and reserves only Ctrl+Enter and 
   }
 });
 
+test('Canvas Pick Mode waits for the lineage of the latest selection on both visited pages', async () => {
+  const h = createHarness();
+  const bridge = fs.readFileSync(path.join(repoRoot, 'src-tauri/src/mcp_bridge.rs'), 'utf8')
+    .match(/const RUNNER_JS: &str = r#"([\s\S]*?)"#;/)[1];
+  const listeners = new Map();
+  let resolveMain;
+  const local = new Promise(resolve => { resolveMain = resolve; });
+  const createPage = (id, name, instanceId, main) => {
+    const page = { id, name, type: 'PAGE', findAllWithCriteria: () => [owner] };
+    const owner = { id: instanceId, name, type: 'INSTANCE', parent: page, getMainComponentAsync: () => main };
+    page.selection = [{ id: `I${instanceId};9:2`, name: 'Label', type: 'TEXT', parent: owner }];
+    return page;
+  };
+  const first = createPage('0:1', 'First', '2:1', local);
+  const second = createPage('0:2', 'Second', '3:1', Promise.resolve({ id: '8:2', name: 'Remote', remote: true }));
+  const api = h.win.figma = { fileKey: 'abc', root: { name: 'Demo' }, currentPage: first,
+    on(event, listener) { listeners.set(event, listener); }, off(event) { listeners.delete(event); },
+    loadAllPagesAsync() { assert.fail('Picking must not load all pages'); },
+  };
+  delete h.win.__ligmaMcp;
+  vm.runInNewContext(bridge.replace('__FIND_HOST__', '() => null'), {
+    window: h.win, location: h.win.location, document: { querySelector: selector => selector === 'canvas' },
+    MessageChannel: class { port1 = {}; }, setTimeout: h.win.setTimeout,
+  });
+  h.win.__pigmaPiToggle();
+  h.win.__pigmaPiPickStart('canvas-7', 'abc');
+  api.currentPage = second;
+  listeners.get('currentpagechange')();
+  assert.equal(h.win.__pigmaPiPickRead('canvas-7'), 'pending');
+  resolveMain({ id: '8:1', name: 'Local', remote: false });
+  await new Promise(setImmediate);
+  const samples = JSON.parse(h.win.__pigmaPiPickRead('canvas-7'));
+  assert.deepEqual(samples.map(sample => sample.selection.map(node => [
+    sample.pageId, node.owningInstanceId, node.mainComponentId, node.isRemoteComponent, node.samePageInstanceCount,
+  ])), [[['0:1', '2:1', '8:1', false, 1]], [['0:2', '3:1', '8:2', true, 1]]]);
+  assert.deepEqual(JSON.parse(h.win.__pigmaPiPickRead('canvas-7')), []);
+});
+
 test('the injected bridge cannot commit a stale Pick Mode sample after the editor becomes unavailable', () => {
   const h = createHarness();
   h.win.__pigmaPiToggle();

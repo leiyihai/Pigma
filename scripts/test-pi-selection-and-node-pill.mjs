@@ -291,11 +291,12 @@ function installDomEnv() {
     const draftApi = {
       getDraftText: () => draftInput.value,
       getAttachments: () => externalAttachments.filter(a => a.kind === 'image'),
+      getRemainingImageSlots: () => 4 - externalAttachments.filter(a => a.kind === 'image').length,
       getFileAttachments: () => [],
       addExternalAttachments(items) {
         externalAttachments.push(...items);
         for (const fn of changeListeners) fn();
-        return true;
+        return items.length;
       },
       clearDraft() {
         draftInput.value = '';
@@ -342,6 +343,38 @@ function installDomEnv() {
 
 const flushMicrotasks = () => new Promise(resolve => setTimeout(resolve, 0));
 
+test('Component Scope is explicit for local instances, resets after send, and is unavailable for external libraries', async () => {
+  const env = installDomEnv();
+  const { mountPiPanel } = await import('../dist/pi-panel/app.js?component-scope');
+  const panel = env.createPanelEnv();
+  mountPiPanel(panel);
+  const local = { id: 'I1:2;2:3', type: 'TEXT', name: 'Label', owningInstanceId: '1:2',
+    mainComponentId: '2:2', isRemoteComponent: false, samePageInstanceCount: 4 };
+  const remote = { id: '1:3', type: 'INSTANCE', name: 'Library button', owningInstanceId: '1:3',
+    mainComponentId: '3:3', isRemoteComponent: true, samePageInstanceCount: 2 };
+  const emit = selection => panel.emitHost({ event: 'selection_changed', tabId: 2, fileKey: 'demo',
+    pageId: '0:1', selectionCount: selection.length, selection });
+  const toggle = () => panel.selectionChip.querySelector('[data-role="component-scope"]');
+
+  emit([local, { ...local, id: 'I1:2;2:4' }, remote]);
+  assert.equal(collectText(toggle()), '仅改实例');
+  toggle().dispatchEvent({ type: 'click' });
+  assert.equal(collectText(toggle()), '同步改主组件（当前页 4 处）');
+  panel.typeDraft('改按钮文字');
+  panel.draftInput.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  await flushMicrotasks();
+  const sent = panel.posted.find(m => m.cmd === 'send');
+  assert.equal(sent.selectionContext.scope, 'main_component');
+  assert.equal(sent.selectionContext.selection[0].owningInstanceId, '1:2');
+  panel.emitHost({ event: 'send_result', requestId: sent.requestId, ok: true, disposition: 'handled' });
+  assert.equal(collectText(toggle()), '仅改实例');
+
+  emit([remote]);
+  assert.equal(toggle(), null);
+  panel.selectionChip.querySelector('.pi-selection-chip-summary').dispatchEvent({ type: 'click' });
+  assert.match(collectText(panel.selectionChip), /外部库·只读/);
+});
+
 test('Selection Chip reacts to selection_changed, injects selectionContext on send/steer, respects dismiss/forceShow, and captures PNG snapshot', async () => {
   const env = installDomEnv();
   const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-sel`);
@@ -375,7 +408,7 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
       },
     ],
   };
-  panel.emitHost({ event: 'selection_changed', ...selectionPayload });
+  panel.emitHost({ event: 'selection_changed', tabId: 7, ...selectionPayload });
   assert.equal(panel.selectionChip.hidden, false);
   const summary = panel.selectionChip.querySelector('.pi-selection-chip-summary');
   const details = panel.selectionChip.querySelector('.pi-selection-chip-details');
@@ -386,7 +419,7 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   assert.equal(summary.getAttribute('aria-expanded'), 'true');
   assert.equal(details.hidden, false);
   assert.deepEqual(details.querySelectorAll('li').map(collectText), ['Button', 'Icon', 'Label']);
-  panel.emitHost({ event: 'selection_changed', ...selectionPayload });
+  panel.emitHost({ event: 'selection_changed', tabId: 7, ...selectionPayload });
   assert.equal(panel.selectionChip.querySelector('.pi-selection-chip-details'), details);
 
   // Attaching a screenshot leaves the layer list open
@@ -398,14 +431,24 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   assert.equal(details.hidden, false);
   const snapCmd = panel.posted.find(m => m.cmd === 'capture_selection_snapshot');
   assert.ok(snapCmd?.requestId);
+  assert.equal(snapCmd.tabId, 7);
+  assert.equal(snapCmd.fileKey, 'fileKey123');
+  assert.deepEqual(snapCmd.nodeIds, ['12:34', '12:35', 'I12:40;12:36']);
+  assert.equal(snapCmd.remainingImageSlots, 4);
 
   panel.emitHost({
     event: 'selection_snapshot_result',
     requestId: snapCmd.requestId,
     ok: true,
-    image: { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+    images: [
+      { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+      { data: 'cGl4ZWw=', mimeType: 'image/png' },
+      { data: 'Y29sb3I=', mimeType: 'image/png' },
+    ],
   });
-  assert.equal(panel.externalAttachments.length, 1);
+  assert.equal(panel.externalAttachments.length, 3);
+  assert.deepEqual(panel.externalAttachments.map(item => item.data), ['iVBORw0KGgo=', 'cGl4ZWw=', 'Y29sb3I=']);
+  assert.match(panel.draftApi.getStatus().text, /已附加 3 张参考图/);
   assert.equal(snapBtn.disabled, false);
   assert.equal(details.hidden, false);
   summary.dispatchEvent({ type: 'click' });
@@ -437,7 +480,7 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   await flushMicrotasks();
   const sendCmd1 = panel.posted.filter(m => m.cmd === 'send')[0];
   assert.ok(sendCmd1);
-  assert.deepEqual(sendCmd1.selectionContext, selectionPayload);
+  assert.deepEqual(sendCmd1.selectionContext, { ...selectionPayload, scope: 'instance_only' });
 
   // Become busy and steer -> also includes selectionContext
   panel.emitHost({ event: 'send_result', requestId: sendCmd1.requestId, ok: true, disposition: 'started' });
@@ -446,7 +489,7 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   await flushMicrotasks();
   const steerCmd1 = panel.posted.filter(m => m.cmd === 'steer')[0];
   assert.ok(steerCmd1);
-  assert.deepEqual(steerCmd1.selectionContext, selectionPayload);
+  assert.deepEqual(steerCmd1.selectionContext, { ...selectionPayload, scope: 'instance_only' });
   panel.emitHost({ event: 'steer_result', requestId: steerCmd1.requestId, ok: true, disposition: 'queued' });
   panel.emitHost({ event: 'agent_settled', aborted: false });
 
@@ -457,7 +500,7 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   assert.equal(panel.selectionChip.hidden, true);
 
   // Same selection without forceShow stays dismissed
-  panel.emitHost({ event: 'selection_changed', ...selectionPayload });
+  panel.emitHost({ event: 'selection_changed', tabId: 7, ...selectionPayload });
   assert.equal(panel.selectionChip.hidden, true);
 
   panel.typeDraft('不再带选区上下文');
@@ -468,7 +511,7 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   panel.emitHost({ event: 'send_result', requestId: sendCmd2.requestId, ok: true, disposition: 'handled' });
 
   // Same selection with forceShow: true re-shows chip
-  panel.emitHost({ event: 'selection_changed', ...selectionPayload, forceShow: true });
+  panel.emitHost({ event: 'selection_changed', tabId: 7, ...selectionPayload, forceShow: true });
   assert.equal(panel.selectionChip.hidden, false);
 
   // Dismiss again, then change selection -> re-shows chip with new label

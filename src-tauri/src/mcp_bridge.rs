@@ -913,16 +913,24 @@ __PLUGIN_JS__
         if (id == null) return JSON.stringify(snapshot);
         const owners = nodes.map((node) => findAncestor(node, "INSTANCE"));
         if (!owners.some(Boolean)) return JSON.stringify(snapshot);
-        // WebView eval cannot await the dynamic-page API. Keep selection reads out of busy()
-        (async () => {
+        const enrich = async () => {
           try {
             await addSelectionLineage(page, items, owners);
           } catch {
             // Optional metadata must not discard a valid selection
           }
-          answers.set(id, snapshot);
+          return snapshot;
+        };
+        // Canvas Pick Mode holds this exact page and selection before the user moves on
+        if (typeof id === 'function') {
+          id(enrich);
+          return JSON.stringify(snapshot);
+        }
+        // WebView eval cannot await the dynamic-page API. Keep selection reads out of busy()
+        enrich().then((result) => {
+          answers.set(id, result);
           setTimeout(() => answers.delete(id), 5000);
-        })();
+        });
         return "pending";
       } catch (error) {
         return JSON.stringify({

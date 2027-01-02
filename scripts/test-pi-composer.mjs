@@ -548,6 +548,61 @@ test('pi-draft.js binds attachments to .pi-composer-box ul even with an earlier 
   assert.equal(attachmentList.children.length, 1);
 });
 
+test('locked reference screenshots use only free image slots and keep attachment validation', async () => {
+  const { doc, box, textarea, status, draftApi } = loadDraftScript();
+  const prevDoc = globalThis.document;
+  globalThis.document = doc;
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    const host = createFakeHost();
+    const threadRoot = doc.createElement('section');
+    const viewport = doc.createElement('div');
+    viewport.className = 'aui-thread-viewport';
+    threadRoot.append(viewport);
+    const selectionChip = doc.createElement('div');
+    box.append(selectionChip);
+    const attachButton = doc.createElement('button');
+    box.append(attachButton);
+    mountPiPanel({
+      doc, host, threadRoot, selectionChip, attachButton, draftApi, draftInput: textarea,
+      sendButton: doc.createElement('button'),
+    });
+    const origin = { tabId: 7, fileKey: 'design' };
+    const sample = (pageId, ...ids) => ({ ...origin, pageId, selection: ids.map(id => ({ id, name: id })) });
+    const firstPage = sample('0:1', '10:3');
+    host.emit({ channel: 'pi-chat', event: 'selection_changed', ...firstPage, lock: true });
+    selectionChip.querySelector('[data-role="selection-continue"]').dispatchEvent(new FakeEvent('click'));
+    const pickId = host.sent.at(-1).requestId;
+    host.emit({ channel: 'pi-chat', event: 'canvas_pick_result', requestId: pickId, ok: true, samples: [
+      firstPage, sample('0:2', '20:2', '20:1', '20:3', '20:4'),
+    ] });
+    host.emit({ channel: 'pi-chat', event: 'selection_changed', ...sample('0:2', '99:1') });
+
+    const image = data => ({ kind: 'image', data, mimeType: 'image/png' });
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    assert.equal(draftApi.addExternalAttachments([
+      image(png), image(png), { kind: 'file', name: 'notes.txt', data: 'dGV4dA==' },
+    ]), 3);
+    const clickSnapshot = () => selectionChip.querySelector('[data-role="selection-snapshot"]').dispatchEvent(new FakeEvent('click'));
+    const reply = (requestId, images) => host.emit({ channel: 'pi-chat', event: 'selection_snapshot_result', requestId, ok: true, images });
+    clickSnapshot();
+    const first = host.sent.at(-1);
+    assert.deepEqual(first.nodeIds, ['10:3', '20:2']);
+    assert.equal(first.remainingImageSlots, 2);
+    reply(first.requestId, [image(png), image(png)]);
+    assert.equal(draftApi.getAttachments().length, 4);
+    assert.equal(draftApi.getFileAttachments().length, 1);
+    assert.match(status.textContent, /前 2 个图层.*最多 4 张.*外层画框/);
+
+    const posted = host.sent.length;
+    clickSnapshot();
+    assert.equal(host.sent.length, posted);
+    assert.match(status.textContent, /参考图已满 4 张/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
 test('the session switch notice expires without clearing a newer composer warning', () => {
   let nextId = 0;
   const pending = new Map();

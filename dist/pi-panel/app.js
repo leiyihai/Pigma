@@ -771,7 +771,8 @@ export function mountPiPanel({
 
     const count = active.selectionCount;
     const names = active.selection.map(item => item.name || '未命名图层');
-    const key = JSON.stringify([active, mode, truncated, finishing, selectionState.source]);
+    const scope = selectionState.componentScope();
+    const key = JSON.stringify([active, mode, truncated, finishing, selectionState.source, scope]);
     if (key === renderedSelectionKey) return;
     if (mode === 'live') selectionDetailsOpen = false;
     renderedSelectionKey = key;
@@ -859,25 +860,34 @@ export function mountPiPanel({
     snapshotLabel.className = 'pi-selection-chip-snapshot-label';
     snapBtn.append(createSelectionIcon(doc, 'M5.5 2.5h5l1 2H14v8.75H2V4.5h2.5zM10.25 8.75a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0z'), snapshotLabel);
     updateSelectionSnapshotButton = () => {
-      snapBtn.disabled = Boolean(pendingSelectionSnapshot) || !host;
+      snapBtn.disabled = Boolean(pendingSelectionSnapshot) || !host || !selectionState.source || !active.selection.length;
       snapshotLabel.textContent = pendingSelectionSnapshot ? '截图中…' : '附加截图';
       snapBtn.setAttribute('aria-label', pendingSelectionSnapshot ? '正在截取选区' : '附加当前选区截图');
     };
     updateSelectionSnapshotButton();
     snapBtn.addEventListener('click', () => {
-      if (!host || pendingSelectionSnapshot || !getActiveSelectionContext()) return;
-      if (draftApi.getAttachments().length >= 4) {
+      const context = getActiveSelectionContext();
+      const source = selectionState.source;
+      if (!host || pendingSelectionSnapshot || !source || !context?.selection.length) return;
+      const remainingImageSlots = draftApi.getRemainingImageSlots();
+      if (!remainingImageSlots) {
         draftApi.setStatus('参考图已满 4 张，请先移除一张再附加截图', true);
         return;
       }
       const requestId = nextId('sel-snap');
-      pendingSelectionSnapshot = requestId;
+      pendingSelectionSnapshot = {
+        requestId,
+        truncated: context.selection.length > remainingImageSlots,
+      };
       updateSelectionSnapshotButton();
       draftApi.setStatus('正在截取选中图层…', false);
       host.postMessage(JSON.stringify({
         channel: CHANNEL,
         cmd: 'capture_selection_snapshot',
         requestId,
+        ...source,
+        nodeIds: context.selection.slice(0, remainingImageSlots).map(node => node.id),
+        remainingImageSlots,
       }));
     });
 
@@ -907,6 +917,18 @@ export function mountPiPanel({
         }));
       } else if (mode === 'locked' && selectionState.source) {
         row.append(chipAction('selection-continue', '继续加选', '+ 继续加选', startCanvasPick));
+      }
+      if (scope) {
+        const label = scope.main
+          ? (scope.count == null ? '同步改主组件' : `同步改主组件（当前页 ${scope.count} 处）`)
+          : '仅改实例';
+        const toggle = chipAction('component-scope', label, label, () => {
+          selectionState.toggleComponentScope();
+          refreshSelectionUi();
+          resolvedSelectionChip.querySelector('[data-role="component-scope"]')?.focus();
+        });
+        toggle.setAttribute('aria-pressed', String(scope.main));
+        row.append(toggle);
       }
       if (count > 0) row.append(snapBtn);
       row.append(dismissBtn);
@@ -2321,18 +2343,20 @@ export function mountPiPanel({
           break;
         }
         case 'selection_snapshot_result': {
-          if (pendingSelectionSnapshot && data.requestId && data.requestId !== pendingSelectionSnapshot) {
-            break;
-          }
+          if (!pendingSelectionSnapshot || data.requestId !== pendingSelectionSnapshot.requestId) break;
+          const { truncated } = pendingSelectionSnapshot;
           pendingSelectionSnapshot = null;
           updateSelectionSnapshotButton?.();
-          if (data.ok && data.image?.data) {
-            draftApi.addExternalAttachments?.([{
-              kind: 'image',
-              data: data.image.data,
-              mimeType: data.image.mimeType || 'image/png',
-            }]);
-            draftApi.setStatus('已附加当前选区截图', false);
+          if (data.ok && data.images?.length) {
+            const added = draftApi.addExternalAttachments(data.images.map(image => ({ ...image, kind: 'image' })));
+            if (added) {
+              draftApi.setStatus(
+                truncated
+                  ? `已导出前 ${added} 个图层为参考图（最多 4 张）；如需整体画面请选中外层画框截图`
+                  : `已附加 ${added} 张参考图`,
+                false,
+              );
+            }
             updateControls();
           } else {
             draftApi.setStatus(data.error || '截取当前选区失败', true);

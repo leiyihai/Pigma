@@ -146,6 +146,8 @@ struct SelectionContext {
     #[serde(default)]
     selection_count: Option<usize>,
     #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
     selection: Vec<SelectionContextNode>,
 }
 
@@ -172,6 +174,10 @@ struct Envelope {
     key: Option<String>,
     #[serde(rename = "nodeId")]
     node_id: Option<String>,
+    #[serde(rename = "nodeIds")]
+    node_ids: Option<Vec<String>>,
+    #[serde(rename = "remainingImageSlots")]
+    remaining_image_slots: Option<usize>,
     #[serde(rename = "fileKey")]
     file_key: Option<String>,
     #[serde(rename = "tabId")]
@@ -1382,7 +1388,13 @@ impl PiChatSession {
             }
             Some("capture_selection_snapshot") => {
                 let request_id = env.request_id.unwrap_or_default();
-                self.handle_capture_selection_snapshot_command(request_id);
+                self.handle_capture_selection_snapshot_command(
+                    request_id,
+                    env.tab_id,
+                    env.file_key,
+                    env.node_ids.unwrap_or_default(),
+                    env.remaining_image_slots,
+                );
             }
             Some("reveal_node") => {
                 let request_id = env.request_id.unwrap_or_default();
@@ -5315,7 +5327,14 @@ impl PiChatSession {
         std::thread::spawn(move || session.refresh_selection_sync(lock.as_ref(), false));
     }
 
-    fn handle_capture_selection_snapshot_command(self: &Arc<Self>, request_id: String) {
+    fn handle_capture_selection_snapshot_command(
+        self: &Arc<Self>,
+        request_id: String,
+        tab_id: Option<u32>,
+        file_key: Option<String>,
+        node_ids: Vec<String>,
+        remaining_image_slots: Option<usize>,
+    ) {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
             let Some(host) = session.transport.figwright_host() else {
@@ -5328,17 +5347,29 @@ impl PiChatSession {
                 }));
                 return;
             };
-            match canvas::capture_selection_snapshot(&host) {
-                Ok(image) => {
+            match canvas::capture_selection_snapshot(
+                &host,
+                tab_id,
+                file_key.as_deref(),
+                &node_ids,
+                remaining_image_slots,
+            ) {
+                Ok(images) => {
+                    let payload_images: Vec<Value> = images
+                        .into_iter()
+                        .map(|image| {
+                            json!({
+                                "data": image.data,
+                                "mimeType": image.mime_type,
+                            })
+                        })
+                        .collect();
                     session.transport.post(json!({
                         "channel": CHANNEL,
                         "event": "selection_snapshot_result",
                         "requestId": request_id,
                         "ok": true,
-                        "image": {
-                            "data": image.data,
-                            "mimeType": image.mime_type,
-                        },
+                        "images": payload_images,
                     }));
                 }
                 Err(error) => {
@@ -6329,7 +6360,14 @@ fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContex
         (true, false) => out.push_str(&format!("页面：{page_id}\n")),
         (true, true) => {}
     }
+    let scope = ctx.scope.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(scope) = scope {
+        if let Ok(meta) = serde_json::to_string(&json!({ "scope": scope })) {
+            out.push_str(&format!("组件作用域：{meta}\n"));
+        }
+    }
     let count = ctx.selection_count.unwrap_or(ctx.selection.len()).max(ctx.selection.len());
+    let mut has_instance = false;
     out.push_str(&format!("选中图层 ({count})："));
     for node in ctx.selection.iter().take(MAX_SELECTION_PROMPT_NODES) {
         let name = node.name.lines().collect::<Vec<_>>().join(" ");
@@ -6348,6 +6386,19 @@ fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContex
             } else {
                 out.push_str(&format!("\n  页面：{name} ({id})"));
             }
+        }
+        if node.lineage.owning_instance_id.is_some() || node.lineage.main_component_id.is_some() {
+            has_instance = true;
+            if let Ok(meta) = serde_json::to_string(&node.lineage) {
+                out.push_str(&format!("\n  组件血缘：{meta}"));
+            }
+        }
+    }
+    if has_instance || scope.is_some() {
+        if scope == Some("main_component") {
+            out.push_str("\n组件修改要求：用户已指定同步改主组件，请直接修改对应本文件主组件（外部只读库实例除外）");
+        } else {
+            out.push_str("\n组件修改要求：默认仅修改当前实例（文本/填充/显隐等属性覆盖）；若需求涉及实例禁止的增删或重组子图层结构，请先调用 ask_question 确认：修改主组件（同步更新本文件实例，外部库除外）/ 解绑此实例（Detach）后仅修改当前这 1 处 / 复制出新组件并替换当前实例");
         }
     }
     if !text.trim().is_empty() {
@@ -12363,6 +12414,7 @@ rl.on('line', line => {
                     ..SelectionContextNode::default()
                 },
             ],
+            ..SelectionContext::default()
         };
 
         let formatted = format_prompt_with_selection_context("把按钮圆角改成 8px", Some(&ctx));
@@ -12394,6 +12446,28 @@ rl.on('line', line => {
     }
 
     #[test]
+    fn pi_selection_scope_and_cross_page_lineage_reach_the_model_but_not_the_thread() {
+        let ctx = serde_json::from_value(json!({
+            "fileKey": "design123", "scope": "main_component", "selection": [{
+                "id": "I12:34;56:1", "name": "Button label", "type": "TEXT", "pageId": "0:2",
+                "owningInstanceId": "12:34", "mainComponentId": "8:1", "mainComponentPageName": "Library",
+                "isRemoteComponent": false, "samePageInstanceCount": 3
+            }]
+        })).unwrap();
+        let prompt = format_prompt_with_selection_context("改按钮文字", Some(&ctx));
+        assert!(prompt.contains("\"scope\":\"main_component\""));
+        assert!(prompt.contains("\"mainComponentPageName\":\"Library\""));
+        assert!(prompt.contains("\"samePageInstanceCount\":3"));
+        let hydrated = build_hydrated_event(&mut ChatState::default(), &[json!({
+            "role": "user", "content": prompt,
+        })]);
+        assert_eq!(hydrated["messages"][0]["text"], "改按钮文字");
+        assert_eq!(hydrated["messages"][0]["nodePills"], json!([
+            {"nodeId": "I12:34;56:1", "label": "Button label", "fileKey": "design123"}
+        ]));
+    }
+
+    #[test]
     fn pi_selection_prompt_hydrates_thirty_file_scoped_node_pills() {
         let selection = (1..=30)
             .map(|i| json!({"id": format!("I12:34;56:{i}"), "name": "Button (small, blue)\nPressed", "type": "FRAME",
@@ -12420,10 +12494,12 @@ rl.on('line', line => {
 
     #[test]
     fn toggle_properties_panel_and_reveal_node_missing_and_snapshot_commands() {
+        const OTHER_PAGE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
         struct SelectionBridgeHost {
             files: Vec<canvas::ConnectedFile>,
             reveal_result: Mutex<Result<canvas::RevealOutcome, String>>,
-            snapshot_b64: String,
+            screenshot_requests: Mutex<Vec<(u32, String, Value)>>,
         }
 
         impl canvas::FigwrightHost for SelectionBridgeHost {
@@ -12433,18 +12509,20 @@ rl.on('line', line => {
 
             fn run_tool(
                 &self,
-                _tab: u32,
-                _expected_file_key: &str,
+                tab: u32,
+                expected_file_key: &str,
                 method: &str,
                 params: Value,
                 _timeout: Duration,
             ) -> Result<Result<Value, (String, String)>, String> {
                 if method == "get_screenshot" {
-                    assert_eq!(params["forVision"], json!(true));
-                    assert_eq!(params["nodeIds"], json!(["12:34"]));
-                    return Ok(Ok(json!({
-                        "images": [{ "nodeId": "12:34", "format": "PNG", "base64": self.snapshot_b64 }]
-                    })));
+                    let images: Vec<_> = params["nodeIds"].as_array().unwrap().iter().rev().map(|id| json!({
+                        "nodeId": id,
+                        "format": "PNG",
+                        "base64": if id == "17:9" { OTHER_PAGE_PNG } else { VALID_PNG_B64 },
+                    })).collect();
+                    self.screenshot_requests.lock().unwrap().push((tab, expected_file_key.into(), params));
+                    return Ok(Ok(json!({ "images": images })));
                 }
                 Ok(Ok(json!({})))
             }
@@ -12525,7 +12603,7 @@ rl.on('line', line => {
                 revealed: 0,
                 switched_page: false,
             })),
-            snapshot_b64: VALID_PNG_B64.into(),
+            screenshot_requests: Mutex::new(Vec::new()),
         });
         let transport = Arc::new(BridgeTransport {
             events: Mutex::new(Vec::new()),
@@ -12601,17 +12679,21 @@ rl.on('line', line => {
             })
         );
 
-        // 5. capture_selection_snapshot emits PNG image payload
-        session.dispatch_command(Envelope {
-            channel: Some(CHANNEL.into()),
-            cmd: Some("capture_selection_snapshot".into()),
-            request_id: Some("snap-1".into()),
-            ..Envelope::default()
-        });
+        // Locked layers can be on other pages instead of the native selection above
+        session.dispatch_command(serde_json::from_value(json!({
+            "channel": CHANNEL, "cmd": "capture_selection_snapshot", "requestId": "snap-1",
+            "tabId": 1, "fileKey": "fileKey1", "nodeIds": ["17:9", "I20:12;1:2", "12:34"],
+            "remainingImageSlots": 2,
+        })).unwrap());
         let snap = wait_event(&|e| e["event"] == "selection_snapshot_result" && e["requestId"] == "snap-1");
         assert_eq!(snap["ok"], true);
-        assert_eq!(snap["image"]["mimeType"], "image/png");
-        assert_eq!(snap["image"]["data"], VALID_PNG_B64);
+        assert_eq!(snap["images"], json!([
+            { "mimeType": "image/png", "data": OTHER_PAGE_PNG },
+            { "mimeType": "image/png", "data": VALID_PNG_B64 },
+        ]));
+        assert_eq!(*host.screenshot_requests.lock().unwrap(), vec![(1, "fileKey1".into(), json!({
+            "nodeIds": ["17:9", "I20:12;1:2"], "format": "PNG", "forVision": true,
+        }))]);
     }
 
     #[test]

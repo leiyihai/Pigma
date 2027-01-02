@@ -1902,6 +1902,12 @@ main {
   text-align: start;
 }
 .pi-selection-readonly { color: var(--text-secondary); white-space: nowrap; }
+.pi-selection-chip [data-role="component-scope"] {
+  border-radius: 999px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.pi-selection-chip [data-role="component-scope"][aria-pressed="true"],
 .pi-selection-chip [data-role="selection-finish"] { color: var(--brand); }
 .pi-selection-chip-note {
   padding: 3px 0;

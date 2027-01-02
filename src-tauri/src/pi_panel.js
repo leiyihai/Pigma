@@ -762,15 +762,21 @@
     let seen = '';
     const capture = () => {
       if (document.hidden || location.pathname.split('/')[2] !== fileKey) return false;
-      const raw = window.__ligmaMcp?.selection(fileKey);
+      let enrich;
+      const raw = window.__ligmaMcp?.selection(fileKey, callback => { enrich = callback; });
       if (!raw) return false;
       if (raw === seen) return true;
       const snapshot = JSON.parse(raw);
       if (snapshot.status !== 'ok') return false;
       seen = raw;
       // Keep the final native selection of each page visit, in visit order
-      if (samples.at(-1)?.pageId === snapshot.pageId) samples.pop();
-      samples.push(snapshot);
+      if (samples.at(-1)?.snapshot.pageId === snapshot.pageId) samples.pop();
+      const sample = { snapshot, pending: Boolean(enrich), deadline: Date.now() + 5000 };
+      samples.push(sample);
+      enrich?.().then(value => {
+        sample.snapshot = value;
+        sample.pending = false;
+      });
       return true;
     };
     if (!capture()) {
@@ -788,7 +794,10 @@
   window.__pigmaPiPickStop = stopPick;
   window.__pigmaPiPickRead = id => {
     if (!pick || pick.id !== id || !pick.capture()) return null;
-    return JSON.stringify(pick.samples.splice(0));
+    const now = Date.now();
+    if (pick.samples.some(sample => sample.pending && sample.deadline <= now)) return null;
+    if (pick.samples.some(sample => sample.pending)) return 'pending';
+    return JSON.stringify(pick.samples.splice(0).map(sample => sample.snapshot));
   };
   window.__pigmaPiPickLayout = (id, collapsed) => {
     if (pick?.id !== id) return;

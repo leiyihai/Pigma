@@ -380,19 +380,56 @@ fn parse_selection_snapshot(file_key: &str, raw: &Value) -> Result<SelectionSnap
 
 pub(super) fn capture_selection_snapshot(
     host: &Arc<dyn FigwrightHost>,
-) -> Result<SnapshotImage, String> {
+    tab_id: Option<u32>,
+    file_key: Option<&str>,
+    requested_node_ids: &[String],
+    remaining_image_slots: Option<usize>,
+) -> Result<Vec<SnapshotImage>, String> {
+    let max_slots = remaining_image_slots.unwrap_or(1).min(4);
+    if max_slots == 0 {
+        return Err("参考图已满 4 张，请先移除一张再附加截图".into());
+    }
     let files = host.connected_files();
-    let Some(target) = files.into_iter().find(|f| f.shown) else {
-        return Err("当前没有处于前台的 Figma 设计文件".into());
+    let expected_key = file_key.map(str::trim).filter(|s| !s.is_empty());
+    let target = if let (Some(tab), Some(key)) = (tab_id, expected_key) {
+        files
+            .into_iter()
+            .find(|f| f.tab == tab && f.file_key == key)
+            .ok_or_else(|| "目标文件页签已关闭、重载或已切换文件".to_string())?
+    } else if let Some(key) = expected_key {
+        files
+            .into_iter()
+            .find(|f| f.file_key == key)
+            .ok_or_else(|| "目标文件未在当前窗口打开".to_string())?
+    } else {
+        files
+            .into_iter()
+            .find(|f| f.shown)
+            .ok_or_else(|| "当前没有处于前台的 Figma 设计文件".to_string())?
     };
-    let snapshot = host.read_selection_snapshot(target.tab, &target.file_key)?;
-    let node_ids: Vec<String> = snapshot
-        .selection
-        .iter()
-        .take(1)
-        .map(|node| normalize_node_id(&node.id))
-        .filter(|id| !id.is_empty())
-        .collect();
+
+    let mut node_ids = Vec::new();
+    for raw in requested_node_ids {
+        let id = normalize_node_id(raw);
+        if !id.is_empty() && !node_ids.contains(&id) {
+            node_ids.push(id);
+            if node_ids.len() >= max_slots {
+                break;
+            }
+        }
+    }
+    if node_ids.is_empty() {
+        let snapshot = host.read_selection_snapshot(target.tab, &target.file_key)?;
+        for node in snapshot.selection {
+            let id = normalize_node_id(&node.id);
+            if !id.is_empty() && !node_ids.contains(&id) {
+                node_ids.push(id);
+                if node_ids.len() >= max_slots {
+                    break;
+                }
+            }
+        }
+    }
     if node_ids.is_empty() {
         return Err("当前画布未选中任何图层".into());
     }
@@ -411,19 +448,42 @@ pub(super) fn capture_selection_snapshot(
         Ok(Err((_, message))) => return Err(message),
         Err(message) => return Err(message),
     };
-    let data = result
+    let raw_images = result
         .get("images")
         .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find_map(|item| item.get("base64").and_then(Value::as_str))
-        })
-        .filter(|b64| !b64.is_empty())
         .ok_or_else(|| "未能导出所选图层的截图".to_string())?;
-    Ok(SnapshotImage {
-        data: data.to_string(),
-        mime_type: "image/png".to_string(),
-    })
+    let mut by_id = HashMap::new();
+    let mut fallback = Vec::new();
+    for item in raw_images {
+        let Some(b64) = item.get("base64").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let img = SnapshotImage {
+            data: b64.to_string(),
+            mime_type: "image/png".to_string(),
+        };
+        if let Some(id) = item.get("nodeId").and_then(Value::as_str).map(normalize_node_id).filter(|s| !s.is_empty()) {
+            by_id.entry(id).or_insert(img);
+        } else {
+            fallback.push(img);
+        }
+    }
+    let mut ordered = Vec::new();
+    for id in &node_ids {
+        if let Some(img) = by_id.remove(id) {
+            ordered.push(img);
+        }
+    }
+    for img in fallback {
+        if ordered.len() >= max_slots {
+            break;
+        }
+        ordered.push(img);
+    }
+    if ordered.is_empty() {
+        return Err("未能导出所选图层的截图".into());
+    }
+    Ok(ordered)
 }
 
 pub(super) fn reveal_node(

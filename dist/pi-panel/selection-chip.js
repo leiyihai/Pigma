@@ -28,6 +28,16 @@ function signature(ctx) {
   return JSON.stringify([ctx.fileKey, ctx.pageId, ctx.selectionCount, ctx.selection.map(node => node.id)]);
 }
 
+function scopeSignature(ctx) {
+  return JSON.stringify([ctx.fileKey, ctx.selection.map(node => [
+    node.id, node.owningInstanceId, node.mainComponentId, node.isRemoteComponent,
+  ])]);
+}
+
+function editableMain(node) {
+  return Boolean(node.owningInstanceId && node.mainComponentId && node.isRemoteComponent === false);
+}
+
 function sourceOf(data) {
   return Number.isInteger(data.tabId) && clean(data.fileKey) ? { tabId: data.tabId, fileKey: clean(data.fileKey) } : null;
 }
@@ -60,6 +70,7 @@ export class SelectionChip {
   #dismissed = null;
   #locked = null;
   #pick = null;
+  #mainSelection = null;
 
   get source() { return this.#source; }
 
@@ -73,6 +84,41 @@ export class SelectionChip {
     this.#live = normalize(data);
     if (data.forceShow || this.#dismissed !== signature(this.#live)) this.#dismissed = null;
     if (data.lock && source && !this.#pick) this.pin();
+    this.#resetChangedScope();
+  }
+
+  #resetChangedScope() {
+    const { context, mode } = this.view();
+    if (mode !== 'picking' && (!context || scopeSignature(context) !== this.#mainSelection)) {
+      this.#mainSelection = null;
+    }
+  }
+
+  componentScope() {
+    const { context, mode } = this.view();
+    if (!context || mode === 'picking') return null;
+    const local = context.selection.filter(editableMain);
+    if (!local.length) return null;
+    const page = this.#live.pageId;
+    const counts = new Map(local.map(node => [node.mainComponentId, null]));
+    for (const sample of [context, this.#live]) {
+      for (const node of sample.selection) {
+        if ((node.pageId || sample.pageId) === page && counts.has(node.mainComponentId)
+            && Number.isInteger(node.samePageInstanceCount)) {
+          counts.set(node.mainComponentId, node.samePageInstanceCount);
+        }
+      }
+    }
+    const values = [...counts.values()];
+    return {
+      main: this.#mainSelection === scopeSignature(context),
+      count: values.includes(null) ? null : values.reduce((sum, count) => sum + count, 0),
+    };
+  }
+
+  toggleComponentScope() {
+    const scope = this.componentScope();
+    if (scope) this.#mainSelection = scope.main ? null : scopeSignature(this.view().context);
   }
 
   view() {
@@ -84,7 +130,9 @@ export class SelectionChip {
 
   context() {
     const { context, mode } = this.view();
-    return mode !== 'picking' && context?.selectionCount ? context : null;
+    if (mode === 'picking' || !context?.selectionCount) return null;
+    if (!context.selection.some(node => node.owningInstanceId || node.type === 'INSTANCE')) return context;
+    return { ...context, scope: this.componentScope()?.main ? 'main_component' : 'instance_only' };
   }
 
   pin() {
@@ -95,6 +143,7 @@ export class SelectionChip {
   dismiss() {
     if (this.view().mode === 'locked') this.#locked = null;
     this.#dismissed = signature(this.#live);
+    this.#mainSelection = null;
   }
 
   start(requestId) {
@@ -152,6 +201,7 @@ export class SelectionChip {
       this.#dismissed = pick.preDismissed;
     }
     this.#pick = null;
+    this.#resetChangedScope();
     return true;
   }
 
@@ -169,9 +219,12 @@ export class SelectionChip {
     context.selectionCount = context.selection.length;
     if (context.selectionCount) this.#locked = { source: this.#source, context, truncated: false };
     else this.dismiss();
+    this.#resetChangedScope();
   }
 
   sent(context) {
-    if (context && this.#locked?.context === context) this.#locked = null;
+    if (!context) return;
+    if (this.#locked?.context.selection === context.selection) this.#locked = null;
+    if (this.#mainSelection === scopeSignature(context)) this.#mainSelection = null;
   }
 }

@@ -101,10 +101,14 @@ fn watch(app: &AppHandle, request_id: &str) {
         let Some(pick) = pick.filter(|pick| pick.matches(None, request_id)) else {
             return;
         };
-        let snapshots = pick
-            .current(app)
-            .then(|| read_samples(app, &pick, &read))
-            .flatten();
+        let snapshots = match pick.current(app).then(|| read_samples(app, &pick, &read)) {
+            Some(Ok(Some(samples))) => Some(samples),
+            Some(Ok(None)) => {
+                std::thread::sleep(Duration::from_millis(110));
+                continue;
+            }
+            _ => None,
+        };
         if !pick.finishing && snapshots.as_ref().is_some_and(Vec::is_empty) {
             std::thread::sleep(Duration::from_millis(110));
             continue;
@@ -136,16 +140,19 @@ fn watch(app: &AppHandle, request_id: &str) {
     }
 }
 
-fn read_samples(app: &AppHandle, pick: &CanvasPick, script: &str) -> Option<Vec<Value>> {
-    let result = crate::mcp_bridge::eval(app, pick.tab, script)?;
-    let text = serde_json::from_str::<String>(&result).ok()?;
-    let mut samples = serde_json::from_str::<Vec<Value>>(&text).ok()?;
+fn read_samples(app: &AppHandle, pick: &CanvasPick, script: &str) -> Result<Option<Vec<Value>>, ()> {
+    let result = crate::mcp_bridge::eval(app, pick.tab, script).ok_or(())?;
+    let text = serde_json::from_str::<String>(&result).map_err(|_| ())?;
+    if text == "pending" {
+        return Ok(None);
+    }
+    let mut samples = serde_json::from_str::<Vec<Value>>(&text).map_err(|_| ())?;
     for sample in &mut samples {
-        let data = sample.as_object_mut()?;
+        let data = sample.as_object_mut().ok_or(())?;
         data.insert("fileKey".to_string(), json!(pick.file_key));
         data.insert("tabId".to_string(), json!(pick.tab));
     }
-    Some(samples)
+    Ok(Some(samples))
 }
 
 pub(super) fn finish(app: &AppHandle, tab: Option<u32>, request_id: &str) {

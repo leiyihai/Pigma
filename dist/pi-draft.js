@@ -390,6 +390,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 window.MyFigmaPiDraft = {
   getDraftText: () => draft.value,
+  getRemainingImageSlots: () => MAX_IMAGES - imageEntries.length,
   getAttachments: () => imageEntries.map(({ file, url, mimeType, dataBase64, continueEditId }) => ({
     file, url, mimeType, dataBase64, continueEditId,
   })),
