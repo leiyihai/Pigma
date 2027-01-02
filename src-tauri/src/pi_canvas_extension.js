@@ -2,6 +2,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 
 const FIGWRIGHT_DIALOG = 'pigma:figwright:1';
+const ASK_DIALOG = 'pigma:ask:1';
+const STEPS_STATUS_KEY = 'pigma-steps';
+const NAV_TREE_STATUS_KEY = 'pigma-nav-tree';
+const NAV_TREE_COMMAND = 'pigma-nav-tree';
+const VALID_STEP_STATUSES = new Set(['pending', 'in_progress', 'done', 'skipped', 'failed']);
 const IMAGE_PATH_TOOLS = new Set(['import_image', 'set_image_fill']);
 const MAX_IMAGE_FILE_BYTES = 8 * 1024 * 1024;
 const INLINE_IMAGE_BUDGET_BYTES = 4 * 1024 * 1024;
@@ -67,7 +72,161 @@ const FONT_WEIGHT_BUILTIN = new Map([
 
 function loadCatalog() {
   const url = new URL('./panel-figwright-tools.json', import.meta.url);
-  return JSON.parse(readFileSync(url, 'utf8'));
+  if (existsSync(url)) {
+    return JSON.parse(readFileSync(url, 'utf8'));
+  }
+  const vendorUrl = new URL('../vendor/figwright/tools.json', import.meta.url);
+  if (existsSync(vendorUrl)) {
+    return JSON.parse(readFileSync(vendorUrl, 'utf8'));
+  }
+  return { tools: [] };
+}
+
+export function normalizeSteps(rawSteps) {
+  if (!Array.isArray(rawSteps)) return [];
+  const steps = [];
+  for (const item of rawSteps) {
+    if (!item || typeof item !== 'object') continue;
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    if (!title) continue;
+    const status = VALID_STEP_STATUSES.has(item.status) ? item.status : 'pending';
+    steps.push({ title, status });
+  }
+  return steps;
+}
+
+export function parseAskResponse(raw) {
+  if (raw === undefined || raw === null) {
+    return { cancelled: true };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { cancelled: true };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && parsed.cancelled === true) {
+        return { cancelled: true };
+      }
+      return {
+        cancelled: false,
+        data: parsed && typeof parsed === 'object' ? parsed : { answer: parsed },
+      };
+    } catch {
+      return { cancelled: false, data: { answer: trimmed } };
+    }
+  }
+  if (typeof raw === 'object') {
+    if (raw.cancelled === true) return { cancelled: true };
+    return { cancelled: false, data: raw };
+  }
+  return { cancelled: false, data: { answer: raw } };
+}
+
+export function describeDestructiveCanvasCall(toolName, params = {}) {
+  if (toolName === 'delete_page') {
+    const pageId = typeof params?.pageId === 'string' && params.pageId.trim() ? params.pageId.trim() : '';
+    return {
+      tool: 'delete_page',
+      title: '确认删除页面',
+      summary: pageId ? `删除页面 ${pageId}` : '删除当前页面',
+      message: '此操作将删除整个 Figma 页面及其中的所有图层，确认继续执行吗？',
+    };
+  }
+
+  if (toolName === 'delete_nodes') {
+    const count = Array.isArray(params?.nodeIds) ? params.nodeIds.length : 0;
+    if (count > 1) {
+      return {
+        tool: 'delete_nodes',
+        title: '确认批量删除节点',
+        summary: `批量删除 ${count} 个节点`,
+        message: `此操作将从 Figma 画布中删除 ${count} 个节点，确认继续执行吗？`,
+      };
+    }
+    return null;
+  }
+
+  if (toolName === 'batch') {
+    const ops = Array.isArray(params?.ops) ? params.ops : [];
+    let deletePageCount = 0;
+    let totalDeletedNodes = 0;
+    for (const op of ops) {
+      if (!op || typeof op !== 'object') continue;
+      if (op.tool === 'delete_page') {
+        deletePageCount += 1;
+      } else if (op.tool === 'delete_nodes' && Array.isArray(op.params?.nodeIds)) {
+        totalDeletedNodes += op.params.nodeIds.length;
+      }
+    }
+    if (deletePageCount > 0 || totalDeletedNodes > 1) {
+      const parts = [];
+      if (deletePageCount > 0) parts.push(`删除 ${deletePageCount} 个页面`);
+      if (totalDeletedNodes > 0) parts.push(`删除 ${totalDeletedNodes} 个节点`);
+      return {
+        tool: 'batch',
+        title: '确认批量高危操作',
+        summary: `批量操作包含：${parts.join('、')}`,
+        message: `该批量操作将${parts.join('并')}，确认继续执行吗？`,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function isDestructiveCanvasCall(toolName, params = {}) {
+  return describeDestructiveCanvasCall(toolName, params) !== null;
+}
+
+export function isDestructiveConfirmed(raw) {
+  if (raw === undefined || raw === null) return false;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (trimmed === '确认执行') return true;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed === '确认执行') return true;
+      if (!parsed || typeof parsed !== 'object' || parsed.cancelled === true) return false;
+      return parsed.confirmed === true || parsed.answer === '确认执行';
+    } catch {
+      return false;
+    }
+  }
+  if (typeof raw === 'object') {
+    if (raw.cancelled === true) return false;
+    return raw.confirmed === true || raw.answer === '确认执行';
+  }
+  return false;
+}
+
+export function parseNavTreeArgs(rawArgs) {
+  if (rawArgs && typeof rawArgs === 'object') {
+    return {
+      requestId: rawArgs.requestId !== undefined ? String(rawArgs.requestId) : '',
+      targetId: rawArgs.targetId !== undefined ? String(rawArgs.targetId) : '',
+    };
+  }
+  const text = typeof rawArgs === 'string' ? rawArgs.trim() : '';
+  if (!text) return { requestId: '', targetId: '' };
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          requestId: parsed.requestId !== undefined ? String(parsed.requestId) : '',
+          targetId: parsed.targetId !== undefined ? String(parsed.targetId) : '',
+        };
+      }
+    } catch {
+      // Fall through to whitespace parsing
+    }
+  }
+  const parts = text.split(/\s+/);
+  return {
+    requestId: parts[0] ?? '',
+    targetId: parts[1] ?? '',
+  };
 }
 
 function isSupportedImageBytes(buf) {
@@ -1690,6 +1849,25 @@ export default function (pi) {
           };
         }
 
+        const danger = describeDestructiveCanvasCall(spec.name, params);
+        if (danger) {
+          const confirmRaw = await ctx.ui.input(
+            ASK_DIALOG,
+            JSON.stringify({
+              kind: 'confirm_destructive',
+              title: danger.title,
+              message: danger.message,
+              tool: danger.tool,
+              summary: danger.summary,
+              options: ['确认执行', '取消'],
+            }),
+            { signal },
+          );
+          if (!isDestructiveConfirmed(confirmRaw)) {
+            throw new Error('用户已取消高危操作');
+          }
+        }
+
         if (IMAGE_PATH_TOOLS.has(spec.name)) {
           params = resolveImagePathArgs(params, spec.name);
         } else if (spec.name === 'batch') {
@@ -1802,6 +1980,147 @@ export default function (pi) {
         content: [{ type: 'text', text }],
         details: result.ok ? { pigmaOriginal: result.token } : {},
       };
+    },
+  });
+
+  pi.registerTool({
+    name: 'update_steps',
+    label: '更新步骤',
+    description: '更新 Pi 面板顶部的任务步骤条，向用户实时汇报多步骤设计或编码任务的进度',
+    promptSnippet: '实时更新多步骤任务的进度条（传空数组可清空步骤条）',
+    promptGuidelines: [
+      '执行包含多个明显阶段的任务时，用 update_steps 汇报每个步骤的状态变化，完成全部步骤后再收尾',
+    ],
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          description: '当前任务步骤列表，传空数组清空步骤条',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: '步骤标题' },
+              status: {
+                type: 'string',
+                enum: ['pending', 'in_progress', 'done', 'skipped', 'failed'],
+                description: '步骤状态',
+              },
+            },
+            required: ['title', 'status'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['steps'],
+      additionalProperties: false,
+    },
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const steps = normalizeSteps(params?.steps);
+      ctx.ui.setStatus(
+        STEPS_STATUS_KEY,
+        steps.length > 0 ? JSON.stringify({ v: 1, steps }) : undefined,
+      );
+      return {
+        content: [{ type: 'text', text: 'OK' }],
+        details: { steps },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: 'ask_question',
+    label: '向用户提问',
+    description: '在任务执行中途向用户展示结构化选择题卡片并等待答复',
+    promptSnippet: '向用户发起结构化单选或多选澄清提问并等待回答',
+    promptGuidelines: [
+      '当设计方向或需求存在关键歧义时，用 ask_question 给出清晰选项让用户确认，避免自行猜测',
+    ],
+    parameters: {
+      type: 'object',
+      properties: {
+        questions: {
+          type: 'array',
+          minItems: 1,
+          description: '需要向用户确认的结构化问题列表',
+          items: {
+            type: 'object',
+            properties: {
+              question: { type: 'string', description: '问题内容' },
+              options: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '可选项列表',
+              },
+              isMultiSelect: {
+                type: 'boolean',
+                description: '是否允许多选，默认 false',
+              },
+            },
+            required: ['question', 'options'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['questions'],
+      additionalProperties: false,
+    },
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      const questions = Array.isArray(params?.questions)
+        ? params.questions.map(q => ({
+            question: String(q?.question ?? ''),
+            options: Array.isArray(q?.options) ? q.options.map(String) : [],
+            ...(typeof q?.isMultiSelect === 'boolean' ? { isMultiSelect: q.isMultiSelect } : {}),
+          }))
+        : [];
+      const raw = await ctx.ui.input(
+        ASK_DIALOG,
+        JSON.stringify({ kind: 'ask_question', questions }),
+        { signal },
+      );
+      const parsed = parseAskResponse(raw);
+      if (parsed.cancelled) {
+        return {
+          content: [{ type: 'text', text: '用户已取消或跳过提问' }],
+          details: { cancelled: true },
+        };
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(parsed.data) }],
+        details: parsed.data,
+      };
+    },
+  });
+
+  pi.registerCommand(NAV_TREE_COMMAND, {
+    description: 'Internal Pi Panel Session Tree branch navigation',
+    handler: async (args, ctx) => {
+      const { requestId, targetId } = parseNavTreeArgs(args);
+      try {
+        if (!targetId) {
+          throw new Error('Missing targetId for pigma-nav-tree');
+        }
+        const res = await ctx.navigateTree(targetId, { summarize: false });
+        const leafId = ctx.sessionManager?.getLeafId?.() ?? targetId;
+        ctx.ui.setStatus(
+          NAV_TREE_STATUS_KEY,
+          JSON.stringify({
+            requestId,
+            ok: !res?.cancelled,
+            cancelled: Boolean(res?.cancelled),
+            leafId,
+          }),
+        );
+      } catch (err) {
+        ctx.ui.setStatus(
+          NAV_TREE_STATUS_KEY,
+          JSON.stringify({
+            requestId: requestId || null,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
     },
   });
 }
