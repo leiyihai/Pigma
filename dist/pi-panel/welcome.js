@@ -86,7 +86,10 @@ export class WelcomeView {
 
     const grid = this.doc.createElement('div');
     grid.className = 'pi-welcome-cards';
-    for (const card of QUICK_CARDS) {
+    this.selectionCard = null;
+    for (let i = 0; i < QUICK_CARDS.length; i++) {
+      const card = QUICK_CARDS[i];
+      const state = { prompt: card.prompt };
       const btn = this.doc.createElement('button');
       btn.type = 'button';
       btn.className = 'pi-welcome-card';
@@ -97,11 +100,19 @@ export class WelcomeView {
       desc.className = 'pi-welcome-card-desc';
       desc.textContent = card.description;
       btn.append(label, desc);
-      btn.addEventListener('click', () => this.onSelectPrompt(card.prompt));
+      btn.addEventListener('click', () => this.onSelectPrompt(state.prompt));
+      if (i === 1) {
+        this.selectionCard = { btn, titleEl: label, descEl: desc, state };
+      }
       grid.append(btn);
     }
 
-    this.root.replaceChildren(hero, grid);
+    const recent = this.doc.createElement('div');
+    recent.className = 'pi-welcome-recent';
+    recent.hidden = true;
+    this.recentEl = recent;
+
+    this.root.replaceChildren(hero, grid, recent);
   }
 
   updateWorkspaceLabel() {
@@ -114,6 +125,67 @@ export class WelcomeView {
     if (!name) return;
     this.workspaceName = name;
     this.updateWorkspaceLabel();
+  }
+
+  setSelectionContext(selection) {
+    if (!this.selectionCard) return;
+    const count = typeof selection?.selectionCount === 'number' ? selection.selectionCount : 0;
+    const items = Array.isArray(selection?.selection) ? selection.selection : [];
+    const firstName = typeof items[0]?.name === 'string' ? items[0].name.trim() : '';
+    const fallback = QUICK_CARDS[1];
+    if (count <= 0) {
+      this.selectionCard.titleEl.textContent = fallback.title;
+      this.selectionCard.descEl.textContent = fallback.description;
+      this.selectionCard.state.prompt = fallback.prompt;
+      return;
+    }
+    if (count === 1 && firstName) {
+      this.selectionCard.titleEl.textContent = `检查或修改「${firstName}」`;
+      this.selectionCard.descEl.textContent = '基于当前选中图层排查布局、层级与样式';
+      this.selectionCard.state.prompt = `请检查当前选中的 Figma 图层「${firstName}」的布局、层级与样式问题，并说明建议的修改方案：`;
+    } else {
+      const preview = items.map(item => String(item?.name || '').trim()).filter(Boolean).slice(0, 2).join('、');
+      this.selectionCard.titleEl.textContent = `检查或修改选中的 ${count} 个图层`;
+      this.selectionCard.descEl.textContent = preview
+        ? `当前已选：${preview}${count > 2 ? ' 等' : ''}`
+        : '基于当前选中图层排查布局、层级与样式';
+      this.selectionCard.state.prompt = `请检查当前选中的 ${count} 个 Figma 图层${preview ? `（${preview}${count > 2 ? ' 等' : ''}）` : ''}的布局、层级与样式问题，并说明建议的修改方案：`;
+    }
+  }
+
+  setRecentSessions(sessions, onSelectSession) {
+    if (!this.recentEl) return;
+    const list = Array.isArray(sessions)
+      ? sessions.filter(item => item && !item.isCurrent && item.key).slice(0, 2)
+      : [];
+    if (list.length === 0) {
+      this.recentEl.hidden = true;
+      this.recentEl.replaceChildren();
+      return;
+    }
+    const label = this.doc.createElement('span');
+    label.className = 'pi-welcome-recent-label';
+    label.textContent = '最近会话';
+
+    const itemsWrap = this.doc.createElement('div');
+    itemsWrap.className = 'pi-welcome-recent-list';
+    for (const session of list) {
+      const btn = this.doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pi-welcome-recent-item';
+      const name = String(session.name || session.preview || session.id || '未命名会话').trim();
+      btn.textContent = name;
+      btn.title = name;
+      btn.addEventListener('click', () => {
+        if (typeof onSelectSession === 'function') {
+          onSelectSession(session.key);
+        }
+      });
+      itemsWrap.append(btn);
+    }
+
+    this.recentEl.replaceChildren(label, itemsWrap);
+    this.recentEl.hidden = false;
   }
 
   setVisible(visible) {

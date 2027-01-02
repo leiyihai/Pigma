@@ -170,12 +170,16 @@ function createHarness({ reducedMotion = false } = {}) {
   doc._elements.push(leftPanel, rightSidebar, rightPanel, helpBtn);
 
   const timers = [];
+  const storage = new Map();
   const win = {
     location: { protocol: 'https:', hostname: 'www.figma.com', pathname: '/design/abc/Test' },
     innerWidth: 1440,
     innerHeight: 900,
     document: doc,
-    localStorage: { getItem: () => null, setItem: () => {} },
+    localStorage: {
+      getItem: k => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => { storage.set(k, String(v)); },
+    },
     matchMedia: q => ({ matches: reducedMotion && q.includes('prefers-reduced-motion') }),
     open: url => signals.push(url),
     addEventListener: () => {},
@@ -219,7 +223,8 @@ function createHarness({ reducedMotion = false } = {}) {
 
   flushRaf();
   const piBtn = doc.body.children.find(el => el.hasAttribute('data-pigma-pi-btn'));
-  return { win, doc, leftPanel, rightSidebar, rightPanel, helpBtn, piBtn, signals, flushRaf, flushTimers, triggerMutation };
+  const resizer = doc.body.children.find(el => el.hasAttribute('data-pigma-pi-resizer'));
+  return { win, doc, storage, leftPanel, rightSidebar, rightPanel, helpBtn, piBtn, resizer, signals, flushRaf, flushTimers, triggerMutation };
 }
 
 test('Pi Panel collapses full outer right Properties Panel, runs full-height flush right, and hides/restores π and ? buttons', () => {
@@ -453,4 +458,29 @@ test('Ctrl+Shift+` opens Pi Panel with /open_selection and keeps it open if alre
   assert.equal(thirdSel.length, 3);
   const [sx, , sw] = thirdSel[2].split('?')[1].split(',').map(Number);
   assert.equal(sx + sw, h.rightSidebar.getBoundingClientRect().left);
+});
+
+test('double-clicking resizer resets Pi Panel width to 640px and updates localStorage', () => {
+  const h = createHarness();
+  h.win.__pigmaPiToggle();
+  assert.ok(h.resizer, 'resizer element must be mounted');
+
+  // Drag resizer to narrow width (400px)
+  h.resizer.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, preventDefault() {} });
+  h.resizer.dispatchEvent({ type: 'pointermove', clientX: h.win.innerWidth - 400 });
+  h.resizer.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+  assert.equal(h.storage.get('pigma-pi-width'), '400');
+
+  const narrowedPlace = [...h.signals].reverse().find(u => u.startsWith('https://pi-panel.ligma.invalid/place?'));
+  assert.ok(narrowedPlace);
+  assert.equal(Number(narrowedPlace.split('?')[1].split(',')[2]), 400);
+
+  // Double-click resizer resets width back to 640px
+  h.resizer.dispatchEvent({ type: 'dblclick', preventDefault() {} });
+  assert.equal(h.storage.get('pigma-pi-width'), '640');
+  const resetPlace = [...h.signals].reverse().find(u => u.startsWith('https://pi-panel.ligma.invalid/place?'));
+  assert.ok(resetPlace);
+  const [rx, , rw] = resetPlace.split('?')[1].split(',').map(Number);
+  assert.equal(rw, 640);
+  assert.equal(rx + rw, h.win.innerWidth);
 });

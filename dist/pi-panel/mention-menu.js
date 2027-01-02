@@ -1,5 +1,100 @@
 // Context mention menu triggered by typing `@<query>` in the Pi composer
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(doc, tag, attrs = {}) {
+  const el = typeof doc?.createElementNS === 'function'
+    ? doc.createElementNS(SVG_NS, tag)
+    : doc.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function createLayerTypeIcon(doc, rawType) {
+  const type = String(rawType || '').trim().toUpperCase();
+  const wrap = doc.createElement('span');
+  wrap.className = 'pi-mention-type-icon';
+  wrap.dataset.layerType = type || 'LAYER';
+  wrap.setAttribute('aria-hidden', 'true');
+
+  const svg = svgEl(doc, 'svg', {
+    width: 12,
+    height: 12,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+
+  if (type === 'FRAME' || type === 'SECTION') {
+    svg.append(svgEl(doc, 'path', {
+      d: 'M3.5 1.5v9M8.5 1.5v9M1.5 3.5h9M1.5 8.5h9',
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+      'stroke-linecap': 'round',
+    }));
+  } else if (type === 'TEXT') {
+    svg.append(svgEl(doc, 'path', {
+      d: 'M2.5 2.5h7M6 2.5v7M4.2 9.5h3.6',
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }));
+  } else if (type === 'COMPONENT' || type === 'COMPONENT_SET') {
+    svg.append(
+      svgEl(doc, 'path', { d: 'M6 1.5L7.6 3.1L6 4.7L4.4 3.1Z', fill: 'currentColor' }),
+      svgEl(doc, 'path', { d: 'M6 7.3L7.6 8.9L6 10.5L4.4 8.9Z', fill: 'currentColor' }),
+      svgEl(doc, 'path', { d: 'M3.1 4.4L4.7 6L3.1 7.6L1.5 6Z', fill: 'currentColor' }),
+      svgEl(doc, 'path', { d: 'M8.9 4.4L10.5 6L8.9 7.6L7.3 6Z', fill: 'currentColor' }),
+    );
+  } else if (type === 'INSTANCE') {
+    svg.append(svgEl(doc, 'path', {
+      d: 'M6 1.75L10.25 6L6 10.25L1.75 6Z',
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+      'stroke-linejoin': 'round',
+    }));
+  } else if (type === 'ELLIPSE') {
+    svg.append(svgEl(doc, 'circle', {
+      cx: 6,
+      cy: 6,
+      r: 4,
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+    }));
+  } else if (type === 'RECTANGLE') {
+    svg.append(svgEl(doc, 'rect', {
+      x: 2,
+      y: 2.5,
+      width: 8,
+      height: 7,
+      rx: 1.2,
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+    }));
+  } else if (type === 'VECTOR') {
+    svg.append(svgEl(doc, 'path', {
+      d: 'M2.2 9.2L5.8 2.4L9.8 8.8Z',
+      stroke: 'currentColor',
+      'stroke-width': '1.2',
+      'stroke-linejoin': 'round',
+    }));
+  } else {
+    svg.append(svgEl(doc, 'path', {
+      d: 'M1.8 4.4L6 2L10.2 4.4L6 6.8ZM1.8 7.6L6 10L10.2 7.6',
+      stroke: 'currentColor',
+      'stroke-width': '1.15',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }));
+  }
+
+  wrap.append(svg);
+  return wrap;
+}
+
 export function formatMentionToken(item) {
   if (!item || typeof item !== 'object') return '';
   if (item.category === 'selection') return '@选区 ';
@@ -241,6 +336,7 @@ export class MentionMenu {
           meta.textContent = item.description;
           option.append(main, meta);
         } else if (item.category === 'layer') {
+          const typeIcon = createLayerTypeIcon(this.doc, item.type);
           main.textContent = item.name;
           const tail = this.doc.createElement('span');
           tail.className = 'pi-mention-tail';
@@ -254,7 +350,7 @@ export class MentionMenu {
           idEl.className = 'pi-mention-id';
           idEl.textContent = item.id;
           tail.append(idEl);
-          option.append(main, tail);
+          option.append(typeIcon, main, tail);
         } else {
           main.textContent = item.path;
           const badge = this.doc.createElement('small');

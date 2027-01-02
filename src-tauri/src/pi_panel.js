@@ -773,6 +773,23 @@
   };
   resizer.addEventListener('pointerup', endDrag);
   resizer.addEventListener('pointercancel', endDrag);
+  resizer.addEventListener('dblclick', event => {
+    if (!open) return;
+    event.preventDefault?.();
+    dragging = false;
+    resizer.dataset.dragging = 'false';
+    preferredWidth = DEFAULT_WIDTH;
+    try { localStorage.setItem(WIDTH_KEY, String(preferredWidth)); } catch {}
+    const helpBtn = findHelpButton();
+    const btnRect = positionButton(helpBtn);
+    const bounds = measure(collapsedByPi ? null : findRightPanel(), btnRect, collapsedByPi);
+    if (!bounds) return;
+    syncResizer(bounds);
+    if (bounds.join(',') !== last) {
+      last = bounds.join(',');
+      signal('place', bounds);
+    }
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {

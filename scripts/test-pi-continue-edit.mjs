@@ -436,6 +436,44 @@ test('image card overlay button triggers continue edit without breaking click, d
     assert.equal(previews.length, 0);
     assert.equal(posted.filter(m => m.cmd === 'start_generated_image_drag').length, 0);
 
+    // Bottom primary action bar exposes trusted-click buttons
+    const actionsBar = card.querySelector('.pi-image-card-actions');
+    assert.ok(actionsBar, 'card must render bottom .pi-image-card-actions bar');
+    const actionBtns = actionsBar.querySelectorAll('.pi-image-card-action-btn');
+    assert.deepEqual(actionBtns.map(b => b.textContent), ['插入画布', '复制', '继续改', '保存']);
+    assert.equal(actionBtns[0].classList.contains('pi-image-card-action-primary'), true);
+
+    // Untrusted click on primary action does nothing
+    actionBtns[0].dispatchEvent(new FakeEvent('click', { bubbles: true, isTrusted: false }));
+    assert.equal(posted.filter(m => m.cmd === 'propose_generated_insert').length, 0);
+
+    // Trusted clicks dispatch expected actions
+    actionBtns[0].dispatchEvent(new FakeEvent('click', { bubbles: true, isTrusted: true }));
+    assert.equal(posted.filter(m => m.cmd === 'propose_generated_insert').length, 1);
+    controller.resetInteractionState();
+
+    actionBtns[1].dispatchEvent(new FakeEvent('click', { bubbles: true, isTrusted: true }));
+    assert.equal(posted.filter(m => m.cmd === 'copy_generated_image').length, 1);
+
+    actionBtns[2].dispatchEvent(new FakeEvent('click', { bubbles: true, isTrusted: true }));
+    assert.deepEqual(continueCalls, [7, 7]);
+
+    actionBtns[3].dispatchEvent(new FakeEvent('click', { bubbles: true, isTrusted: true }));
+    assert.equal(posted.filter(m => m.cmd === 'save_generated_image').length, 1);
+
+    // Card without original omits 保存 button
+    const noOrigCard = controller.renderCard(container, {
+      imageId: 8,
+      width: 256,
+      height: 256,
+      mimeType: 'image/png',
+      data: TINY_PNG_B64,
+    });
+    assert.deepEqual(
+      noOrigCard.querySelectorAll('.pi-image-card-action-btn').map(b => b.textContent),
+      ['插入画布', '复制', '继续改'],
+    );
+
     // Left-click preview still opens lightbox
     const previewBtn = card.querySelector('.pi-image-card-preview-btn');
     previewBtn.dispatchEvent(new FakeEvent('click', { bubbles: true, isTrusted: true }));
@@ -489,14 +527,14 @@ test('continue-edit flow attaches image, binds thread, sends metadata, and unbin
       original: { available: true, width: 1024, height: 1024, path: 'artwork/hero.png', threadId: 'thread-11', threadTurn: 1 },
     });
 
-    // Context menu includes 「基于此图继续改」 plus existing items
+    // Context menu includes 「插入画布」 and 「基于此图继续改」 plus existing items
     const card = p.viewport.querySelector('.pi-image-card');
     card.dispatchEvent(new FakeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
     const menuItems = doc.body.querySelectorAll('.pi-context-menu-item').map(el => el.textContent);
-    assert.deepEqual(menuItems, ['基于此图继续改', '复制图片', '查看大图', '保存原图']);
+    assert.deepEqual(menuItems, ['插入画布', '基于此图继续改', '复制图片', '查看大图', '保存原图']);
 
-    // Click context menu item -> sends prepare_continue_edit
-    doc.body.querySelectorAll('.pi-context-menu-item')[0].dispatchEvent(new FakeEvent('click', { isTrusted: true }));
+    // Click 「基于此图继续改」 context menu item -> sends prepare_continue_edit
+    doc.body.querySelectorAll('.pi-context-menu-item')[1].dispatchEvent(new FakeEvent('click', { isTrusted: true }));
     const prep1 = p.sent.findLast(m => m.cmd === 'prepare_continue_edit');
     assert.ok(prep1);
     assert.equal(prep1.imageId, 11);

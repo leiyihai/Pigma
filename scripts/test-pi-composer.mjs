@@ -328,7 +328,7 @@ function createFakeHost() {
   };
 }
 
-function loadDraftScript({ withDecoyUl = false, timers = { setTimeout, clearTimeout } } = {}) {
+function loadDraftScript({ withDecoyUl = false, withDropOverlay = false, timers = { setTimeout, clearTimeout } } = {}) {
   const doc = new FakeDocument();
   if (withDecoyUl) {
     const decoy = doc.createElement('ul');
@@ -342,13 +342,25 @@ function loadDraftScript({ withDecoyUl = false, timers = { setTimeout, clearTime
   status.textContent = '支持粘贴或拖入图片、Excel、Markdown、TXT 等文件';
   const box = doc.createElement('div');
   box.className = 'pi-composer-box';
+  const tray = doc.createElement('div');
+  tray.className = 'pi-composer-tray';
+  tray.setAttribute('data-role', 'composer-tray');
   const attachmentList = doc.createElement('ul');
   attachmentList.setAttribute('aria-label', '参考图附件');
+  tray.append(attachmentList);
   const textarea = doc.createElement('textarea');
   textarea.setAttribute('aria-label', 'Pi 草稿');
-  box.append(attachmentList, textarea);
+  box.append(tray, textarea);
   composer.append(status, box);
   doc.body.append(composer);
+  let dropOverlay = null;
+  if (withDropOverlay) {
+    dropOverlay = doc.createElement('div');
+    dropOverlay.className = 'pi-drop-overlay';
+    dropOverlay.setAttribute('data-role', 'drop-overlay');
+    dropOverlay.hidden = true;
+    doc.body.append(dropOverlay);
+  }
 
   let blobSeq = 0;
   const revoked = [];
@@ -377,7 +389,7 @@ function loadDraftScript({ withDecoyUl = false, timers = { setTimeout, clearTime
   sandbox.window = sandbox;
   const code = fs.readFileSync(piDraftJsPath, 'utf8');
   vm.runInNewContext(code, sandbox, { filename: 'pi-draft.js' });
-  return { doc, textarea, attachmentList, decoyUl: doc.querySelector('.decoy-list'), status, draftApi: sandbox.window.MyFigmaPiDraft, revoked };
+  return { doc, box, dropOverlay, textarea, attachmentList, decoyUl: doc.querySelector('.decoy-list'), status, draftApi: sandbox.window.MyFigmaPiDraft, revoked };
 }
 
 function setupPanelDom() {
@@ -1011,8 +1023,177 @@ test('streamlined composer bar mounts context ring inside composer toolbar with 
 
     // Verify dist/pi-draft.html places .pi-status-bar inside .pi-composer with no separate footer after .pi-composer
     const html = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-draft.html'), 'utf8');
-    assert.match(html, /<section class="pi-composer"[\s\S]*?<section class="pi-status-bar"[\s\S]*?<div class="pi-composer-box"[\s\S]*?<div class="pi-composer-status" data-role="composer-status">/);
+    assert.match(html, /<section class="pi-composer"[\s\S]*?<section class="pi-status-bar"[\s\S]*?<div class="pi-composer-box"[\s\S]*?<div class="pi-composer-tray" data-role="composer-tray"[\s\S]*?<div class="pi-composer-status" data-role="composer-status">/);
+    assert.match(html, /<div class="pi-drop-overlay" data-role="drop-overlay" hidden>/);
     assert.doesNotMatch(html, /<\/section>\s*<section class="pi-status-bar"/);
+  } finally {
+    restore();
+  }
+});
+
+test('full-panel drag and drop toggles drop overlay and attaches dropped files anywhere in document', () => {
+  const { doc, box, dropOverlay, attachmentList } = loadDraftScript({ withDropOverlay: true });
+  assert.equal(dropOverlay.hidden, true);
+
+  const dragEnter = new FakeEvent('dragenter', {
+    cancelable: true,
+    dataTransfer: { types: ['Files'] },
+  });
+  doc.dispatchEvent(dragEnter);
+  assert.equal(dragEnter.defaultPrevented, true);
+  assert.equal(dropOverlay.hidden, false);
+  assert.equal(box.dataset.dragOver, 'true');
+
+  const dragOver = new FakeEvent('dragover', {
+    cancelable: true,
+    dataTransfer: { types: ['Files'], dropEffect: '' },
+  });
+  doc.dispatchEvent(dragOver);
+  assert.equal(dragOver.dataTransfer.dropEffect, 'copy');
+  assert.equal(dropOverlay.hidden, false);
+
+  const dragLeave = new FakeEvent('dragleave', {
+    dataTransfer: { types: ['Files'] },
+  });
+  doc.dispatchEvent(dragLeave);
+  assert.equal(dropOverlay.hidden, true);
+  assert.equal(box.dataset.dragOver, 'false');
+
+  // Re-enter and drop a markdown file on document
+  doc.dispatchEvent(new FakeEvent('dragenter', { cancelable: true, dataTransfer: { types: ['Files'] } }));
+  assert.equal(dropOverlay.hidden, false);
+  const dropEvent = new FakeEvent('drop', {
+    cancelable: true,
+    dataTransfer: {
+      types: ['Files'],
+      files: [{ name: 'notes.md', size: 64, type: 'text/markdown' }],
+    },
+  });
+  doc.dispatchEvent(dropEvent);
+  assert.equal(dropEvent.defaultPrevented, true);
+  assert.equal(dropOverlay.hidden, true);
+  assert.equal(box.dataset.dragOver, 'false');
+  assert.equal(attachmentList.children.length, 1);
+  assert.equal(attachmentList.querySelector('.pi-file-name')?.textContent, 'notes.md');
+});
+
+test('sendButton uses distinct queue icon when busy and returns to send icon when idle', async () => {
+  const env = setupPanelDom();
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    assert.equal(env.sendBtn.dataset.mode, 'send');
+    assert.equal(env.sendBtn.querySelector('svg.pi-queue-icon'), null);
+
+    env.host.emit({ channel: 'pi-chat', event: 'state', busy: true, sending: false, stopping: false, resetting: false });
+    assert.equal(env.sendBtn.dataset.mode, 'queue');
+    assert.ok(env.sendBtn.querySelector('svg.pi-queue-icon'), 'queue mode should render distinct queue SVG icon');
+
+    env.host.emit({ channel: 'pi-chat', event: 'state', busy: false, sending: false, stopping: false, resetting: false });
+    assert.equal(env.sendBtn.dataset.mode, 'send');
+    assert.equal(env.sendBtn.querySelector('svg.pi-queue-icon'), null);
+  } finally {
+    restore();
+  }
+});
+
+test('context-aware WelcomeView adapts to Figma selection and renders up to 2 recent sessions', async () => {
+  const env = setupPanelDom();
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    // Lazily requests list_sessions on initial ready when empty
+    assert.equal(env.host.sent.filter(m => m.cmd === 'list_sessions').length, 1);
+
+    // Single selection updates selection quick card title and prompt
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'selection_changed',
+      selectionCount: 1,
+      selection: [{ id: '1:2', name: 'Hero Banner', type: 'FRAME' }],
+    });
+    const cards = env.welcomeRoot.querySelectorAll('.pi-welcome-card');
+    assert.equal(cards[1].querySelector('.pi-welcome-card-title')?.textContent, '检查或修改「Hero Banner」');
+    cards[1].dispatchEvent(new FakeEvent('click'));
+    assert.match(env.draftInput.value, /Hero Banner/);
+
+    // Multi-selection updates title with count
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'selection_changed',
+      selectionCount: 3,
+      selection: [
+        { id: '1:2', name: 'Card A', type: 'FRAME' },
+        { id: '1:3', name: 'Card B', type: 'FRAME' },
+        { id: '1:4', name: 'Card C', type: 'FRAME' },
+      ],
+    });
+    assert.equal(cards[1].querySelector('.pi-welcome-card-title')?.textContent, '检查或修改选中的 3 个图层');
+
+    // Empty selection restores default title
+    env.host.emit({ channel: 'pi-chat', event: 'selection_changed', selectionCount: 0, selection: [] });
+    assert.equal(cards[1].querySelector('.pi-welcome-card-title')?.textContent, '检查或修改当前 Figma 选区');
+
+    // Recent sessions list renders up to 2 non-current sessions and switches on click
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'sessions_list',
+      ok: true,
+      sessions: [
+        { key: 'cur', id: 'cur', name: '当前会话', isCurrent: true },
+        { key: 'old-1', id: 'old-1', name: '登录页视觉优化', isCurrent: false },
+        { key: 'old-2', id: 'old-2', name: '图标规范整理', isCurrent: false },
+        { key: 'old-3', id: 'old-3', name: '多余的第三条', isCurrent: false },
+      ],
+    });
+    const recent = env.welcomeRoot.querySelector('.pi-welcome-recent');
+    assert.equal(recent.hidden, false);
+    assert.equal(recent.querySelector('.pi-welcome-recent-label')?.textContent, '最近会话');
+    const recentItems = recent.querySelectorAll('.pi-welcome-recent-item');
+    assert.equal(recentItems.length, 2);
+    assert.equal(recentItems[0].textContent, '登录页视觉优化');
+    assert.equal(recentItems[1].textContent, '图标规范整理');
+
+    recentItems[0].dispatchEvent(new FakeEvent('click'));
+    const switchCmd = env.host.sent.find(m => m.cmd === 'switch_session');
+    assert.ok(switchCmd);
+    assert.equal(switchCmd.key, 'old-1');
   } finally {
     restore();
   }

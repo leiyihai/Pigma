@@ -117,6 +117,32 @@ function createSendIcon(doc) {
   return svg;
 }
 
+function createQueueIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-action-icon pi-queue-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl(doc, 'path', {
+      d: 'M3 4.5H13M3 8H9M3 11.5H7.5',
+      stroke: 'currentColor',
+      'stroke-width': '1.6',
+      'stroke-linecap': 'round',
+    }),
+    svgEl(doc, 'path', {
+      d: 'M11.5 8.5V13.5M9 11H14',
+      stroke: 'currentColor',
+      'stroke-width': '1.6',
+      'stroke-linecap': 'round',
+    }),
+  );
+  return svg;
+}
+
 function createStopIcon(doc) {
   const svg = svgEl(doc, 'svg', {
     class: 'pi-action-icon',
@@ -357,6 +383,16 @@ export function mountPiPanel({
   const resolvedComposerStatus = composerStatus
     || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="composer-status"]')
     || null;
+
+  let propertiesCoexist = false;
+  let requestedInitialSessions = false;
+  const syncTogglePropertiesButton = () => {
+    if (!resolvedTogglePropertiesBtn) return;
+    const label = propertiesCoexist ? '收起属性面板' : '展开属性面板并排';
+    resolvedTogglePropertiesBtn.setAttribute('aria-pressed', String(propertiesCoexist));
+    resolvedTogglePropertiesBtn.setAttribute('aria-label', label);
+    resolvedTogglePropertiesBtn.setAttribute('title', label);
+  };
 
   let busy = false;
   let sending = false;
@@ -652,7 +688,8 @@ export function mountPiPanel({
   const ensureThreadChip = () => {
     if (threadChip || !doc) return threadChip;
     const composerBox = draftInput.closest?.('.pi-composer-box') || null;
-    const container = composerBox?.parentNode || draftInput.closest?.('.pi-composer') || null;
+    const tray = composerBox?.querySelector?.('[data-role="composer-tray"]') || null;
+    const container = tray || composerBox?.parentNode || draftInput.closest?.('.pi-composer') || null;
     if (!container) return null;
     const chip = doc.createElement('div');
     chip.className = 'pi-thread-chip';
@@ -671,7 +708,9 @@ export function mountPiPanel({
       draftInput.focus?.();
     });
     chip.append(textEl, clearBtn);
-    if (composerBox && typeof container.insertBefore === 'function') {
+    if (tray) {
+      tray.append(chip);
+    } else if (composerBox && typeof container.insertBefore === 'function') {
       container.insertBefore(chip, composerBox);
     } else {
       container.append(chip);
@@ -819,6 +858,7 @@ export function mountPiPanel({
     dismissBtn.addEventListener('click', () => {
       dismissedSelectionSig = selectionSignature(currentSelection);
       renderSelectionChip();
+      welcomeView?.setSelectionContext(getActiveSelectionContext());
       draftInput.focus();
     });
 
@@ -984,6 +1024,11 @@ export function mountPiPanel({
     onContextMenu: (event, info) => {
       event?.preventDefault?.();
       contextMenu.open(event?.clientX ?? 0, event?.clientY ?? 0, [
+        {
+          label: '插入画布',
+          requireTrusted: true,
+          onSelect: () => imageCards.proposeInsert(info.imageId),
+        },
         {
           label: '基于此图继续改',
           requireTrusted: true,
@@ -1256,7 +1301,7 @@ export function mountPiPanel({
         sendButton.setAttribute('title', '发送（Enter）');
       }
       if (lastActionMode !== mode) {
-        sendButton.replaceChildren(createSendIcon(doc));
+        sendButton.replaceChildren(mode === 'queue' ? createQueueIcon(doc) : createSendIcon(doc));
         lastActionMode = mode;
       }
       stopButton.hidden = !active;
@@ -1344,6 +1389,24 @@ export function mountPiPanel({
     });
   }
 
+  const requestSwitchSession = key => {
+    if (isLocked()) {
+      draftApi.setStatus('当前有任务正在运行，请先停止后再切换会话', true);
+      return;
+    }
+    if (!host || !key) return;
+    const requestId = nextId('switch-sess');
+    switching = true;
+    updateControls();
+    draftApi.setStatus('正在切换历史会话…', false);
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'switch_session',
+      requestId,
+      key,
+    }));
+  };
+
   if (headerRoot) {
     sessionBar = new SessionBar(headerRoot, {
       doc,
@@ -1380,23 +1443,7 @@ export function mountPiPanel({
       onInvalidRename: msg => {
         draftApi.setStatus(msg || '会话名称不能为空。', true);
       },
-      onSelectSession: key => {
-        if (isLocked()) {
-          draftApi.setStatus('当前有任务正在运行，请先停止后再切换会话。', true);
-          return;
-        }
-        if (!host || !key) return;
-        const requestId = nextId('switch-sess');
-        switching = true;
-        updateControls();
-        draftApi.setStatus('正在切换历史会话…', false);
-        host.postMessage(JSON.stringify({
-          channel: CHANNEL,
-          cmd: 'switch_session',
-          requestId,
-          key,
-        }));
-      },
+      onSelectSession: requestSwitchSession,
       onPinSession: (key, pinned) => {
         if (isLocked()) {
           draftApi.setStatus('当前有任务正在运行，暂时不能置顶会话', true);
@@ -1855,8 +1902,11 @@ export function mountPiPanel({
     if (resolvedTogglePropertiesBtn.children.length === 0 && !resolvedTogglePropertiesBtn.textContent?.trim()) {
       resolvedTogglePropertiesBtn.append(createTogglePropertiesIcon(doc));
     }
+    syncTogglePropertiesButton();
     resolvedTogglePropertiesBtn.addEventListener('click', () => {
       if (!host) return;
+      propertiesCoexist = !propertiesCoexist;
+      syncTogglePropertiesButton();
       host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'toggle_properties_panel' }));
     });
   }
@@ -1866,6 +1916,8 @@ export function mountPiPanel({
     }
     collapseButton.addEventListener('click', () => {
       if (!host) return;
+      propertiesCoexist = false;
+      syncTogglePropertiesButton();
       host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'hide_panel' }));
     });
   }
@@ -2149,6 +2201,7 @@ export function mountPiPanel({
             dismissedSelectionSig = null;
           }
           renderSelectionChip();
+          welcomeView?.setSelectionContext(getActiveSelectionContext());
           break;
         }
         case 'selection_snapshot_result': {
@@ -2346,7 +2399,9 @@ export function mountPiPanel({
         }
         case 'sessions_list':
           if (data.ok) {
-            sessionBar?.updateSessions(data.sessions || []);
+            const list = data.sessions || [];
+            sessionBar?.updateSessions(list);
+            welcomeView?.setRecentSessions(list, requestSwitchSession);
           } else if (data.error) {
             draftApi.setStatus(data.error, true);
           }
@@ -2951,6 +3006,14 @@ export function mountPiPanel({
       if (!doc || !doc.hidden) {
         host.postMessage(JSON.stringify({ channel: CHANNEL, cmd: 'ready' }));
         requestSelection();
+        if (!requestedInitialSessions && !hasMessages && welcomeView) {
+          requestedInitialSessions = true;
+          host.postMessage(JSON.stringify({
+            channel: CHANNEL,
+            cmd: 'list_sessions',
+            requestId: nextId('sessions'),
+          }));
+        }
       }
     };
     notifyReady();

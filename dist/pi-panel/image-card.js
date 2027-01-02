@@ -151,6 +151,7 @@ export class ImageCardController {
   setAllInsertBusy(busy) {
     this.busy = Boolean(busy);
     for (const entry of this.cards.values()) {
+      if (entry.insertBtn) entry.insertBtn.disabled = this.busy;
       entry.confirmBtn.disabled = this.busy;
       entry.cancelBtn.disabled = this.busy;
     }
@@ -260,6 +261,12 @@ export class ImageCardController {
     entry.meta.textContent = original?.available
       ? `原图 ${original.width} × ${original.height} · 聊天预览 ${preview}`
       : `仅有预览 · ${preview}`;
+    if (original && entry.actionsBar && !entry.saveBtn && this.doc) {
+      entry.saveBtn = makeButton('保存', 'pi-image-card-action-btn', this.doc, () => {
+        this.saveImage(entry.imageId);
+      });
+      entry.actionsBar.append(entry.saveBtn);
+    }
   }
 
   renderCard(container, { imageId, width, height, mimeType = 'image/png', data, original }) {
@@ -363,6 +370,24 @@ export class ImageCardController {
     meta.className = 'pi-image-card-meta';
     meta.setAttribute('title', '点击查看大图 · 拖拽到画布 · 右键更多操作');
 
+    const actionsBar = doc.createElement('div');
+    actionsBar.className = 'pi-image-card-actions';
+
+    const insertBtn = makeButton('插入画布', 'pi-image-card-action-btn pi-image-card-action-primary', doc, () => {
+      this.proposeInsert(imageId);
+    });
+    insertBtn.disabled = this.busy;
+
+    const copyBtn = makeButton('复制', 'pi-image-card-action-btn', doc, () => {
+      void this.copyImage(imageId);
+    });
+
+    const continueActionBtn = makeButton('继续改', 'pi-image-card-action-btn', doc, () => {
+      this.continueEdit(imageId);
+    });
+
+    actionsBar.append(insertBtn, copyBtn, continueActionBtn);
+
     const confirmBox = doc.createElement('div');
     confirmBox.className = 'pi-image-card-confirm';
     confirmBox.hidden = true;
@@ -387,6 +412,9 @@ export class ImageCardController {
       previewBtn,
       preview,
       meta,
+      actionsBar,
+      insertBtn,
+      saveBtn: null,
       confirmBox,
       targetLabel,
       confirmBtn: null,
@@ -433,7 +461,7 @@ export class ImageCardController {
 
     confirmActions.append(entry.confirmBtn, entry.cancelBtn);
     confirmBox.append(targetLabel, confirmActions);
-    card.append(media, meta, confirmBox, status);
+    card.append(media, meta, actionsBar, confirmBox, status);
 
     this.cards.set(imageId, entry);
     container.hidden = false;

@@ -597,18 +597,33 @@ test('thread.js renders .pi-node-pill in tool headers and app.js dispatches reve
   });
 });
 
-test('toggle-properties button mounts icon, dispatches toggle_properties_panel, and exists in HTML/CSS', async () => {
+test('toggle-properties button mounts icon, tracks coexist state, resets on collapse, and exists in HTML/CSS', async () => {
   const env = installDomEnv();
   const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-props`);
   const panel = env.createPanelEnv();
-  mountPiPanel(panel);
+  const collapseButton = env.doc.createElement('button');
+  collapseButton.className = 'pi-icon-btn pi-collapse-panel';
+  collapseButton.setAttribute('data-role', 'collapse-panel');
+  mountPiPanel({ ...panel, collapseButton });
 
   assert.equal(panel.togglePropertiesButton.children.length, 1);
   assert.equal(panel.togglePropertiesButton.children[0].tagName, 'SVG');
+  assert.equal(panel.togglePropertiesButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(panel.togglePropertiesButton.getAttribute('aria-label'), '展开属性面板并排');
+  assert.equal(panel.togglePropertiesButton.getAttribute('title'), '展开属性面板并排');
 
   panel.togglePropertiesButton.dispatchEvent({ type: 'click' });
   const toggleCmds = panel.posted.filter(m => m.cmd === 'toggle_properties_panel');
   assert.equal(toggleCmds.length, 1);
+  assert.equal(panel.togglePropertiesButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(panel.togglePropertiesButton.getAttribute('aria-label'), '收起属性面板');
+  assert.equal(panel.togglePropertiesButton.getAttribute('title'), '收起属性面板');
+
+  // Clicking collapse resets coexist button state back to false
+  collapseButton.dispatchEvent({ type: 'click' });
+  assert.equal(panel.posted.filter(m => m.cmd === 'hide_panel').length, 1);
+  assert.equal(panel.togglePropertiesButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(panel.togglePropertiesButton.getAttribute('aria-label'), '展开属性面板并排');
 
   const html = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-draft.html'), 'utf8');
   const css = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-draft.css'), 'utf8');

@@ -430,17 +430,23 @@ test('MentionMenu triggers on @<query>, ignores mid-email, renders 3 categories,
     layers: [
       { id: '10:2', name: 'HeroCard', type: 'FRAME', width: 320, height: 180 },
       { id: '10:3', name: 'PrimaryButton', type: 'COMPONENT' },
+      { id: '10:4', name: 'HeadingText', type: 'TEXT' },
     ],
     files: ['src/App.tsx', 'dist/pi-draft.css'],
   });
 
   const options = mentionRoot.querySelectorAll('.pi-mention-option');
-  assert.equal(options.length, 5);
+  assert.equal(options.length, 6);
   assert.equal(options[0].dataset.category, 'selection');
   assert.equal(options[1].dataset.category, 'layer');
+  const frameIcon = options[1].querySelector('.pi-mention-type-icon');
+  assert.ok(frameIcon && frameIcon.querySelector('svg'), 'layer option prepends 12x12 SVG type icon');
+  assert.equal(frameIcon.dataset.layerType, 'FRAME');
   assert.equal(options[1].querySelector('.pi-mention-badge')?.textContent, 'FRAME');
   assert.equal(options[1].querySelector('.pi-mention-id')?.textContent, '10:2');
-  assert.equal(options[3].dataset.category, 'file');
+  assert.equal(options[2].querySelector('.pi-mention-type-icon')?.dataset.layerType, 'COMPONENT');
+  assert.equal(options[3].querySelector('.pi-mention-type-icon')?.dataset.layerType, 'TEXT');
+  assert.equal(options[4].dataset.category, 'file');
 
   // ArrowDown to HeroCard and select via Enter (should NOT submit composer)
   const sentBefore = host.sent.filter(m => m.cmd === 'send').length;
@@ -835,6 +841,9 @@ test('pi-draft.html, pi-draft.css, and owned P2 JS modules wire required slots/s
   const mentionJs = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'mention-menu.js'), 'utf8');
   const sessionJs = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'session-bar.js'), 'utf8');
   const appJs = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'app.js'), 'utf8');
+  const imageCardJs = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'image-card.js'), 'utf8');
+  const welcomeJs = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'welcome.js'), 'utf8');
+  const draftJs = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-draft.js'), 'utf8');
 
   assert.match(html, /id="pi-mention-menu"[^>]*data-role="mention-menu"/);
   assert.match(html, /class="pi-quote-chips"[^>]*data-role="quote-chips"/);
@@ -863,6 +872,9 @@ test('pi-draft.html, pi-draft.css, and owned P2 JS modules wire required slots/s
     ['mention-menu.js', mentionJs],
     ['session-bar.js', sessionJs],
     ['app.js', appJs],
+    ['image-card.js', imageCardJs],
+    ['welcome.js', welcomeJs],
+    ['pi-draft.js', draftJs],
   ]) {
     assert.equal(/\.innerHTML\b/.test(src), false, `${name} must not use innerHTML`);
   }

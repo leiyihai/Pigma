@@ -1,6 +1,7 @@
 const draft = document.querySelector('textarea');
 const composerBox = document.querySelector('.pi-composer-box');
 const attachments = document.querySelector('.pi-composer-box ul');
+const dropOverlay = document.querySelector('[data-role="drop-overlay"]');
 const status = document.querySelector('.pi-composer [role="status"]') || document.querySelector('[role="status"]');
 const hint = status.textContent;
 const IDLE_MESSAGES = new Set(['', hint, '就绪']);
@@ -344,40 +345,46 @@ draft.addEventListener('paste', event => {
   }
 });
 
-// Prevent browser navigation on dropped files everywhere, while allowing drops onto the composer
+// Prevent browser navigation on dropped files and allow dropping files anywhere in the panel
 let dragDepth = 0;
 const setDragOver = active => {
   if (composerBox) composerBox.dataset.dragOver = active ? 'true' : 'false';
+  if (dropOverlay) dropOverlay.hidden = !active;
 };
+const hasFileTransfer = event => Boolean(event?.dataTransfer?.types?.includes?.('Files'));
 
-for (const type of ['dragover', 'drop']) {
-  document.addEventListener(type, event => event.preventDefault());
-}
+document.addEventListener('dragenter', event => {
+  if (!hasFileTransfer(event)) return;
+  event.preventDefault();
+  dragDepth += 1;
+  setDragOver(true);
+});
 
-if (composerBox) {
-  composerBox.addEventListener('dragenter', event => {
-    if (!event.dataTransfer?.types?.includes?.('Files')) return;
-    event.preventDefault();
-    dragDepth += 1;
-    setDragOver(true);
-  });
-  composerBox.addEventListener('dragover', event => {
-    if (!event.dataTransfer?.types?.includes?.('Files')) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-    setDragOver(true);
-  });
-  composerBox.addEventListener('dragleave', event => {
-    if (!event.dataTransfer?.types?.includes?.('Files')) return;
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) setDragOver(false);
-  });
-  composerBox.addEventListener('drop', event => {
-    event.preventDefault();
+document.addEventListener('dragover', event => {
+  event.preventDefault();
+  if (!hasFileTransfer(event)) return;
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  setDragOver(true);
+});
+
+document.addEventListener('dragleave', event => {
+  if (!hasFileTransfer(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) setDragOver(false);
+});
+
+document.addEventListener('drop', event => {
+  event.preventDefault();
+  dragDepth = 0;
+  setDragOver(false);
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (files.length > 0) ingestFileList(files);
+});
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('blur', () => {
     dragDepth = 0;
     setDragOver(false);
-    const files = Array.from(event.dataTransfer?.files ?? []);
-    if (files.length > 0) ingestFileList(files);
   });
 }
 
