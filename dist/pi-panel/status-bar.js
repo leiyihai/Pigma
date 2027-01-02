@@ -1,13 +1,25 @@
-// Modular status bar, searchable model/thinking picker, and session details popover for #99.
-// Uses pure DOM APIs only (never innerHTML) and strictly renders unknown values as "—".
+// Modular status bar, searchable model/thinking picker, and session details popover for #99
+// Uses pure DOM APIs only (never innerHTML) and strictly renders unknown values as "—"
 
 const UNKNOWN = '—';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const RING_RADIUS = 5.5;
 const RING_CIRCUMFERENCE = +(2 * Math.PI * RING_RADIUS).toFixed(2);
+const USAGE_RING_RADIUS = 6;
+const USAGE_RING_CIRCUMFERENCE = +(2 * Math.PI * USAGE_RING_RADIUS).toFixed(2);
+
+const THINKING_LABELS = new Map([
+  ['off', '关闭'],
+  ['minimal', '最低'],
+  ['low', '低'],
+  ['medium', '中'],
+  ['high', '高'],
+  ['xhigh', '极高'],
+  ['max', '最大'],
+]);
 
 function svgEl(tag, attrs = {}) {
-  const el = typeof document.createElementNS === 'function'
+  const el = typeof document !== 'undefined' && typeof document.createElementNS === 'function'
     ? document.createElementNS(SVG_NS, tag)
     : document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -52,21 +64,85 @@ function createContextRingIcon(percent) {
   return svg;
 }
 
-function createClockIcon() {
+function createUsageRingIcon(remainingPercent) {
+  const clamped = isFiniteNumber(remainingPercent) ? Math.min(100, Math.max(0, remainingPercent)) : 0;
+  const level = clamped > 40 ? 'good' : clamped >= 15 ? 'warn' : 'low';
+  const offset = isFiniteNumber(remainingPercent)
+    ? +(USAGE_RING_CIRCUMFERENCE * (1 - clamped / 100)).toFixed(2)
+    : USAGE_RING_CIRCUMFERENCE;
   const svg = svgEl('svg', {
-    class: 'pi-status-icon',
-    width: 14,
-    height: 14,
+    class: 'pi-usage-ring',
+    width: 16,
+    height: 16,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'data-level': level,
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('circle', {
+      cx: 8,
+      cy: 8,
+      r: USAGE_RING_RADIUS,
+      stroke: 'currentColor',
+      'stroke-opacity': '0.18',
+      'stroke-width': '2',
+    }),
+    svgEl('circle', {
+      cx: 8,
+      cy: 8,
+      r: USAGE_RING_RADIUS,
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-dasharray': USAGE_RING_CIRCUMFERENCE,
+      'stroke-dashoffset': offset,
+      transform: 'rotate(-90 8 8)',
+    }),
+  );
+  return svg;
+}
+
+function createChevronDownIcon() {
+  const svg = svgEl('svg', {
+    class: 'pi-trigger-chevron',
+    width: 10,
+    height: 10,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl('path', {
+    d: 'M3 4.5L6 7.5L9 4.5',
+    stroke: 'currentColor',
+    'stroke-width': '1.4',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createRefreshIcon() {
+  const svg = svgEl('svg', {
+    class: 'pi-popover-icon',
+    width: 13,
+    height: 13,
     viewBox: '0 0 16 16',
     fill: 'none',
     'aria-hidden': 'true',
   });
   svg.append(
-    svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.4' }),
     svgEl('path', {
-      d: 'M8 5v3.2l2.2 1.3',
+      d: 'M12.5 8a4.5 4.5 0 1 1-1.32-3.18L12.8 6.4',
       stroke: 'currentColor',
-      'stroke-width': '1.4',
+      'stroke-width': '1.45',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    svgEl('path', {
+      d: 'M12.8 3.2v3.2H9.6',
+      stroke: 'currentColor',
+      'stroke-width': '1.45',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
     }),
@@ -74,82 +150,22 @@ function createClockIcon() {
   return svg;
 }
 
-function createCalendarIcon() {
+function createCheckIcon(size = 13) {
   const svg = svgEl('svg', {
-    class: 'pi-status-icon',
-    width: 14,
-    height: 14,
+    class: 'pi-check-icon',
+    width: size,
+    height: size,
     viewBox: '0 0 16 16',
     fill: 'none',
     'aria-hidden': 'true',
   });
-  svg.append(
-    svgEl('rect', {
-      x: 2.5,
-      y: 3.5,
-      width: 11,
-      height: 10,
-      rx: 2,
-      stroke: 'currentColor',
-      'stroke-width': '1.4',
-    }),
-    svgEl('path', {
-      d: 'M2.5 6.8h11M5.5 2.2v2.2M10.5 2.2v2.2',
-      stroke: 'currentColor',
-      'stroke-width': '1.4',
-      'stroke-linecap': 'round',
-    }),
-  );
-  return svg;
-}
-
-function createQuotaUnavailableIcon() {
-  const svg = svgEl('svg', {
-    class: 'pi-status-icon pi-status-icon-muted',
-    width: 14,
-    height: 14,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    'aria-hidden': 'true',
-  });
-  svg.append(
-    svgEl('circle', {
-      cx: 8,
-      cy: 8,
-      r: 5.5,
-      stroke: 'currentColor',
-      'stroke-opacity': '0.55',
-      'stroke-width': '1.4',
-    }),
-    svgEl('path', {
-      d: 'M3.8 12.2L12.2 3.8',
-      stroke: 'currentColor',
-      'stroke-width': '1.4',
-      'stroke-linecap': 'round',
-    }),
-  );
-  return svg;
-}
-
-function createInfoIcon() {
-  const svg = svgEl('svg', {
-    class: 'pi-status-icon',
-    width: 14,
-    height: 14,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    'aria-hidden': 'true',
-  });
-  svg.append(
-    svgEl('circle', { cx: 8, cy: 8, r: 5.75, stroke: 'currentColor', 'stroke-width': '1.35' }),
-    svgEl('path', {
-      d: 'M8 7.2v3.6',
-      stroke: 'currentColor',
-      'stroke-width': '1.45',
-      'stroke-linecap': 'round',
-    }),
-    svgEl('circle', { cx: 8, cy: 5.1, r: 0.85, fill: 'currentColor' }),
-  );
+  svg.append(svgEl('path', {
+    d: 'M3.5 8.4L6.6 11.4L12.6 4.8',
+    stroke: 'currentColor',
+    'stroke-width': '1.7',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
   return svg;
 }
 
@@ -170,6 +186,12 @@ function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+export function formatThinkingLevel(level) {
+  const key = typeof level === 'string' ? level.trim().toLowerCase() : '';
+  if (!key) return UNKNOWN;
+  return THINKING_LABELS.get(key) || String(level).trim();
+}
+
 export function formatPercent(value) {
   if (!isFiniteNumber(value)) return UNKNOWN;
   const rounded = Math.round(value * 10) / 10;
@@ -187,6 +209,12 @@ export function formatContextWindow(tokens) {
     return `${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}k`;
   }
   return String(Math.round(tokens));
+}
+
+function formatCompactCount(tokens) {
+  if (!isFiniteNumber(tokens) || tokens < 0) return UNKNOWN;
+  if (tokens === 0) return '0';
+  return formatContextWindow(tokens);
 }
 
 export function formatContextSummary(contextUsage) {
@@ -229,32 +257,10 @@ export function filterModels(models, query) {
   });
 }
 
-function formatSessionLabel(sessionName, sessionId) {
-  const name = typeof sessionName === 'string' && sessionName.trim() ? sessionName.trim() : '';
+function formatShortSessionId(sessionId) {
   const id = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : '';
-  const shortId = id.length > 8 ? id.slice(0, 8) : id;
-  if (name && shortId) return `${name}（${shortId}）`;
-  if (name) return name;
-  if (shortId) return shortId;
-  return UNKNOWN;
-}
-
-function formatTokensSummary(tokens) {
-  if (!tokens) return UNKNOWN;
-  const fields = [tokens.input, tokens.output, tokens.cacheRead, tokens.cacheWrite, tokens.total];
-  if (!fields.some(isFiniteNumber)) return UNKNOWN;
-  return `输入 ${formatTokenCount(tokens.input)} · 输出 ${formatTokenCount(tokens.output)} · 缓存读 ${formatTokenCount(tokens.cacheRead)} · 缓存写 ${formatTokenCount(tokens.cacheWrite)} · 总计 ${formatTokenCount(tokens.total)}`;
-}
-
-function formatContextDetail(contextUsage, modelContextWindow) {
-  const win = contextUsage?.contextWindow ?? modelContextWindow ?? null;
-  if (isFiniteNumber(contextUsage?.percent) && isFiniteNumber(win) && win > 0) {
-    return `${formatPercent(contextUsage.percent)}% / ${formatContextWindow(win)}`;
-  }
-  if (isFiniteNumber(win) && win > 0) {
-    return formatContextWindow(win);
-  }
-  return UNKNOWN;
+  if (!id) return '';
+  return id.length > 8 ? id.slice(0, 8) : id;
 }
 
 const USAGE_UNAVAILABLE = '额度不可用';
@@ -281,6 +287,23 @@ export function formatUsageWindowLabel(window) {
   if (lower === '1w') return '7 天';
   if (lower === '1m') return '30 天';
   return label || '额度';
+}
+
+function formatUsageWindowTitle(window) {
+  if (!window || typeof window !== 'object') return '限额';
+  if (window.kind === 'weekly') return '每周限额';
+  if (window.kind === 'monthly') return '每月限额';
+  if (isFiniteNumber(window.windowMinutes) && window.windowMinutes > 0) {
+    const minutes = window.windowMinutes;
+    if (Math.abs(minutes % 60) < 0.001) return `${Math.round(minutes / 60)} 小时限额`;
+    return `${Math.round(minutes)} 分钟限额`;
+  }
+  const label = typeof window.label === 'string' ? window.label.trim() : '';
+  const lower = label.toLowerCase();
+  if (lower === '5h') return '5 小时限额';
+  if (lower === '1w') return '每周限额';
+  if (lower === '1m') return '每月限额';
+  return label ? `${label} 限额` : '限额';
 }
 
 function usageWindows(usage) {
@@ -334,6 +357,34 @@ function formatUsageReset(resetsAt) {
   return ` · 重置 ${pad(reset.getMonth() + 1)}/${pad(reset.getDate())} ${pad(reset.getHours())}:${pad(reset.getMinutes())}`;
 }
 
+export function formatRelativeReset(resetsAt, nowMs = Date.now()) {
+  if (!isFiniteNumber(resetsAt) || resetsAt <= 0) return '';
+  const resetMs = resetsAt * 1000;
+  const reset = new Date(resetMs);
+  if (Number.isNaN(reset.getTime())) return '';
+  const diffMs = resetMs - nowMs;
+  if (diffMs <= 0) return '已过重置时间，待刷新';
+  const totalMinutes = Math.floor(diffMs / 60000);
+  if (totalMinutes < 1) return '不到 1 分钟后重置';
+  if (totalMinutes < 60) return `${totalMinutes} 分钟后重置`;
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    return remMinutes > 0
+      ? `${totalHours} 小时 ${remMinutes} 分钟后重置`
+      : `${totalHours} 小时后重置`;
+  }
+  if (totalHours < 48) {
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    return remHours > 0
+      ? `${days} 天 ${remHours} 小时后重置`
+      : `${days} 天后重置`;
+  }
+  const pad = value => String(value).padStart(2, '0');
+  return `重置 ${pad(reset.getMonth() + 1)}/${pad(reset.getDate())} ${pad(reset.getHours())}:${pad(reset.getMinutes())}`;
+}
+
 export function formatUsageDetailsLines(usage, modelChangedAtMs = null, model = null) {
   if (!usage || usageIsStale(usage, modelChangedAtMs, model)) return ['订阅额度：额度不可用'];
   const windows = usageWindows(usage);
@@ -366,7 +417,9 @@ function makeButton(className, role, ariaLabel, text) {
   btn.className = className;
   if (role) btn.setAttribute('data-role', role);
   if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
-  btn.textContent = text;
+  if (text !== undefined && text !== null && text !== '') {
+    btn.textContent = text;
+  }
   return btn;
 }
 
@@ -392,9 +445,9 @@ export class StatusBar {
     this.searchQuery = '';
     this.pickerOpen = false;
     this.detailsOpen = false;
-    this.detailFields = new Map();
 
     this._buildDom();
+    this._bindGlobalDismiss();
     this._renderAll();
   }
 
@@ -408,19 +461,27 @@ export class StatusBar {
     const pickerHeader = document.createElement('div');
     pickerHeader.className = 'pi-popover-header';
     const pickerTitle = document.createElement('strong');
-    pickerTitle.textContent = '模型与推理档位';
-    const pickerClose = makeButton('pi-popover-close', 'picker-close', '关闭模型选择', '关闭');
-    pickerClose.addEventListener('click', () => this.closePicker());
-    pickerHeader.append(pickerTitle, pickerClose);
+    pickerTitle.className = 'pi-popover-title';
+    pickerTitle.textContent = '模型';
+    this.refreshButton = makeButton('pi-popover-icon-btn', 'picker-refresh', '刷新模型列表');
+    this.refreshButton.setAttribute('title', '刷新模型列表');
+    this.refreshButton.replaceChildren(createRefreshIcon());
+    this.refreshButton.addEventListener('click', () => {
+      if (this.isLocked()) return;
+      this.callbacks.onOpenPicker?.();
+    });
+    pickerHeader.append(pickerTitle, this.refreshButton);
 
     this.searchInput = document.createElement('input');
     this.searchInput.type = 'search';
     this.searchInput.className = 'pi-model-search';
     this.searchInput.setAttribute('data-role', 'model-search');
     this.searchInput.setAttribute('aria-label', '搜索模型');
-    this.searchInput.placeholder = '搜索模型 ID / 名称 / 提供商';
+    this.searchInput.setAttribute('data-prominent', 'false');
+    this.searchInput.placeholder = '搜索模型…';
     this.searchInput.addEventListener('input', () => {
       this.searchQuery = this.searchInput.value;
+      this._syncSearchProminence();
       this._renderModelList();
     });
 
@@ -432,7 +493,7 @@ export class StatusBar {
     thinkingSection.className = 'pi-thinking-section';
     const thinkingHeading = document.createElement('div');
     thinkingHeading.className = 'pi-section-label';
-    thinkingHeading.textContent = '推理档位';
+    thinkingHeading.textContent = '思考力度';
     this.thinkingChipsEl = document.createElement('div');
     this.thinkingChipsEl.className = 'pi-thinking-chips';
     this.thinkingChipsEl.setAttribute('data-role', 'thinking-levels');
@@ -440,65 +501,143 @@ export class StatusBar {
 
     this.pickerPopover.append(pickerHeader, this.searchInput, this.modelListEl, thinkingSection);
 
-    // 2. Session details popover
+    // 2. Context window & subscription usage popover
     this.detailsPopover = document.createElement('div');
     this.detailsPopover.className = 'pi-status-popover pi-details-popover';
     this.detailsPopover.setAttribute('data-role', 'details-popover');
     this.detailsPopover.hidden = true;
 
-    const detailsHeader = document.createElement('div');
-    detailsHeader.className = 'pi-popover-header';
-    const detailsTitle = document.createElement('strong');
-    detailsTitle.textContent = '会话详情';
-    const detailsClose = makeButton('pi-popover-close', 'details-close', '关闭会话详情', '关闭');
-    detailsClose.addEventListener('click', () => this.closeDetails());
-    detailsHeader.append(detailsTitle, detailsClose);
+    const ctxSection = document.createElement('div');
+    ctxSection.className = 'pi-details-section pi-ctx-section';
+    ctxSection.setAttribute('data-role', 'context-section');
 
-    const detailsList = document.createElement('dl');
-    detailsList.className = 'pi-details-list';
-    const rows = [
-      ['workspace', '工作区'],
-      ['gitBranch', 'Git 分支'],
-      ['session', '会话'],
-      ['model', '模型与推理'],
-      ['tokens', 'Token'],
-      ['cacheHit', '缓存命中率'],
-      ['cost', '估算费用'],
-      ['contextWindow', '上下文窗口'],
-    ];
-    for (const [key, label] of rows) {
+    const ctxTitle = document.createElement('div');
+    ctxTitle.className = 'pi-section-label';
+    ctxTitle.textContent = '上下文窗口';
+
+    const ctxHeader = document.createElement('div');
+    ctxHeader.className = 'pi-ctx-header';
+    this.ctxPercentEl = document.createElement('strong');
+    this.ctxPercentEl.className = 'pi-ctx-percent';
+    this.ctxPercentEl.setAttribute('data-role', 'context-percent');
+    this.ctxPercentEl.textContent = `已用 ${UNKNOWN}`;
+    this.ctxTokensEl = document.createElement('span');
+    this.ctxTokensEl.className = 'pi-ctx-tokens';
+    this.ctxTokensEl.setAttribute('data-role', 'context-tokens');
+    this.ctxTokensEl.textContent = `${UNKNOWN} / ${UNKNOWN} 个 token`;
+    ctxHeader.append(this.ctxPercentEl, this.ctxTokensEl);
+
+    this.ctxBarEl = document.createElement('div');
+    this.ctxBarEl.className = 'pi-ctx-bar';
+    this.ctxBarEl.setAttribute('data-role', 'context-progress');
+    this.ctxBarEl.setAttribute('role', 'progressbar');
+    this.ctxBarEl.setAttribute('aria-valuemin', '0');
+    this.ctxBarEl.setAttribute('aria-valuemax', '100');
+    this.ctxBarEl.setAttribute('aria-valuenow', '0');
+    this.ctxSegInput = document.createElement('div');
+    this.ctxSegInput.className = 'pi-ctx-seg pi-ctx-seg-input';
+    this.ctxSegInput.setAttribute('data-role', 'context-seg-input');
+    this.ctxSegCache = document.createElement('div');
+    this.ctxSegCache.className = 'pi-ctx-seg pi-ctx-seg-cache';
+    this.ctxSegCache.setAttribute('data-role', 'context-seg-cache');
+    this.ctxBarEl.append(this.ctxSegInput, this.ctxSegCache);
+
+    this.ctxLegendEl = document.createElement('div');
+    this.ctxLegendEl.className = 'pi-ctx-legend';
+    this.ctxLegendEl.setAttribute('data-role', 'context-legend');
+
+    const makeLegendRow = (dotClass, labelText, valRole) => {
       const row = document.createElement('div');
-      row.className = 'pi-detail-row';
-      const dt = document.createElement('dt');
-      dt.textContent = label;
-      const dd = document.createElement('dd');
-      dd.setAttribute('data-field', key);
-      dd.textContent = UNKNOWN;
-      row.append(dt, dd);
-      detailsList.append(row);
-      this.detailFields.set(key, dd);
-    }
+      row.className = 'pi-ctx-legend-row';
+      const left = document.createElement('span');
+      left.className = 'pi-ctx-legend-label';
+      const dot = document.createElement('span');
+      dot.className = `pi-ctx-dot ${dotClass}`;
+      dot.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = labelText;
+      left.append(dot, label);
+      const right = document.createElement('span');
+      right.className = 'pi-ctx-legend-right';
+      const val = document.createElement('span');
+      val.className = 'pi-ctx-legend-val';
+      val.setAttribute('data-role', valRole);
+      val.textContent = UNKNOWN;
+      right.append(val);
+      row.append(left, right);
+      return { row, right, val };
+    };
 
-    // Reserved slot for #100 subscription usage details
+    const inputRow = makeLegendRow('pi-ctx-dot-input', '对话与输入', 'ctx-input-val');
+    const cacheRow = makeLegendRow('pi-ctx-dot-cache', '缓存读取', 'ctx-cache-val');
+    this.ctxCacheHitEl = document.createElement('span');
+    this.ctxCacheHitEl.className = 'pi-ctx-cache-hit';
+    this.ctxCacheHitEl.setAttribute('data-role', 'ctx-cache-hit');
+    this.ctxCacheHitEl.hidden = true;
+    cacheRow.right.append(this.ctxCacheHitEl);
+    const availRow = makeLegendRow('pi-ctx-dot-avail', '可用', 'ctx-avail-val');
+
+    this.ctxInputVal = inputRow.val;
+    this.ctxCacheVal = cacheRow.val;
+    this.ctxAvailVal = availRow.val;
+    this.ctxLegendEl.append(inputRow.row, cacheRow.row, availRow.row);
+
+    ctxSection.append(ctxTitle, ctxHeader, this.ctxBarEl, this.ctxLegendEl);
+
+    const detailsDivider = document.createElement('div');
+    detailsDivider.className = 'pi-popover-divider';
+    detailsDivider.setAttribute('aria-hidden', 'true');
+
     this.usageDetailsSlot = document.createElement('div');
-    this.usageDetailsSlot.className = 'pi-usage-details';
+    this.usageDetailsSlot.className = 'pi-details-section pi-usage-details';
     this.usageDetailsSlot.setAttribute('data-role', 'usage-details');
 
-    this.detailsPopover.append(detailsHeader, detailsList, this.usageDetailsSlot);
+    const usageHeader = document.createElement('div');
+    usageHeader.className = 'pi-usage-header';
+    const usageTitle = document.createElement('div');
+    usageTitle.className = 'pi-section-label';
+    usageTitle.textContent = '用量';
+    this.usageProviderEl = document.createElement('span');
+    this.usageProviderEl.className = 'pi-usage-provider';
+    this.usageProviderEl.setAttribute('data-role', 'usage-provider');
+    this.usageProviderEl.textContent = '订阅额度';
+    usageHeader.append(usageTitle, this.usageProviderEl);
+
+    this.usageListEl = document.createElement('div');
+    this.usageListEl.className = 'pi-usage-list';
+    this.usageListEl.setAttribute('data-role', 'usage-list');
+    this.usageDetailsSlot.append(usageHeader, this.usageListEl);
+
+    this.detailsFooterEl = document.createElement('div');
+    this.detailsFooterEl.className = 'pi-details-footer';
+    this.detailsFooterEl.setAttribute('data-role', 'details-footer');
+    this.detailsFooterEl.textContent = UNKNOWN;
+
+    this.detailsPopover.append(ctxSection, detailsDivider, this.usageDetailsSlot, this.detailsFooterEl);
 
     // 3. Compact controls & context ring trigger
     this.footer = document.createElement('div');
     this.footer.className = 'pi-status-footer';
     this.footer.setAttribute('data-role', 'status-footer');
 
-    this.modelTrigger = makeButton('pi-status-btn pi-status-model', 'model-trigger', '切换模型', UNKNOWN);
+    this.modelTrigger = makeButton('pi-status-btn pi-status-model', 'model-trigger', '切换模型');
+    this.modelTrigger.setAttribute('aria-expanded', 'false');
+    this.modelTriggerLabel = document.createElement('span');
+    this.modelTriggerLabel.className = 'pi-trigger-label';
+    this.modelTriggerLabel.textContent = UNKNOWN;
+    this.modelTrigger.append(this.modelTriggerLabel, createChevronDownIcon());
     this.modelTrigger.addEventListener('click', () => this.togglePicker());
 
-    this.thinkingTrigger = makeButton('pi-status-btn pi-status-thinking', 'thinking-trigger', '切换推理档位', UNKNOWN);
-    this.thinkingTrigger.setAttribute('title', `推理档位：${UNKNOWN}`);
+    this.thinkingTrigger = makeButton('pi-status-btn pi-status-thinking', 'thinking-trigger', '切换思考力度');
+    this.thinkingTrigger.setAttribute('aria-expanded', 'false');
+    this.thinkingTrigger.setAttribute('title', `思考力度：${UNKNOWN}`);
+    this.thinkingTriggerLabel = document.createElement('span');
+    this.thinkingTriggerLabel.className = 'pi-trigger-label';
+    this.thinkingTriggerLabel.textContent = UNKNOWN;
+    this.thinkingTrigger.append(this.thinkingTriggerLabel, createChevronDownIcon());
     this.thinkingTrigger.addEventListener('click', () => this.togglePicker());
 
-    this.contextSummaryEl = makeButton('pi-status-btn pi-context-ring-btn', 'context-summary', '会话与额度详情', '');
+    this.contextSummaryEl = makeButton('pi-status-btn pi-context-ring-btn', 'context-summary', '会话与额度详情');
     this.contextSummaryEl.setAttribute('aria-expanded', 'false');
     this.contextSummaryEl.setAttribute('title', `上下文 ${UNKNOWN}`);
     this.contextSummaryEl.addEventListener('click', () => this.toggleDetails());
@@ -538,6 +677,40 @@ export class StatusBar {
     }
   }
 
+  _bindGlobalDismiss() {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    document.addEventListener('pointerdown', event => {
+      const target = event?.target;
+      if (this.pickerOpen) {
+        const insidePicker = this.pickerPopover.contains?.(target)
+          || this.modelTrigger.contains?.(target)
+          || this.thinkingTrigger.contains?.(target);
+        if (!insidePicker) this.closePicker();
+      }
+      if (this.detailsOpen) {
+        const insideDetails = this.detailsPopover.contains?.(target)
+          || this.contextSummaryEl.contains?.(target);
+        if (!insideDetails) this.closeDetails();
+      }
+    });
+    document.addEventListener('keydown', event => {
+      if (event?.key !== 'Escape') return;
+      if (this.pickerOpen) {
+        this.closePicker();
+        this.modelTrigger.focus?.();
+      } else if (this.detailsOpen) {
+        this.closeDetails();
+        this.contextSummaryEl.focus?.();
+      }
+    });
+  }
+
+  _syncSearchProminence() {
+    const prominent = this.status.availableModels.length > 6 || this.searchQuery.trim().length > 0;
+    this.searchInput.setAttribute('data-prominent', prominent ? 'true' : 'false');
+    return prominent;
+  }
+
   isLocked() {
     return Boolean(this.interaction.busy || this.interaction.sending || this.interaction.switching);
   }
@@ -573,8 +746,7 @@ export class StatusBar {
       switching: Boolean(next?.switching),
     };
     if (this.isLocked() && this.pickerOpen) {
-      this.pickerOpen = false;
-      this.pickerPopover.hidden = true;
+      this.closePicker();
     }
     this._renderLockState();
   }
@@ -589,12 +761,15 @@ export class StatusBar {
     this._renderFooter();
     this._renderPicker();
     this.callbacks.onOpenPicker?.();
-    this.searchInput.focus();
+    if (this._syncSearchProminence()) {
+      this.searchInput.focus?.();
+    }
   }
 
   closePicker() {
     this.pickerOpen = false;
     this.pickerPopover.hidden = true;
+    this._renderFooter();
   }
 
   togglePicker() {
@@ -635,6 +810,7 @@ export class StatusBar {
   setSearchQuery(query) {
     this.searchQuery = String(query ?? '');
     this.searchInput.value = this.searchQuery;
+    this._syncSearchProminence();
     this._renderModelList();
   }
 
@@ -647,11 +823,15 @@ export class StatusBar {
 
   _renderFooter() {
     const modelLabel = this.status.model?.id || this.status.model?.name || UNKNOWN;
-    const thinkingLabel = this.status.thinkingLevel || UNKNOWN;
-    this.modelTrigger.textContent = modelLabel;
+    const thinkingLabel = formatThinkingLevel(this.status.thinkingLevel);
+    this.modelTriggerLabel.textContent = modelLabel;
     this.modelTrigger.setAttribute('title', `当前模型：${modelLabel}`);
-    this.thinkingTrigger.textContent = thinkingLabel;
-    this.thinkingTrigger.setAttribute('title', `推理档位：${thinkingLabel}`);
+    this.modelTrigger.setAttribute('aria-expanded', this.pickerOpen ? 'true' : 'false');
+    this.modelTrigger.setAttribute('data-open', this.pickerOpen ? 'true' : 'false');
+    this.thinkingTriggerLabel.textContent = thinkingLabel;
+    this.thinkingTrigger.setAttribute('title', `思考力度：${thinkingLabel}`);
+    this.thinkingTrigger.setAttribute('aria-expanded', this.pickerOpen ? 'true' : 'false');
+    this.thinkingTrigger.setAttribute('data-open', this.pickerOpen ? 'true' : 'false');
     this._renderContextSummary();
     this.contextSummaryEl.setAttribute('aria-expanded', this.detailsOpen ? 'true' : 'false');
     this.contextSummaryEl.setAttribute('data-open', this.detailsOpen ? 'true' : 'false');
@@ -680,40 +860,116 @@ export class StatusBar {
 
   _renderDetails() {
     const s = this.status;
-    const modelLabel = s.model?.id || s.model?.name || UNKNOWN;
-    const thinkingLabel = s.thinkingLevel || UNKNOWN;
-    const modelDetail = s.model || s.thinkingLevel ? `${modelLabel} · 推理 ${thinkingLabel}` : UNKNOWN;
+    const ctx = s.stats?.contextUsage;
+    const tokens = s.stats?.tokens;
+    const win = isFiniteNumber(ctx?.contextWindow) && ctx.contextWindow > 0
+      ? ctx.contextWindow
+      : (isFiniteNumber(s.model?.contextWindow) && s.model.contextWindow > 0 ? s.model.contextWindow : null);
+    const hasPct = isFiniteNumber(ctx?.percent);
+    const clampedPct = hasPct ? Math.min(100, Math.max(0, ctx.percent)) : 0;
 
-    this.detailFields.get('workspace').textContent = s.workspace || UNKNOWN;
-    this.detailFields.get('gitBranch').textContent = s.gitBranch || UNKNOWN;
-    this.detailFields.get('session').textContent = formatSessionLabel(s.sessionName, s.sessionId);
-    this.detailFields.get('model').textContent = modelDetail;
-    this.detailFields.get('tokens').textContent = formatTokensSummary(s.stats?.tokens);
-    this.detailFields.get('cacheHit').textContent = computeCacheHitRatio(s.stats?.tokens);
-    this.detailFields.get('cost').textContent = formatCost(s.stats?.cost);
-    this.detailFields.get('contextWindow').textContent = formatContextDetail(
-      s.stats?.contextUsage,
-      s.model?.contextWindow,
-    );
+    let usedTokens = null;
+    if (isFiniteNumber(ctx?.tokens) && ctx.tokens >= 0) {
+      usedTokens = ctx.tokens;
+    } else if (hasPct && win) {
+      usedTokens = Math.round((clampedPct / 100) * win);
+    } else if (isFiniteNumber(tokens?.total) && tokens.total >= 0) {
+      usedTokens = tokens.total;
+    }
+    const availTokens = win && isFiniteNumber(usedTokens)
+      ? Math.max(0, Math.round(win - usedTokens))
+      : null;
+
+    this.ctxPercentEl.textContent = hasPct ? `已用 ${formatPercent(clampedPct)}%` : `已用 ${UNKNOWN}`;
+    this.ctxTokensEl.textContent = `${formatCompactCount(usedTokens)} / ${formatContextWindow(win)} 个 token`;
+    this.ctxBarEl.setAttribute('aria-valuenow', String(Math.round(clampedPct)));
+
+    const inputCount = isFiniteNumber(tokens?.input) && tokens.input >= 0 ? tokens.input : null;
+    const cacheReadCount = isFiniteNumber(tokens?.cacheRead) && tokens.cacheRead >= 0 ? tokens.cacheRead : null;
+    let inputPct = clampedPct;
+    let cachePct = 0;
+    if (clampedPct > 0 && inputCount !== null && cacheReadCount !== null && (inputCount + cacheReadCount) > 0) {
+      const sum = inputCount + cacheReadCount;
+      inputPct = +(clampedPct * (inputCount / sum)).toFixed(2);
+      cachePct = +(clampedPct - inputPct).toFixed(2);
+    }
+    this.ctxSegInput.style.width = `${inputPct}%`;
+    this.ctxSegCache.style.width = `${cachePct}%`;
+
+    this.ctxInputVal.textContent = formatCompactCount(inputCount);
+    this.ctxCacheVal.textContent = formatCompactCount(cacheReadCount);
+    const cacheHit = computeCacheHitRatio(tokens);
+    if (cacheHit !== UNKNOWN) {
+      this.ctxCacheHitEl.textContent = `命中 ${cacheHit}`;
+      this.ctxCacheHitEl.hidden = false;
+    } else {
+      this.ctxCacheHitEl.textContent = '';
+      this.ctxCacheHitEl.hidden = true;
+    }
+    this.ctxAvailVal.textContent = formatCompactCount(availTokens);
+
     this._renderUsageDetails();
+
+    const footerParts = [];
+    if (typeof s.gitBranch === 'string' && s.gitBranch.trim()) footerParts.push(s.gitBranch.trim());
+    const costText = formatCost(s.stats?.cost);
+    if (costText !== UNKNOWN) footerParts.push(costText);
+    const shortId = formatShortSessionId(s.sessionId);
+    if (shortId) footerParts.push(shortId);
+    this.detailsFooterEl.textContent = footerParts.length > 0 ? footerParts.join(' · ') : UNKNOWN;
   }
 
   _renderUsageDetails() {
-    const lines = formatUsageDetailsLines(
-      this.status.usage,
-      this.status.modelChangedAtMs,
-      this.status.model,
-    );
-    const nodes = lines.map((line, index) => {
-      const el = document.createElement('div');
-      el.className = index === 0 ? 'pi-usage-title' : 'pi-usage-line';
-      el.textContent = line;
-      return el;
+    const usage = this.status.usage;
+    const stale = usageIsStale(usage, this.status.modelChangedAtMs, this.status.model);
+    const windows = !stale ? usageWindows(usage) : [];
+    const provider = !stale && windows.length > 0 && typeof usage?.providerId === 'string' && usage.providerId.trim()
+      ? usage.providerId.trim()
+      : '订阅额度';
+    this.usageProviderEl.textContent = provider;
+
+    if (windows.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'pi-picker-empty';
+      empty.textContent = USAGE_UNAVAILABLE;
+      this.usageListEl.replaceChildren(empty);
+      return;
+    }
+
+    const rows = windows.map(w => {
+      const row = document.createElement('div');
+      row.className = 'pi-usage-row';
+      row.setAttribute('data-role', 'usage-row');
+
+      const left = document.createElement('div');
+      left.className = 'pi-usage-row-left';
+      const title = document.createElement('span');
+      title.className = 'pi-usage-window-title';
+      title.textContent = formatUsageWindowTitle(w);
+      left.append(title);
+      const resetText = formatRelativeReset(w.resetsAt);
+      if (resetText) {
+        const sub = document.createElement('span');
+        sub.className = 'pi-usage-reset';
+        sub.textContent = resetText;
+        left.append(sub);
+      }
+
+      const right = document.createElement('div');
+      right.className = 'pi-usage-row-right';
+      const pct = document.createElement('span');
+      pct.className = 'pi-usage-pct';
+      pct.textContent = `剩余 ${formatUsagePercent(w.remainingPercent)}%`;
+      right.append(pct, createUsageRingIcon(w.remainingPercent));
+
+      row.append(left, right);
+      return row;
     });
-    this.usageDetailsSlot.replaceChildren(...nodes);
+    this.usageListEl.replaceChildren(...rows);
   }
 
   _renderPicker() {
+    this._syncSearchProminence();
     this._renderModelList();
     this._renderThinkingChips();
   }
@@ -739,12 +995,27 @@ export class StatusBar {
         'pi-model-option',
         'model-option',
         `${option.id} (${option.provider})`,
-        `${selected ? '● ' : ''}${option.id} · ${option.provider}`,
       );
       btn.setAttribute('data-provider', option.provider);
       btn.setAttribute('data-model-id', option.id);
       btn.setAttribute('data-selected', selected ? 'true' : 'false');
       btn.disabled = locked;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'pi-model-name';
+      nameEl.textContent = option.id;
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'pi-model-meta';
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'pi-model-provider';
+      badgeEl.textContent = option.provider;
+      metaEl.append(badgeEl);
+      if (selected) {
+        metaEl.append(createCheckIcon(13));
+      }
+
+      btn.append(nameEl, metaEl);
       btn.addEventListener('click', () => {
         if (this.isLocked()) return;
         this.callbacks.onSelectModel?.(option.provider, option.id);
@@ -766,15 +1037,24 @@ export class StatusBar {
     }
     const nodes = levels.map(level => {
       const selected = this.status.thinkingLevel === level;
+      const label = formatThinkingLevel(level);
       const btn = makeButton(
         'pi-thinking-chip',
         'thinking-option',
-        `推理档位 ${level}`,
-        `${selected ? '● ' : ''}${level}`,
+        `思考力度 ${label}`,
       );
       btn.setAttribute('data-level', level);
       btn.setAttribute('data-selected', selected ? 'true' : 'false');
       btn.disabled = locked;
+
+      if (selected) {
+        btn.append(createCheckIcon(11));
+      }
+      const textEl = document.createElement('span');
+      textEl.className = 'pi-thinking-chip-label';
+      textEl.textContent = label;
+      btn.append(textEl);
+
       btn.addEventListener('click', () => {
         if (this.isLocked()) return;
         this.callbacks.onSelectThinkingLevel?.(level);
@@ -788,6 +1068,7 @@ export class StatusBar {
     const locked = this.isLocked();
     this.modelTrigger.disabled = locked;
     this.thinkingTrigger.disabled = locked;
+    if (this.refreshButton) this.refreshButton.disabled = locked;
     for (const btn of this.modelListEl.querySelectorAll('button[data-role="model-option"]')) {
       btn.disabled = locked;
     }

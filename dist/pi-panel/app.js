@@ -2463,74 +2463,79 @@ export function mountPiPanel({
           let firstUserPreview = null;
           let userTurnCounter = 0;
           let hydratedTurnIndex = null;
-          for (const msg of messages) {
-            if (!msg || typeof msg !== 'object') continue;
-            if (msg.role === 'compaction') {
-              thread.appendCompactionDivider({
-                tokensBefore: msg.tokensBefore,
-                estimatedTokensAfter: msg.estimatedTokensAfter,
-                summary: msg.summary,
-                auto: Boolean(msg.auto),
-              });
-            } else if (msg.role === 'user') {
-              const userText = typeof msg.text === 'string' ? msg.text : '';
-              const userImages = Array.isArray(msg.images) ? msg.images : [];
-              const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : userTurnCounter;
-              userTurnCounter = Math.max(userTurnCounter, turnIdx + 1);
-              hydratedTurnIndex = turnIdx;
-              userTurnTexts.set(turnIdx, userText);
-              if (userText.trim()) sentPrompts.push(userText);
-              if (!firstUserPreview) {
-                firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
-              }
-              const branchInfo = branches ? (branches[turnIdx] ?? branches[String(turnIdx)] ?? null) : null;
-              thread.appendUserMessage({ text: userText, images: userImages, userTurnIndex: turnIdx, branch: branchInfo });
-            } else if (msg.role === 'assistant') {
-              const msgId = msg.messageId;
-              const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : hydratedTurnIndex;
-              thread.ensureAssistantMessage(msgId, { userTurnIndex: turnIdx });
-              if (msg.turnId !== undefined && msg.turnId !== null) {
-                const key = turnKeyFor(msg.turnId, msgId);
-                const existingSlot = turnResultContainers.get(key);
-                if (existingSlot && existingSlot.messageId !== msgId) {
-                  existingSlot.messageId = msgId;
-                  thread.attachResultElement(msgId, existingSlot.container);
+          thread.beginBatch();
+          try {
+            for (const msg of messages) {
+              if (!msg || typeof msg !== 'object') continue;
+              if (msg.role === 'compaction') {
+                thread.appendCompactionDivider({
+                  tokensBefore: msg.tokensBefore,
+                  estimatedTokensAfter: msg.estimatedTokensAfter,
+                  summary: msg.summary,
+                  auto: Boolean(msg.auto),
+                });
+              } else if (msg.role === 'user') {
+                const userText = typeof msg.text === 'string' ? msg.text : '';
+                const userImages = Array.isArray(msg.images) ? msg.images : [];
+                const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : userTurnCounter;
+                userTurnCounter = Math.max(userTurnCounter, turnIdx + 1);
+                hydratedTurnIndex = turnIdx;
+                userTurnTexts.set(turnIdx, userText);
+                if (userText.trim()) sentPrompts.push(userText);
+                if (!firstUserPreview) {
+                  firstUserPreview = userText.trim() || (userImages.length > 0 ? '[参考图]' : null);
                 }
-              }
-              if (Array.isArray(msg.tools)) {
-                for (const tool of msg.tools) {
-                  thread.upsertToolEvent(msgId, {
-                    id: tool.id,
-                    name: tool.name,
-                    status: tool.status || (tool.isError ? '失败' : '完成'),
-                    args: tool.args,
-                    detail: tool.detail,
-                    isError: Boolean(tool.isError),
-                  });
+                const branchInfo = branches ? (branches[turnIdx] ?? branches[String(turnIdx)] ?? null) : null;
+                thread.appendUserMessage({ text: userText, images: userImages, userTurnIndex: turnIdx, branch: branchInfo });
+              } else if (msg.role === 'assistant') {
+                const msgId = msg.messageId;
+                const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : hydratedTurnIndex;
+                thread.ensureAssistantMessage(msgId, { userTurnIndex: turnIdx });
+                if (msg.turnId !== undefined && msg.turnId !== null) {
+                  const key = turnKeyFor(msg.turnId, msgId);
+                  const existingSlot = turnResultContainers.get(key);
+                  if (existingSlot && existingSlot.messageId !== msgId) {
+                    existingSlot.messageId = msgId;
+                    thread.attachResultElement(msgId, existingSlot.container);
+                  }
                 }
-              }
-              thread.finishAssistantMessage(msgId, {
-                text: msg.text || '',
-                thinking: msg.thinking || '',
-                stopReason: msg.stopReason || 'stop',
-                errorMessage: msg.errorMessage || null,
-                images: [],
-              });
-              if (Array.isArray(msg.generatedImages) && msg.generatedImages.length > 0) {
-                const key = turnKeyFor(msg.turnId, msgId);
-                const slot = getOrCreateTurnContainer(key, msgId);
-                for (const img of msg.generatedImages) {
-                  imageCards.renderCard(slot.container, {
-                    imageId: img.imageId,
-                    width: img.width,
-                    height: img.height,
-                    mimeType: img.mimeType || 'image/png',
-                    data: img.data,
-                    original: img.original,
-                  });
+                if (Array.isArray(msg.tools)) {
+                  for (const tool of msg.tools) {
+                    thread.upsertToolEvent(msgId, {
+                      id: tool.id,
+                      name: tool.name,
+                      status: tool.status || (tool.isError ? '失败' : '完成'),
+                      args: tool.args,
+                      detail: tool.detail,
+                      isError: Boolean(tool.isError),
+                    });
+                  }
+                }
+                thread.finishAssistantMessage(msgId, {
+                  text: msg.text || '',
+                  thinking: msg.thinking || '',
+                  stopReason: msg.stopReason || 'stop',
+                  errorMessage: msg.errorMessage || null,
+                  images: [],
+                });
+                if (Array.isArray(msg.generatedImages) && msg.generatedImages.length > 0) {
+                  const key = turnKeyFor(msg.turnId, msgId);
+                  const slot = getOrCreateTurnContainer(key, msgId);
+                  for (const img of msg.generatedImages) {
+                    imageCards.renderCard(slot.container, {
+                      imageId: img.imageId,
+                      width: img.width,
+                      height: img.height,
+                      mimeType: img.mimeType || 'image/png',
+                      data: img.data,
+                      original: img.original,
+                    });
+                  }
                 }
               }
             }
+          } finally {
+            thread.endBatch();
           }
           nextUserTurnIndex = userTurnCounter;
           currentUserTurnIndex = hydratedTurnIndex;
@@ -2540,7 +2545,6 @@ export function mountPiPanel({
             fallbackPreview: firstUserPreview,
           });
           setHasMessages(messages.length > 0);
-          thread.scrollToBottom(true);
           break;
         }
         case 'fork_action_result': {

@@ -713,6 +713,7 @@ export class ThreadViewport {
     this.onQuoteSelection = typeof options.onQuoteSelection === 'function' ? options.onQuoteSelection : null;
     this.pinnedToBottom = true;
     this.disclosurePaused = false;
+    this.batchDepth = 0;
     this.actionsDisabled = false;
     this.assistantEntries = new Map();
     this.turnAssistants = new Map();
@@ -1296,7 +1297,20 @@ export class ThreadViewport {
     return btn;
   }
 
+  beginBatch() {
+    this.batchDepth += 1;
+  }
+
+  endBatch() {
+    if (this.batchDepth <= 0) return;
+    this.batchDepth -= 1;
+    if (this.batchDepth === 0) {
+      this.scrollToBottom(true);
+    }
+  }
+
   updateScrollButton() {
+    if (this.batchDepth > 0) return;
     if (!this.scrollButton) return;
     const hasOverflow = this.viewport.scrollHeight - this.viewport.clientHeight > BOTTOM_THRESHOLD_PX;
     this.scrollButton.hidden = !hasOverflow || this.pinnedToBottom;
@@ -1307,6 +1321,7 @@ export class ThreadViewport {
       this.pinnedToBottom = true;
       this.disclosurePaused = false;
     }
+    if (this.batchDepth > 0) return;
     if (this.pinnedToBottom) {
       this.viewport.scrollTop = this.viewport.scrollHeight;
     }
