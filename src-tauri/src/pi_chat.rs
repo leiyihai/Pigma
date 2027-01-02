@@ -126,6 +126,8 @@ struct SelectionContextNode {
     width: i64,
     #[serde(default)]
     height: i64,
+    page_id: Option<String>,
+    page_name: Option<String>,
     #[serde(flatten)]
     lineage: canvas::ComponentLineage,
 }
@@ -6339,6 +6341,14 @@ fn format_prompt_with_selection_context(text: &str, ctx: Option<&SelectionContex
             "\n- {display_name} ({node_type}, {id}, {}x{})",
             node.width, node.height
         ));
+        if let Some(id) = node.page_id.as_deref().filter(|id| !id.is_empty() && Some(*id) != ctx.page_id.as_deref()) {
+            let name = node.page_name.as_deref().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+            if name.is_empty() {
+                out.push_str(&format!("\n  页面：{id}"));
+            } else {
+                out.push_str(&format!("\n  页面：{name} ({id})"));
+            }
+        }
     }
     if !text.trim().is_empty() {
         out.push_str("\n\n");
@@ -12386,12 +12396,16 @@ rl.on('line', line => {
     #[test]
     fn pi_selection_prompt_hydrates_thirty_file_scoped_node_pills() {
         let selection = (1..=30)
-            .map(|i| json!({"id": format!("I12:34;56:{i}"), "name": "Button (small, blue)\nPressed", "type": "FRAME"}))
+            .map(|i| json!({"id": format!("I12:34;56:{i}"), "name": "Button (small, blue)\nPressed", "type": "FRAME",
+                "pageId": if i < 16 { "0:1" } else { "0:2" }, "pageName": if i < 16 { "Main" } else { "Variants" },
+            }))
             .collect::<Vec<_>>();
         let ctx = serde_json::from_value(json!({
             "fileKey": "design123", "fileName": "UI Kit (new)", "selection": selection,
         })).unwrap();
         let prompt = format_prompt_with_selection_context("检查图层", Some(&ctx));
+        assert!(prompt.contains("I12:34;56:1, 0x0)\n  页面：Main (0:1)"));
+        assert!(prompt.contains("I12:34;56:30, 0x0)\n  页面：Variants (0:2)"));
         let raw = format!("[用户附件文件]\n- notes.txt\n\n{prompt}");
         let hydrated = build_hydrated_event(&mut ChatState::default(), &[json!({
             "role": "user", "content": raw,

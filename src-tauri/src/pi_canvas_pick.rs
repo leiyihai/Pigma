@@ -105,6 +105,10 @@ fn watch(app: &AppHandle, request_id: &str) {
             .current(app)
             .then(|| read_samples(app, &pick, &read))
             .flatten();
+        if !pick.finishing && snapshots.as_ref().is_some_and(Vec::is_empty) {
+            std::thread::sleep(Duration::from_millis(110));
+            continue;
+        }
         let app_main = app.clone();
         let should_stop = snapshots.is_none() || pick.finishing;
         let _ = app.run_on_main_thread(move || {
@@ -223,8 +227,10 @@ fn end(
         return;
     }
     let pick = owner.pick.take().unwrap();
-    let restore = restore && owner.tab == Some(pick.tab) && pick.current(app);
+    let owns_panel = owner.tab == Some(pick.tab);
     drop(owner);
+    let refocus = restore && owns_panel && pick.current(app);
+    let uncollapse = owns_panel && pick.collapsed() && crate::tabs::pi_panel_source(app, pick.tab);
     if let Some(editor) = crate::tabs::scriptable(app, pick.tab) {
         let token = json!(request_id);
         let _ = editor.eval(&format!("window.__pigmaPiPickStop?.({token})"));
@@ -232,15 +238,15 @@ fn end(
     result(
         app,
         request_id,
-        restore && samples.is_some(),
+        refocus && samples.is_some(),
         samples.unwrap_or_default(),
         error,
     );
-    if restore {
-        if let Some(panel) = app.get_webview(LABEL) {
-            if pick.collapsed() {
-                let _ = panel.show();
-            }
+    if let Some(panel) = app.get_webview(LABEL) {
+        if uncollapse {
+            let _ = panel.show();
+        }
+        if refocus {
             let _ = panel.set_focus();
             let _ = panel.eval("document.querySelector('textarea')?.focus()");
         }
