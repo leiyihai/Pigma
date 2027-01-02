@@ -424,18 +424,40 @@ pub(crate) fn read_selection_snapshot(
     tab: u32,
     expected_file_key: &str,
 ) -> Result<Value, String> {
-    if crate::tabs::file_key_of(app, tab).as_deref() != Some(expected_file_key) {
+    let tab_matches = || crate::tabs::file_key_of(app, tab).as_deref() == Some(expected_file_key);
+    if !tab_matches() {
         return Err("目标文件页签已关闭、重载或已切换文件".into());
     }
     let key_json = serde_json::to_string(expected_file_key).unwrap();
-    let call = format!("window.__ligmaMcp?.selection({key_json}) ?? \"missing\"");
-    let text = |json: String| serde_json::from_str::<String>(&json).ok();
+    let id_json = serde_json::to_string(&new_id()).unwrap();
+    let call = format!("window.__ligmaMcp?.selection({key_json}, {id_json}) ?? \"missing\"");
+    let text = |json: String| serde_json::from_str::<Option<String>>(&json).ok().flatten();
     let mut raw = text(eval(app, tab, &call).ok_or("目标文件页签当前不可执行脚本")?);
     if raw.as_deref() == Some("missing") {
         raw = text(
             eval(app, tab, &format!("{}\n;{call}", runner()))
                 .ok_or("目标文件页签当前不可执行脚本")?,
         );
+    }
+    if raw.as_deref() == Some("pending") {
+        let take = format!("window.__ligmaMcp ? window.__ligmaMcp.take({id_json}) : \"missing\"");
+        raw = None;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut wait = Duration::from_millis(5);
+        while Instant::now() < deadline {
+            if !tab_matches() {
+                return Err("目标文件页签已关闭、重载或已切换文件".into());
+            }
+            raw = text(eval(app, tab, &take).ok_or("目标文件页签当前不可执行脚本")?);
+            if raw.is_some() {
+                break;
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_millis(50));
+        }
+        if raw.is_none() {
+            return Err("读取画布选区超时".into());
+        }
     }
     let raw = raw.ok_or("未能读取当前画布选区")?;
     if raw == "missing" {
@@ -750,6 +772,63 @@ __PLUGIN_JS__
     logged("end", id, answer);
   };
 
+  const findAncestor = (node, type) => {
+    for (let current = node; current; current = current.parent) {
+      if (current.type === type) return current;
+      if (current.type === "PAGE") break;
+    }
+    return null;
+  };
+
+  const addSelectionLineage = async (page, items, owners) => {
+    const componentsByInstance = new Map();
+    const mainComponent = (instance) => {
+      const id = instance.id;
+      if (!componentsByInstance.has(id)) {
+        componentsByInstance.set(id, (async () => {
+          try {
+            return await instance.getMainComponentAsync();
+          } catch {
+            return null;
+          }
+        })());
+      }
+      return componentsByInstance.get(id);
+    };
+
+    const targetIds = new Set();
+    await Promise.all(owners.map(async (owner, index) => {
+      if (owner == null) return;
+      const item = items[index];
+      item.owningInstanceId = owner.id;
+      item.owningInstanceName = owner.name;
+      const component = await mainComponent(owner);
+      item.isRemoteComponent = Boolean(component?.remote);
+      if (component == null) return;
+      item.mainComponentId = component.id;
+      item.mainComponentName = component.name;
+      targetIds.add(component.id);
+      try {
+        const componentPage = findAncestor(component, "PAGE");
+        if (componentPage) item.mainComponentPageName = componentPage.name;
+      } catch {
+        // A library component's page may not be accessible in this file
+      }
+    }));
+    if (!targetIds.size) return;
+
+    // One native scan of the current page serves every selected component
+    const counts = new Map();
+    const instances = page.findAllWithCriteria({ types: ["INSTANCE"] });
+    await Promise.all(instances.map(async (instance) => {
+      const id = (await mainComponent(instance))?.id;
+      if (targetIds.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }));
+    for (const item of items) {
+      if (item.mainComponentId) item.samePageInstanceCount = counts.get(item.mainComponentId) ?? 0;
+    }
+  };
+
   window.__ligmaMcp = {
     start({ id, method, params, expectedFileKey }) {
       if (!ready()) return "loading";
@@ -790,7 +869,7 @@ __PLUGIN_JS__
       }
       return "ok";
     },
-    selection(expectedFileKey) {
+    selection(expectedFileKey, id) {
       if (!ready()) return JSON.stringify({ status: "loading" });
       const found = current();
       if (found == null) {
@@ -815,21 +894,36 @@ __PLUGIN_JS__
       try {
         const page = found.currentPage;
         const sel = Array.isArray(page?.selection) ? page.selection : [];
-        const items = sel.slice(0, 30).map((node) => ({
+        const nodes = sel.slice(0, 30);
+        const items = nodes.map((node) => ({
           id: node.id,
           name: node.name,
           type: node.type,
           width: "width" in node ? Math.round(node.width) : 0,
           height: "height" in node ? Math.round(node.height) : 0,
         }));
-        return JSON.stringify({
+        const snapshot = {
           status: "ok",
           fileName: found.root?.name ?? "",
           pageId: page?.id ?? "",
           pageName: page?.name ?? "",
           selectionCount: sel.length,
           selection: items,
-        });
+        };
+        if (id == null) return JSON.stringify(snapshot);
+        const owners = nodes.map((node) => findAncestor(node, "INSTANCE"));
+        if (!owners.some(Boolean)) return JSON.stringify(snapshot);
+        // WebView eval cannot await the dynamic-page API. Keep selection reads out of busy()
+        (async () => {
+          try {
+            await addSelectionLineage(page, items, owners);
+          } catch {
+            // Optional metadata must not discard a valid selection
+          }
+          answers.set(id, snapshot);
+          setTimeout(() => answers.delete(id), 5000);
+        })();
+        return "pending";
       } catch (error) {
         return JSON.stringify({
           status: "error",
