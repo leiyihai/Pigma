@@ -630,7 +630,7 @@ export class StatusBar {
 
     this.thinkingTrigger = makeButton('pi-status-btn pi-status-thinking', 'thinking-trigger', '切换思考力度');
     this.thinkingTrigger.setAttribute('aria-expanded', 'false');
-    this.thinkingTrigger.setAttribute('title', `思考力度：${UNKNOWN}`);
+    this.thinkingTrigger.setAttribute('title', `推理档位：${UNKNOWN}（Shift+Tab 切换）`);
     this.thinkingTriggerLabel = document.createElement('span');
     this.thinkingTriggerLabel.className = 'pi-trigger-label';
     this.thinkingTriggerLabel.textContent = UNKNOWN;
@@ -781,6 +781,18 @@ export class StatusBar {
     }
   }
 
+  cycleThinkingLevel() {
+    if (this.isLocked()) return false;
+    const levels = Array.isArray(this.status.availableThinkingLevels)
+      ? this.status.availableThinkingLevels
+      : [];
+    if (levels.length <= 1) return false;
+    const currentIdx = levels.indexOf(this.status.thinkingLevel);
+    const nextLevel = levels[(currentIdx + 1) % levels.length];
+    this.callbacks.onSelectThinkingLevel?.(nextLevel);
+    return true;
+  }
+
   openDetails() {
     this.callbacks.onBeforeOpen?.();
     this.pickerOpen = false;
@@ -829,7 +841,7 @@ export class StatusBar {
     this.modelTrigger.setAttribute('aria-expanded', this.pickerOpen ? 'true' : 'false');
     this.modelTrigger.setAttribute('data-open', this.pickerOpen ? 'true' : 'false');
     this.thinkingTriggerLabel.textContent = thinkingLabel;
-    this.thinkingTrigger.setAttribute('title', `思考力度：${thinkingLabel}`);
+    this.thinkingTrigger.setAttribute('title', `推理档位：${thinkingLabel}（Shift+Tab 切换）`);
     this.thinkingTrigger.setAttribute('aria-expanded', this.pickerOpen ? 'true' : 'false');
     this.thinkingTrigger.setAttribute('data-open', this.pickerOpen ? 'true' : 'false');
     this._renderContextSummary();

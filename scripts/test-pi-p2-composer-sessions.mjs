@@ -270,7 +270,10 @@ async function mountTestPanel(tag) {
   const titleText = doc.createElement('span');
   titleText.setAttribute('data-role', 'session-title-text');
   titleText.textContent = '新会话';
-  titleBtn.append(titleText);
+  const titleChevron = doc.createElement('span');
+  titleChevron.className = 'pi-session-chevron';
+  titleChevron.textContent = '▾';
+  titleBtn.append(titleText, titleChevron);
   const renameInput = doc.createElement('input');
   renameInput.className = 'pi-session-rename-input';
   renameInput.setAttribute('data-role', 'session-rename-input');
@@ -320,6 +323,12 @@ async function mountTestPanel(tag) {
   quoteChipsRoot.className = 'pi-quote-chips';
   quoteChipsRoot.setAttribute('data-role', 'quote-chips');
   quoteChipsRoot.hidden = true;
+  const statusRoot = doc.createElement('section');
+  statusRoot.className = 'pi-status-bar';
+  const composerControls = doc.createElement('div');
+  composerControls.className = 'pi-composer-controls';
+  const composerStatus = doc.createElement('div');
+  composerStatus.className = 'pi-composer-status';
   const composerBox = doc.createElement('div');
   composerBox.className = 'pi-composer-box';
   const draftInput = doc.createElement('textarea');
@@ -331,8 +340,8 @@ async function mountTestPanel(tag) {
   const steerButton = doc.createElement('button');
   steerButton.className = 'pi-steer';
   steerButton.hidden = true;
-  composerBox.append(draftInput, steerButton, stopButton, sendButton);
-  composer.append(mentionRoot, quoteChipsRoot, composerBox);
+  composerBox.append(draftInput, composerControls, composerStatus, steerButton, stopButton, sendButton);
+  composer.append(mentionRoot, quoteChipsRoot, statusRoot, composerBox);
 
   doc.body.append(headerRoot, threadSearchRoot, threadRoot, composer);
 
@@ -359,6 +368,9 @@ async function mountTestPanel(tag) {
     steerButton,
     newSessionButton: newSessionBtn,
     draftInput,
+    statusRoot,
+    composerControls,
+    composerStatus,
     mentionRoot,
     quoteChipsRoot,
     threadSearchRoot,
@@ -374,6 +386,8 @@ async function mountTestPanel(tag) {
     headerRoot,
     titleBtn,
     sessionPopover,
+    statusRoot,
+    composerControls,
     threadSearchRoot,
     searchInput,
     searchCount,
@@ -517,12 +531,24 @@ test('Quote Chips stack, remove individually, prepend Markdown quotes on send/st
   assert.equal(quoteChipsRoot.hidden, true);
 });
 
-test('SessionBar renders pin indicator, dispatches pin_session, and enforces 2-step delete confirmation', async () => {
+test('SessionBar renders Antigravity popover with SVG icons, dispatches pin_session, and enforces 2-step delete confirmation', async () => {
   const ctx = await mountTestPanel('session-bar');
   const { doc, titleBtn, sessionPopover, host, statusLog } = ctx;
 
+  // Header title chevron upgraded to SVG
+  assert.ok(titleBtn.querySelector('.pi-session-chevron svg.pi-trigger-chevron'));
+
   titleBtn.click();
   assert.equal(sessionPopover.hidden, false);
+
+  // Antigravity header: title + borderless pencil SVG icon button, no "关闭" text button
+  assert.equal(sessionPopover.querySelector('.pi-popover-title')?.textContent, '历史会话');
+  const renameBtn = sessionPopover.querySelector('[data-role="popover-rename"]');
+  assert.ok(renameBtn);
+  assert.equal(renameBtn.getAttribute('title'), '重命名当前会话');
+  assert.equal(renameBtn.getAttribute('aria-label'), '重命名当前会话');
+  assert.ok(renameBtn.querySelector('svg'));
+  assert.equal(sessionPopover.querySelector('[aria-label="关闭历史会话"]'), null);
 
   host.emit({
     channel: 'pi-chat',
@@ -537,12 +563,23 @@ test('SessionBar renders pin indicator, dispatches pin_session, and enforces 2-s
   const rows = sessionPopover.querySelectorAll('.pi-session-item');
   assert.equal(rows.length, 2);
   assert.equal(rows[0].dataset.pinned, 'true');
-  assert.ok(rows[0].querySelector('.pi-session-item-pin'));
-  assert.equal(rows[0].querySelector('[data-action="pin"]').textContent, '取消置顶');
-  assert.equal(rows[1].querySelector('[data-action="pin"]').textContent, '置顶');
+  assert.ok(rows[0].querySelector('svg.pi-check-icon'));
+  assert.equal(rows[0].querySelector('.pi-session-item-dot'), null);
+  assert.equal(rows[1].querySelector('svg.pi-check-icon'), null);
+
+  const pinBtnA = rows[0].querySelector('[data-action="pin"]');
+  const pinBtnB = rows[1].querySelector('[data-action="pin"]');
+  assert.equal(pinBtnA.dataset.pinned, 'true');
+  assert.equal(pinBtnA.getAttribute('title'), '取消置顶');
+  assert.equal(pinBtnA.getAttribute('aria-label'), '取消置顶');
+  assert.ok(pinBtnA.querySelector('svg.pi-session-pin-icon'));
+  assert.equal(pinBtnB.dataset.pinned, 'false');
+  assert.equal(pinBtnB.getAttribute('title'), '置顶');
+  assert.equal(pinBtnB.getAttribute('aria-label'), '置顶');
+  assert.ok(pinBtnB.querySelector('svg.pi-session-pin-icon'));
 
   // Clicking pin stops propagation (does NOT switch session) and dispatches pin_session
-  rows[1].querySelector('[data-action="pin"]').click();
+  pinBtnB.click();
   assert.equal(host.sent.some(m => m.cmd === 'switch_session'), false);
   const pinCmd = host.sent.find(m => m.cmd === 'pin_session');
   assert.deepEqual(
@@ -553,9 +590,11 @@ test('SessionBar renders pin indicator, dispatches pin_session, and enforces 2-s
   host.emit({ channel: 'pi-chat', event: 'pin_session_result', requestId: pinCmd.requestId, ok: true, key: 'sess-b', pinned: true });
   assert.equal(statusLog.at(-1).text, '已置顶会话');
 
-  // 1st click on delete switches to confirming state without dispatching delete_session
+  // 1st click on delete icon switches to compact confirming pill without dispatching delete_session
   let delBtnB = sessionPopover.querySelectorAll('.pi-session-item')[1].querySelector('[data-action="delete"]');
-  assert.equal(delBtnB.textContent, '删除');
+  assert.equal(delBtnB.getAttribute('title'), '删除');
+  assert.equal(delBtnB.getAttribute('aria-label'), '删除');
+  assert.ok(delBtnB.querySelector('svg.pi-session-trash-icon'));
   delBtnB.click();
   assert.equal(host.sent.some(m => m.cmd === 'delete_session'), false);
 
@@ -563,12 +602,12 @@ test('SessionBar renders pin indicator, dispatches pin_session, and enforces 2-s
   assert.equal(delBtnB.textContent, '确认删除');
   assert.equal(delBtnB.dataset.confirming, 'true');
 
-  // Clicking outside (pointerdown on another element inside popover) resets confirming state
+  // Clicking outside (pointerdown on another element inside popover) resets confirming state back to trash icon
   const searchInput = sessionPopover.querySelector('[data-role="session-search"]');
   doc.dispatchEvent({ type: 'pointerdown', target: searchInput });
   delBtnB = sessionPopover.querySelectorAll('.pi-session-item')[1].querySelector('[data-action="delete"]');
-  assert.equal(delBtnB.textContent, '删除');
   assert.equal(delBtnB.dataset.confirming, 'false');
+  assert.ok(delBtnB.querySelector('svg.pi-session-trash-icon'));
 
   // 1st click -> confirming, 2nd click -> dispatches delete_session
   delBtnB.click();
@@ -580,6 +619,122 @@ test('SessionBar renders pin indicator, dispatches pin_session, and enforces 2-s
 
   host.emit({ channel: 'pi-chat', event: 'delete_session_result', requestId: delCmd.requestId, ok: true, key: 'sess-b', wasCurrent: false });
   assert.equal(statusLog.at(-1).text, '已删除历史会话');
+});
+
+test('Shift+Tab cycles availableThinkingLevels with wrap-around, dispatches set_thinking_level, and updates tooltip', async () => {
+  const ctx = await mountTestPanel('shift-tab-thinking');
+  const { doc, draftInput, composerControls, host } = ctx;
+
+  host.emit({
+    channel: 'pi-chat',
+    event: 'session_status',
+    status: {
+      model: { provider: 'openai', id: 'gpt-5' },
+      thinkingLevel: 'low',
+      availableThinkingLevels: ['low', 'medium', 'high'],
+    },
+  });
+
+  const thinkingTrigger = composerControls.querySelector('[data-role="thinking-trigger"]');
+  assert.ok(thinkingTrigger);
+  assert.equal(thinkingTrigger.getAttribute('title'), '推理档位：低（Shift+Tab 切换）');
+
+  // Shift+Tab on draftInput cycles low -> medium
+  let prevented = false;
+  draftInput.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  let cmds = host.sent.filter(m => m.cmd === 'set_thinking_level');
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0].level, 'medium');
+
+  // Acknowledge switch -> status updates to medium
+  host.emit({
+    channel: 'pi-chat',
+    event: 'session_status',
+    status: {
+      model: { provider: 'openai', id: 'gpt-5' },
+      thinkingLevel: 'medium',
+      availableThinkingLevels: ['low', 'medium', 'high'],
+    },
+  });
+  host.emit({ channel: 'pi-chat', event: 'switch_result', requestId: cmds[0].requestId, ok: true, kind: 'thinking' });
+  host.emit({ channel: 'pi-chat', event: 'state', busy: false, sending: false, switching: false });
+  assert.equal(thinkingTrigger.getAttribute('title'), '推理档位：中（Shift+Tab 切换）');
+
+  // Shift+Tab on doc cycles medium -> high
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+  });
+  cmds = host.sent.filter(m => m.cmd === 'set_thinking_level');
+  assert.equal(cmds.length, 2);
+  assert.equal(cmds[1].level, 'high');
+
+  host.emit({
+    channel: 'pi-chat',
+    event: 'session_status',
+    status: {
+      model: { provider: 'openai', id: 'gpt-5' },
+      thinkingLevel: 'high',
+      availableThinkingLevels: ['low', 'medium', 'high'],
+    },
+  });
+  host.emit({ channel: 'pi-chat', event: 'switch_result', requestId: cmds[1].requestId, ok: true, kind: 'thinking' });
+  host.emit({ channel: 'pi-chat', event: 'state', busy: false, sending: false, switching: false });
+
+  // Shift+Tab wraps around high -> low
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+  });
+  cmds = host.sent.filter(m => m.cmd === 'set_thinking_level');
+  assert.equal(cmds.length, 3);
+  assert.equal(cmds[2].level, 'low');
+
+  // While switching (locked), Shift+Tab is ignored
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+  });
+  assert.equal(host.sent.filter(m => m.cmd === 'set_thinking_level').length, 3);
+
+  // Unlock and verify IME composing guard ignores Shift+Tab
+  host.emit({ channel: 'pi-chat', event: 'switch_result', requestId: cmds[2].requestId, ok: true, kind: 'thinking' });
+  host.emit({ channel: 'pi-chat', event: 'state', busy: false, sending: false, switching: false });
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: true,
+  });
+  assert.equal(host.sent.filter(m => m.cmd === 'set_thinking_level').length, 3);
 });
 
 test('Ctrl+F opens panel-scoped thread search bar, steps matches with Enter/Shift+Enter, and clears on Escape', async () => {

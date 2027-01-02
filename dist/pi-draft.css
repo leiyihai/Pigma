@@ -283,8 +283,10 @@ header, .pi-header {
   white-space: nowrap;
 }
 .pi-session-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  font-size: 10px;
   color: var(--text-secondary);
   transition: transform 140ms ease;
 }
@@ -384,41 +386,56 @@ header, .pi-header {
 
 .pi-session-popover {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 8px;
   right: 8px;
   z-index: 30;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: 12px;
+  padding: 12px;
   background: var(--bg);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popover-shadow);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 280px;
+  gap: 10px;
+  max-height: 340px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 450;
+}
+
+.pi-session-popover-rename {
+  width: 26px;
+  height: 26px;
 }
 
 .pi-session-search {
   width: 100%;
   min-width: 0;
-  padding: 4px 6px;
+  padding: 6px 10px;
   font: inherit;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--bg-secondary);
+  font-size: 11.5px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-secondary) 75%, transparent);
   color: var(--text);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.pi-session-search::placeholder {
+  color: var(--text-tertiary);
+}
+.pi-session-search:focus {
+  outline: none;
+  background: var(--bg-secondary);
+  border-color: var(--brand);
 }
 
 .pi-session-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-height: 196px;
+  gap: 2px;
+  max-height: 224px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
@@ -427,8 +444,8 @@ header, .pi-header {
 .pi-session-item {
   width: 100%;
   text-align: left;
-  padding: 5px 7px;
-  border-radius: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text);
@@ -436,15 +453,15 @@ header, .pi-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
+  transition: background-color 120ms ease;
 }
 .pi-session-item:hover:not([aria-disabled="true"]) {
   background: var(--hover);
 }
 .pi-session-item[data-current="true"] {
-  border-color: var(--border);
-  background: var(--bg-secondary);
+  background: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
 }
 .pi-session-item[aria-disabled="true"] {
   opacity: 0.45;
@@ -459,53 +476,73 @@ header, .pi-header {
   gap: 2px;
 }
 
-.pi-session-item-pin {
-  color: var(--brand);
-  font-size: 10px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
 .pi-session-item-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-  opacity: 0.72;
-  transition: opacity 120ms ease;
-}
-.pi-session-item:hover .pi-session-item-actions,
-.pi-session-item:focus-within .pi-session-item-actions,
-.pi-session-item[data-pinned="true"] .pi-session-item-actions {
-  opacity: 1;
 }
 
 .pi-session-action-btn {
-  padding: 1px 5px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: inherit;
-  font-size: 10px;
-  line-height: 1.4;
+  font-size: 10.5px;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.pi-session-item:hover .pi-session-action-btn,
+.pi-session-item:focus-within .pi-session-action-btn {
+  opacity: 1;
+}
+.pi-session-pin-btn[data-pinned="true"] {
+  opacity: 0.8;
+  color: var(--brand);
+}
+.pi-session-item:hover .pi-session-pin-btn[data-pinned="true"],
+.pi-session-item:focus-within .pi-session-pin-btn[data-pinned="true"] {
+  opacity: 1;
 }
 .pi-session-action-btn:hover:not(:disabled) {
   background: var(--hover);
-  border-color: color-mix(in srgb, var(--border) 80%, transparent);
   color: var(--text);
+}
+.pi-session-pin-btn[data-pinned="true"]:hover:not(:disabled) {
+  color: var(--brand);
 }
 .pi-session-action-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
+.pi-session-action-icon {
+  display: block;
+  flex-shrink: 0;
+}
 .pi-session-delete-btn[data-confirming="true"] {
-  border-color: var(--error);
+  width: auto;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border-color: color-mix(in srgb, var(--error) 65%, transparent);
   background: var(--error-bg);
   color: var(--error);
   font-weight: 600;
+  opacity: 1;
+}
+.pi-session-delete-btn[data-confirming="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error) 18%, transparent);
+  color: var(--error);
 }
 
 .pi-session-item-top {
@@ -515,26 +552,22 @@ header, .pi-header {
   min-width: 0;
 }
 
-.pi-session-item-dot {
-  color: var(--brand);
-  font-size: 9px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
 .pi-session-item-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text);
+}
+.pi-session-item[data-current="true"] .pi-session-item-title {
+  font-weight: 600;
 }
 
 .pi-session-item-meta {
   font-size: 10.5px;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

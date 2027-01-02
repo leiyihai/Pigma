@@ -1,5 +1,5 @@
-// Top header session bar: current session name, inline rename, and isolated history session popover.
-// Uses pure DOM APIs and createElementNS SVG icons only (never innerHTML).
+// Top header session bar: current session name, inline rename, and isolated history session popover
+// Uses pure DOM APIs and createElementNS SVG icons only (never innerHTML)
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const DEFAULT_TITLE = '新会话';
@@ -17,11 +17,11 @@ function svgEl(doc, tag, attrs = {}) {
   return el;
 }
 
-function createEditIcon(doc) {
+function createEditIcon(doc, size = 12) {
   const svg = svgEl(doc, 'svg', {
     class: 'pi-header-icon',
-    width: 12,
-    height: 12,
+    width: size,
+    height: size,
     viewBox: '0 0 16 16',
     fill: 'none',
     'aria-hidden': 'true',
@@ -31,6 +31,86 @@ function createEditIcon(doc) {
       d: 'M11.4 2.6a1.4 1.4 0 0 1 2 2L6 12l-2.8.8.8-2.8 7.4-7.4Z',
       stroke: 'currentColor',
       'stroke-width': '1.35',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
+}
+
+function createChevronDownIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-trigger-chevron',
+    width: 10,
+    height: 10,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl(doc, 'path', {
+    d: 'M3 4.5L6 7.5L9 4.5',
+    stroke: 'currentColor',
+    'stroke-width': '1.4',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createCheckIcon(doc, size = 14) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-check-icon pi-session-item-check',
+    width: size,
+    height: size,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl(doc, 'path', {
+    d: 'M3.5 8.4L6.6 11.4L12.6 4.8',
+    stroke: 'currentColor',
+    'stroke-width': '1.7',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createPinIcon(doc, pinned = false) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-session-action-icon pi-session-pin-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: pinned ? 'currentColor' : 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl(doc, 'path', {
+      d: 'M9.8 2.4L13.6 6.2L12.4 7.4L11.2 6.8L8.4 9.6L8.8 11.4L7.8 12.4L5.6 10.2L2.8 13L5.6 10.2L3.6 8.2L4.6 7.2L6.4 7.6L9.2 4.8L8.6 3.6L9.8 2.4Z',
+      stroke: 'currentColor',
+      'stroke-width': '1.25',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
+}
+
+function createTrashIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-session-action-icon pi-session-trash-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl(doc, 'path', {
+      d: 'M3.2 4.5h9.6M6.2 4.5V3.3c0-.45.35-.8.8-.8h2c.45 0 .8.35.8.8v1.2M4.8 4.5l.6 8.1c.04.5.45.9.95.9h3.3c.5 0 .91-.4.95-.9l.6-8.1',
+      stroke: 'currentColor',
+      'stroke-width': '1.25',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
     }),
@@ -130,6 +210,7 @@ export class SessionBar {
 
     this.titleBtn = headerRoot.querySelector('[data-role="session-title"]') || headerRoot.querySelector('.pi-session-title');
     this.titleTextEl = this.titleBtn?.querySelector?.('[data-role="session-title-text"]') || null;
+    this.chevronEl = this.titleBtn?.querySelector?.('.pi-session-chevron') || null;
     this.renameBtn = headerRoot.querySelector('[data-role="session-rename-btn"]') || headerRoot.querySelector('.pi-session-rename-btn');
     this.renameInput = headerRoot.querySelector('[data-role="session-rename-input"]') || headerRoot.querySelector('.pi-session-rename-input');
     this.historyBtn = headerRoot.querySelector('[data-role="history-btn"]') || headerRoot.querySelector('.pi-history-btn');
@@ -159,6 +240,9 @@ export class SessionBar {
 
   _initIcons() {
     if (!this.doc) return;
+    if (this.chevronEl) {
+      this.chevronEl.replaceChildren(createChevronDownIcon(this.doc));
+    }
     if (this.renameBtn && this.renameBtn.children.length === 0) {
       this.renameBtn.replaceChildren(createEditIcon(this.doc));
     }
@@ -181,32 +265,25 @@ export class SessionBar {
     const header = doc.createElement('div');
     header.className = 'pi-popover-header';
     const title = doc.createElement('strong');
+    title.className = 'pi-popover-title';
     title.textContent = '历史会话';
-    const actions = doc.createElement('div');
-    actions.className = 'pi-popover-actions';
     const renameCurrentBtn = doc.createElement('button');
     renameCurrentBtn.type = 'button';
-    renameCurrentBtn.className = 'pi-popover-close';
+    renameCurrentBtn.className = 'pi-popover-icon-btn pi-session-popover-rename';
     renameCurrentBtn.setAttribute('data-role', 'popover-rename');
+    renameCurrentBtn.setAttribute('title', '重命名当前会话');
     renameCurrentBtn.setAttribute('aria-label', '重命名当前会话');
-    renameCurrentBtn.textContent = '重命名';
+    renameCurrentBtn.replaceChildren(createEditIcon(doc, 13));
     renameCurrentBtn.addEventListener('click', () => this.startRename());
     this.popoverRenameBtn = renameCurrentBtn;
-    const closeBtn = doc.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'pi-popover-close';
-    closeBtn.setAttribute('aria-label', '关闭历史会话');
-    closeBtn.textContent = '关闭';
-    closeBtn.addEventListener('click', () => this.closePopover());
-    actions.append(renameCurrentBtn, closeBtn);
-    header.append(title, actions);
+    header.append(title, renameCurrentBtn);
 
     const search = doc.createElement('input');
     search.type = 'search';
     search.className = 'pi-session-search';
     search.setAttribute('data-role', 'session-search');
     search.setAttribute('aria-label', '搜索历史会话');
-    search.placeholder = '搜索会话名称或内容';
+    search.placeholder = '搜索会话名称或内容…';
     search.addEventListener('input', () => {
       this.searchQuery = search.value;
       this._renderList();
@@ -468,18 +545,7 @@ export class SessionBar {
       const topRow = doc.createElement('div');
       topRow.className = 'pi-session-item-top';
       if (item.isCurrent) {
-        const dot = doc.createElement('span');
-        dot.className = 'pi-session-item-dot';
-        dot.setAttribute('aria-hidden', 'true');
-        dot.textContent = '●';
-        topRow.append(dot);
-      }
-      if (item.pinned) {
-        const pinBadge = doc.createElement('span');
-        pinBadge.className = 'pi-session-item-pin';
-        pinBadge.setAttribute('aria-label', '已置顶');
-        pinBadge.textContent = '★';
-        topRow.append(pinBadge);
+        topRow.append(createCheckIcon(doc, 14));
       }
       const label = doc.createElement('span');
       label.className = 'pi-session-item-title';
@@ -507,8 +573,10 @@ export class SessionBar {
       pinBtn.type = 'button';
       pinBtn.className = 'pi-session-action-btn pi-session-pin-btn';
       pinBtn.setAttribute('data-action', 'pin');
-      pinBtn.setAttribute('aria-label', item.pinned ? '取消置顶会话' : '置顶会话');
-      pinBtn.textContent = item.pinned ? '取消置顶' : '置顶';
+      pinBtn.dataset.pinned = item.pinned ? 'true' : 'false';
+      pinBtn.setAttribute('title', item.pinned ? '取消置顶' : '置顶');
+      pinBtn.setAttribute('aria-label', item.pinned ? '取消置顶' : '置顶');
+      pinBtn.replaceChildren(createPinIcon(doc, Boolean(item.pinned)));
       pinBtn.disabled = Boolean(this.disabled);
       pinBtn.addEventListener('click', event => {
         event?.stopPropagation?.();
@@ -527,8 +595,13 @@ export class SessionBar {
       deleteBtn.className = 'pi-session-action-btn pi-session-delete-btn';
       deleteBtn.setAttribute('data-action', 'delete');
       deleteBtn.dataset.confirming = isConfirming ? 'true' : 'false';
-      deleteBtn.setAttribute('aria-label', isConfirming ? '确认删除会话' : '删除会话');
-      deleteBtn.textContent = isConfirming ? '确认删除' : '删除';
+      deleteBtn.setAttribute('title', isConfirming ? '确认删除' : '删除');
+      deleteBtn.setAttribute('aria-label', isConfirming ? '确认删除' : '删除');
+      if (isConfirming) {
+        deleteBtn.textContent = '确认删除';
+      } else {
+        deleteBtn.replaceChildren(createTrashIcon(doc));
+      }
       deleteBtn.disabled = Boolean(this.disabled);
       deleteBtn.addEventListener('click', event => {
         event?.stopPropagation?.();

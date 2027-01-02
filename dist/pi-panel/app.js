@@ -2119,6 +2119,18 @@ export function mountPiPanel({
   draftInput.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (slashMenu?.isOpen?.() || mentionMenu?.isOpen?.()) return;
+    if (
+      event.key === 'Tab'
+      && event.shiftKey
+      && !event.ctrlKey
+      && !event.metaKey
+      && !event.altKey
+    ) {
+      if (!isLocked() && statusBar?.cycleThinkingLevel?.()) {
+        event.preventDefault?.();
+      }
+      return;
+    }
     if (event.key === 'ArrowUp' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (sentPrompts.length === 0 || !isCaretOnFirstLine(draftInput)) return;
       if (historyIndex === -1) {
@@ -2171,6 +2183,24 @@ export function mountPiPanel({
   });
   if (doc && typeof doc.addEventListener === 'function') {
     doc.addEventListener('keydown', event => {
+      if (
+        !event.defaultPrevented
+        && !event.isComposing
+        && event.keyCode !== 229
+        && event.key === 'Tab'
+        && event.shiftKey
+        && !event.ctrlKey
+        && !event.metaKey
+        && !event.altKey
+        && !slashMenu?.isOpen?.()
+        && !mentionMenu?.isOpen?.()
+        && !isLocked()
+      ) {
+        if (statusBar?.cycleThinkingLevel?.()) {
+          event.preventDefault?.();
+          return;
+        }
+      }
       if (
         (event.ctrlKey || event.metaKey)
         && !event.altKey
