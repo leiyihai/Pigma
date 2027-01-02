@@ -372,12 +372,25 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
   };
   panel.emitHost({ event: 'selection_changed', ...selectionPayload });
   assert.equal(panel.selectionChip.hidden, false);
-  assert.match(collectText(panel.selectionChip), /已选：Button 等 3 项/);
+  const summary = panel.selectionChip.querySelector('.pi-selection-chip-summary');
+  const details = panel.selectionChip.querySelector('.pi-selection-chip-details');
+  assert.match(collectText(summary), /3 个图层.*Button、Icon…/);
+  assert.equal(summary.getAttribute('aria-expanded'), 'false');
+  assert.equal(details.hidden, true);
+  summary.dispatchEvent({ type: 'click' });
+  assert.equal(summary.getAttribute('aria-expanded'), 'true');
+  assert.equal(details.hidden, false);
+  assert.deepEqual(details.querySelectorAll('li').map(collectText), ['Button', 'Icon', 'Label']);
+  panel.emitHost({ event: 'selection_changed', ...selectionPayload });
+  assert.equal(panel.selectionChip.querySelector('.pi-selection-chip-details'), details);
 
-  // Clicking 附图 dispatches capture_selection_snapshot and attaches returned PNG
+  // Attaching a screenshot leaves the layer list open
   const snapBtn = panel.selectionChip.querySelector('[data-role="selection-snapshot"]');
-  assert.ok(snapBtn);
+  assert.equal(collectText(snapBtn), '附加截图');
   snapBtn.dispatchEvent({ type: 'click' });
+  assert.equal(snapBtn.disabled, true);
+  assert.equal(collectText(snapBtn), '截图中…');
+  assert.equal(details.hidden, false);
   const snapCmd = panel.posted.find(m => m.cmd === 'capture_selection_snapshot');
   assert.ok(snapCmd?.requestId);
 
@@ -388,6 +401,10 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
     image: { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
   });
   assert.equal(panel.externalAttachments.length, 1);
+  assert.equal(snapBtn.disabled, false);
+  assert.equal(details.hidden, false);
+  summary.dispatchEvent({ type: 'click' });
+  assert.equal(details.hidden, true);
   assert.deepEqual(panel.externalAttachments[0], {
     kind: 'image',
     data: 'iVBORw0KGgo=',
@@ -460,7 +477,18 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
     selection: [{ id: '99:1', name: 'Hero Card', type: 'FRAME', width: 320, height: 180 }],
   });
   assert.equal(panel.selectionChip.hidden, false);
-  assert.match(collectText(panel.selectionChip), /已选：Hero Card/);
+  assert.equal(collectText(panel.selectionChip.querySelector('.pi-selection-chip-summary')), 'Hero Card');
+  assert.equal(panel.selectionChip.querySelector('.pi-selection-chip-details').hidden, true);
+
+  panel.emitHost({
+    event: 'selection_changed',
+    selectionCount: 28,
+    selection: [{ id: '99:2', name: '', type: 'FRAME' }, { id: '99:3', name: 'Header', type: 'FRAME' }],
+  });
+  assert.match(collectText(panel.selectionChip.querySelector('.pi-selection-chip-summary')), /28 个图层/);
+  const limitedDetails = panel.selectionChip.querySelector('.pi-selection-chip-details');
+  assert.deepEqual(limitedDetails.querySelectorAll('li').map(collectText), ['未命名图层', 'Header']);
+  assert.equal(collectText(limitedDetails.querySelector('.pi-selection-chip-note')), '另有 26 个图层未列出');
 
   // Empty selection hides chip
   panel.emitHost({ event: 'selection_changed', selectionCount: 0, selection: [] });

@@ -228,12 +228,27 @@ function selectionSignature(ctx) {
   return `${ctx.fileKey || ''}|${ctx.pageId || ''}|${ctx.selectionCount}|${ids}`;
 }
 
-function formatSelectionChipLabel(ctx) {
-  const count = ctx?.selectionCount || 0;
-  if (count <= 0) return '';
-  const first = ctx.selection?.[0];
-  const primaryName = first?.name || first?.id || '图层';
-  return count > 1 ? `已选：${primaryName} 等 ${count} 项` : `已选：${primaryName}`;
+function formatSelectedLayerCount(count) {
+  return `${count} 个图层`;
+}
+
+function createSelectionIcon(doc, path, className) {
+  const icon = svgEl(doc, 'svg', {
+    class: className,
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  icon.append(svgEl(doc, 'path', {
+    d: path,
+    stroke: 'currentColor',
+    'stroke-width': '1.25',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return icon;
 }
 
 function createCollapsePanelIcon(doc) {
@@ -457,6 +472,8 @@ export function mountPiPanel({
   let currentSelection = null;
   let dismissedSelectionSig = null;
   let pendingSelectionSnapshot = null;
+  let renderedSelectionKey = null;
+  let updateSelectionSnapshotButton = null;
   let currentSteps = [];
   let stepsExpanded = true;
   let lastContextPercent = 0;
@@ -790,38 +807,94 @@ export function mountPiPanel({
     if (!resolvedSelectionChip || !doc) return;
     const active = getActiveSelectionContext();
     if (!active) {
+      renderedSelectionKey = null;
+      updateSelectionSnapshotButton = null;
       resolvedSelectionChip.hidden = true;
       resolvedSelectionChip.replaceChildren();
       return;
     }
 
-    const labelEl = doc.createElement('span');
-    labelEl.className = 'pi-selection-chip-label';
-    const labelText = formatSelectionChipLabel(active);
-    labelEl.textContent = labelText;
-    const names = active.selection.map(item => item.name || item.id).filter(Boolean).join('、');
-    labelEl.title = names ? `${labelText}（${names}）` : labelText;
+    const count = active.selectionCount;
+    const names = active.selection.map(item => item.name || '未命名图层');
+    const key = JSON.stringify([selectionSignature(active), names]);
+    if (key === renderedSelectionKey) return;
+    renderedSelectionKey = key;
 
-    const actionsEl = doc.createElement('div');
-    actionsEl.className = 'pi-selection-chip-actions';
+    const row = doc.createElement('div');
+    row.className = 'pi-selection-chip-row';
+
+    const summary = doc.createElement('button');
+    summary.type = 'button';
+    summary.className = 'pi-selection-chip-button pi-selection-chip-summary';
+    summary.setAttribute('aria-controls', 'pi-selection-details');
+    summary.setAttribute('aria-expanded', 'false');
+    summary.title = count === 1 && names.length ? names[0] : '查看选中的图层';
+    summary.append(createSelectionIcon(doc, 'M2 5.5L8 2l6 3.5L8 9zM2 8.5L8 12l6-3.5M2 11.5L8 15l6-3.5', 'pi-selection-chip-icon'));
+    if (count > 1 || names.length === 0) {
+      const total = doc.createElement('span');
+      total.className = 'pi-selection-chip-count';
+      total.textContent = formatSelectedLayerCount(count);
+      summary.append(total);
+    }
+    if (names.length) {
+      const preview = doc.createElement('span');
+      preview.className = 'pi-selection-chip-preview';
+      if (count > 1) preview.classList.add('pi-selection-chip-preview-multiple');
+      preview.textContent = names.slice(0, 2).join('、') + (count > 2 ? '…' : '');
+      summary.append(preview);
+    }
+    summary.append(createSelectionIcon(doc, 'M4.5 6.5L8 10l3.5-3.5', 'pi-selection-chip-chevron'));
+
+    const details = doc.createElement('div');
+    details.id = 'pi-selection-details';
+    details.className = 'pi-selection-chip-details';
+    details.hidden = true;
+    if (names.length) {
+      const list = doc.createElement('ol');
+      list.className = 'pi-selection-chip-list';
+      list.setAttribute('aria-label', '选中的图层');
+      list.tabIndex = 0;
+      for (const name of names) {
+        const item = doc.createElement('li');
+        item.textContent = name;
+        list.append(item);
+      }
+      details.append(list);
+    }
+    if (count > names.length) {
+      const note = doc.createElement('div');
+      note.className = 'pi-selection-chip-note';
+      note.textContent = names.length ? `另有 ${count - names.length} 个图层未列出` : '未获取到图层名称';
+      details.append(note);
+    }
+    summary.addEventListener('click', () => {
+      details.hidden = !details.hidden;
+      summary.setAttribute('aria-expanded', String(!details.hidden));
+    });
 
     const snapBtn = doc.createElement('button');
     snapBtn.type = 'button';
-    snapBtn.className = 'pi-selection-chip-btn';
+    snapBtn.className = 'pi-selection-chip-button pi-selection-chip-snapshot';
     snapBtn.setAttribute('data-role', 'selection-snapshot');
-    snapBtn.setAttribute('aria-label', '附加当前选区截图');
-    snapBtn.setAttribute('title', '截取当前选中图层作为参考图');
-    snapBtn.textContent = pendingSelectionSnapshot ? '截图中…' : '附图';
-    snapBtn.disabled = Boolean(pendingSelectionSnapshot) || !host;
+    snapBtn.title = '截取当前选中图层作为参考图';
+    const snapshotLabel = doc.createElement('span');
+    snapshotLabel.className = 'pi-selection-chip-snapshot-label';
+    snapBtn.append(createSelectionIcon(doc, 'M5.5 2.5h5l1 2H14v8.75H2V4.5h2.5zM10.25 8.75a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0z'), snapshotLabel);
+    updateSelectionSnapshotButton = () => {
+      snapBtn.disabled = Boolean(pendingSelectionSnapshot) || !host;
+      snapshotLabel.textContent = pendingSelectionSnapshot ? '截图中…' : '附加截图';
+      snapBtn.setAttribute('aria-label', pendingSelectionSnapshot ? '正在截取选区' : '附加当前选区截图');
+    };
+    updateSelectionSnapshotButton();
     snapBtn.addEventListener('click', () => {
       if (!host || pendingSelectionSnapshot || !getActiveSelectionContext()) return;
       if (draftApi.getAttachments().length >= 4) {
-        draftApi.setStatus('参考图已满 4 张，请先移除一张再附图', true);
+        draftApi.setStatus('参考图已满 4 张，请先移除一张再附加截图', true);
         return;
       }
       const requestId = nextId('sel-snap');
       pendingSelectionSnapshot = requestId;
-      renderSelectionChip();
+      updateSelectionSnapshotButton();
       draftApi.setStatus('正在截取选中图层…', false);
       host.postMessage(JSON.stringify({
         channel: CHANNEL,
@@ -832,18 +905,19 @@ export function mountPiPanel({
 
     const dismissBtn = doc.createElement('button');
     dismissBtn.type = 'button';
-    dismissBtn.className = 'pi-selection-chip-dismiss';
+    dismissBtn.className = 'pi-selection-chip-button pi-selection-chip-dismiss';
     dismissBtn.setAttribute('data-role', 'selection-dismiss');
-    dismissBtn.setAttribute('aria-label', '取消附加当前选区');
-    dismissBtn.setAttribute('title', '本次不附加当前选区');
-    dismissBtn.textContent = '×';
+    dismissBtn.setAttribute('aria-label', '不附带当前选区');
+    dismissBtn.title = '不附带当前选区';
+    dismissBtn.append(createSelectionIcon(doc, 'M5 5l6 6M11 5l-6 6'));
     dismissBtn.addEventListener('click', () => {
       dismissedSelectionSig = selectionSignature(currentSelection);
       renderSelectionChip();
+      draftInput.focus();
     });
 
-    actionsEl.append(snapBtn, dismissBtn);
-    resolvedSelectionChip.replaceChildren(labelEl, actionsEl);
+    row.append(summary, snapBtn, dismissBtn);
+    resolvedSelectionChip.replaceChildren(row, details);
     resolvedSelectionChip.hidden = false;
   };
 
@@ -2016,7 +2090,13 @@ export function mountPiPanel({
   if (resolvedMentionRoot && doc) {
     mentionMenu = new MentionMenu(draftInput, resolvedMentionRoot, {
       doc,
-      getSelectionSummary: () => formatSelectionChipLabel(getActiveSelectionContext()),
+      getSelectionSummary: () => {
+        const selection = getActiveSelectionContext();
+        if (!selection) return '';
+        return selection.selectionCount === 1 && selection.selection[0]?.name
+          ? selection.selection[0].name
+          : formatSelectedLayerCount(selection.selectionCount);
+      },
       onLoad: query => {
         if (!host) return null;
         const requestId = nextId('mention');
@@ -2253,7 +2333,7 @@ export function mountPiPanel({
             break;
           }
           pendingSelectionSnapshot = null;
-          renderSelectionChip();
+          updateSelectionSnapshotButton?.();
           if (data.ok && data.image?.data) {
             draftApi.addExternalAttachments?.([{
               kind: 'image',
