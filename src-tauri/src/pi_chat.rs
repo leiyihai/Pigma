@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -24,7 +24,8 @@ use crate::pi_rpc::{
     native_pi_session_dir, parse_usage_extension_record, read_git_branch, resolve_workspace_root,
     save_last_session_in, ForkMessage, ModelOption, NewSessionOutcome, PiEventHandler, PiLaunch,
     PiRpcClient, PrivateUiJob, PromptDisposition, PromptImage, SessionStatsSnapshot,
-    SubscriptionUsage, SwitchSessionOutcome,
+    SessionTreeSnapshot, SubscriptionUsage, SwitchSessionOutcome, ASK_DIALOG, NAV_TREE_STATUS_KEY,
+    STEPS_STATUS_KEY,
 };
 
 use super::insert::{self, GeneratedImagePayload, InsertOutcome, InsertProposal};
@@ -175,6 +176,12 @@ struct Envelope {
     image_thread_path: Option<String>,
     #[serde(rename = "imageThreadTurn")]
     image_thread_turn: Option<u32>,
+    #[serde(rename = "dialogId")]
+    dialog_id: Option<String>,
+    value: Option<String>,
+    cancelled: Option<bool>,
+    #[serde(rename = "targetLeafId")]
+    target_leaf_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -735,6 +742,7 @@ struct ChatState {
     turn_written_hints: Vec<String>,
     generated_images: GeneratedImageStore,
     next_drag_seq: u64,
+    pending_dialog_id: Option<String>,
 }
 
 impl ChatState {
@@ -882,6 +890,13 @@ impl ChatState {
     }
 }
 
+#[derive(Debug, Clone)]
+struct NavTreeAck {
+    ok: bool,
+    cancelled: bool,
+    error: Option<String>,
+}
+
 struct PiChatSession {
     state: Mutex<ChatState>,
     figwright: Arc<canvas::FigwrightSession>,
@@ -890,6 +905,8 @@ struct PiChatSession {
     launch_lock: Mutex<()>,
     rpc_events: Mutex<()>,
     next_client_epoch: AtomicU64,
+    nav_tree_waiters: Mutex<HashMap<String, mpsc::Sender<NavTreeAck>>>,
+    next_nav_seq: AtomicU64,
     transport: Arc<dyn PanelTransport>,
 }
 
@@ -996,6 +1013,11 @@ impl SessionEventSink {
 }
 
 impl PiEventHandler for SessionEventSink {
+    fn handles_interactive_ui(&self, record: &Value) -> bool {
+        record.get("method").and_then(Value::as_str) == Some("input")
+            && record.get("title").and_then(Value::as_str) == Some(ASK_DIALOG)
+    }
+
     fn private_ui_job(&self, record: &Value) -> Option<PrivateUiJob> {
         if record["method"] != "input" {
             return None;
@@ -1053,6 +1075,8 @@ impl PiChatSession {
             launch_lock: Mutex::new(()),
             rpc_events: Mutex::new(()),
             next_client_epoch: AtomicU64::new(0),
+            nav_tree_waiters: Mutex::new(HashMap::new()),
+            next_nav_seq: AtomicU64::new(0),
             transport,
         })
     }
@@ -1112,7 +1136,8 @@ impl PiChatSession {
     fn shut_down(&self) {
         let _launch = self.launch_lock.lock().unwrap();
         self.figwright.reset();
-        let (client, candidate) = {
+        self.nav_tree_waiters.lock().unwrap().clear();
+        let (client, candidate, pending_dialog) = {
             let mut state = self.state.lock().unwrap();
             state.shutting_down = true;
             state.prompt_dispatched = false;
@@ -1138,8 +1163,18 @@ impl PiChatSession {
             state.status.set_usage(SubscriptionUsage::unavailable());
             state.reset_turn_image_state();
             state.generated_images.clear();
-            (state.client.take(), state.workspace_candidate.take())
+            let pending_dialog = state.pending_dialog_id.take();
+            (
+                state.client.take(),
+                state.workspace_candidate.take(),
+                pending_dialog,
+            )
         };
+        if let Some(dialog_id) = pending_dialog {
+            if let Some(c) = client.as_ref().filter(|c| c.is_running()) {
+                let _ = c.send_extension_ui_response(&dialog_id, None, true);
+            }
+        }
         self.sync_indicator();
         self.transport.invalidate_insert();
         self.transport.cleanup_drag();
@@ -1312,6 +1347,21 @@ impl PiChatSession {
                     new_text,
                 );
             }
+            Some("answer_question") => {
+                let dialog_id = env.dialog_id.unwrap_or_default();
+                let cancelled = env.cancelled.unwrap_or(false);
+                self.handle_answer_question_command(dialog_id, env.value, cancelled);
+            }
+            Some("switch_branch") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let target_leaf_id = env.target_leaf_id.unwrap_or_default();
+                self.handle_switch_branch_command(request_id, target_leaf_id);
+            }
+            Some("fork_to_new_session") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let text = env.text.unwrap_or_default();
+                self.handle_fork_to_new_session_command(request_id, env.user_turn_index, text);
+            }
             Some("copy_text") => {
                 let request_id = env.request_id.unwrap_or_default();
                 let text = env.text.unwrap_or_default();
@@ -1449,6 +1499,11 @@ impl PiChatSession {
             } else {
                 None
             };
+            let tree_snapshot = if messages.as_ref().is_some_and(|m| !m.is_empty()) {
+                client.get_tree(STATUS_TIMEOUT).ok()
+            } else {
+                None
+            };
             let _events = session.rpc_events.lock().unwrap();
             let (status, hydration) = {
                 let mut state = session.state.lock().unwrap();
@@ -1467,7 +1522,13 @@ impl PiChatSession {
                         .filter(|messages| {
                             !messages.is_empty() && state.turn_id == 0 && !state.is_busy()
                         })
-                        .map(|messages| build_hydrated_event(&mut state, &messages))
+                        .map(|messages| {
+                            build_hydrated_event_with_tree(
+                                &mut state,
+                                &messages,
+                                tree_snapshot.as_ref(),
+                            )
+                        })
                 } else {
                     None
                 };
@@ -1630,6 +1691,11 @@ impl PiChatSession {
         // Validate and read the candidate before publishing any part of the new workspace
         client.get_state(STATUS_TIMEOUT)?;
         let messages = client.get_messages(STATUS_TIMEOUT)?;
+        let tree_snapshot = if !messages.is_empty() {
+            client.get_tree(STATUS_TIMEOUT).ok()
+        } else {
+            None
+        };
         let candidate = Mutex::new(ChatState::default());
         let status = refresh_status_with_client(&candidate, &client, &target, true);
 
@@ -1664,7 +1730,8 @@ impl PiChatSession {
                 let old_revision = state.status.usage_revision;
                 state.status = status;
                 state.status.usage_revision = old_revision + 1;
-                let hydration = build_hydrated_event(&mut state, &messages);
+                let hydration =
+                    build_hydrated_event_with_tree(&mut state, &messages, tree_snapshot.as_ref());
                 (previous, hydration, state.status.clone())
             };
             self.transport.invalidate_insert();
@@ -1775,10 +1842,17 @@ impl PiChatSession {
                         .error
                         .unwrap_or_else(|| "Pi 拒绝了上下文压缩。".into()));
                 }
-                Ok(json!({}))
+                Ok(extract_compaction_fields(result.data.as_ref()))
             });
+            let compaction_event = result
+                .as_ref()
+                .ok()
+                .map(|fields| build_compaction_event(fields, false));
             let refresh = result.is_ok();
             session.finish_maintenance("compact_result", &request_id, result);
+            if let Some(event) = compaction_event {
+                session.transport.post(event);
+            }
             if refresh {
                 session.spawn_status_refresh(false, None, true, false, true);
             }
@@ -2017,6 +2091,7 @@ impl PiChatSession {
                 }
             };
 
+            session.cancel_pending_dialog(Some(&client));
             match client.switch_session(&target_path, NEW_SESSION_TIMEOUT) {
                 Ok(SwitchSessionOutcome::Switched) => {
                     session.figwright.reset();
@@ -2097,8 +2172,246 @@ impl PiChatSession {
         let Ok(messages) = client.get_messages(STATUS_TIMEOUT) else {
             return;
         };
-        let payload = build_hydrated_event(&mut self.state.lock().unwrap(), &messages);
+        let tree_snapshot = client.get_tree(STATUS_TIMEOUT).ok();
+        let payload = build_hydrated_event_with_tree(
+            &mut self.state.lock().unwrap(),
+            &messages,
+            tree_snapshot.as_ref(),
+        );
         self.transport.post(payload);
+    }
+
+    fn cancel_pending_dialog(&self, client: Option<&PiRpcClient>) {
+        let dialog_id = {
+            let mut state = self.state.lock().unwrap();
+            state.pending_dialog_id.take()
+        };
+        let Some(dialog_id) = dialog_id else {
+            return;
+        };
+        if let Some(c) = client.filter(|c| c.is_running()) {
+            let _ = c.send_extension_ui_response(&dialog_id, None, true);
+        }
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "question_answered",
+            "dialogId": dialog_id,
+            "ok": true,
+            "cancelled": true,
+        }));
+    }
+
+    fn handle_answer_question_command(
+        self: &Arc<Self>,
+        dialog_id: String,
+        value: Option<String>,
+        cancelled: bool,
+    ) {
+        let trimmed = dialog_id.trim().to_string();
+        if trimmed.is_empty() {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "question_answered",
+                "dialogId": dialog_id,
+                "ok": false,
+                "cancelled": cancelled,
+            }));
+            return;
+        }
+        let (client, matched) = {
+            let mut state = self.state.lock().unwrap();
+            let matched = state.pending_dialog_id.as_deref() == Some(trimmed.as_str());
+            if matched {
+                state.pending_dialog_id = None;
+            }
+            (state.client.clone(), matched)
+        };
+        let ok = if matched {
+            client
+                .as_ref()
+                .filter(|c| c.is_running())
+                .is_some_and(|c| c.send_extension_ui_response(&trimmed, value, cancelled).is_ok())
+        } else {
+            false
+        };
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "question_answered",
+            "dialogId": trimmed,
+            "ok": ok,
+            "cancelled": cancelled,
+        }));
+    }
+
+    fn navigate_tree(
+        &self,
+        client: &PiRpcClient,
+        target_id: &str,
+        timeout: Duration,
+    ) -> Result<NavTreeAck, String> {
+        let target = target_id.trim();
+        if target.is_empty() {
+            return Err("目标分支节点 ID 不能为空".to_string());
+        }
+        let nav_id = format!(
+            "nav-{}",
+            self.next_nav_seq.fetch_add(1, Ordering::Relaxed) + 1
+        );
+        let (tx, rx) = mpsc::channel();
+        self.nav_tree_waiters
+            .lock()
+            .unwrap()
+            .insert(nav_id.clone(), tx);
+
+        let args = json!({
+            "requestId": nav_id,
+            "targetId": target,
+        });
+        let cmd = format!("/pigma-nav-tree {args}");
+        if let Err(err) = client.send_prompt(&cmd, &[], timeout) {
+            self.nav_tree_waiters.lock().unwrap().remove(&nav_id);
+            return Err(err);
+        }
+
+        let ack = match rx.recv_timeout(timeout) {
+            Ok(ack) => ack,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.nav_tree_waiters.lock().unwrap().remove(&nav_id);
+                return Err("会话树分支切换超时".to_string());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.nav_tree_waiters.lock().unwrap().remove(&nav_id);
+                return Err("会话树分支切换已中断".to_string());
+            }
+        };
+
+        if !ack.ok || ack.cancelled {
+            let err = ack.error.unwrap_or_else(|| {
+                if ack.cancelled {
+                    "会话树分支切换已取消".to_string()
+                } else {
+                    "会话树分支切换失败".to_string()
+                }
+            });
+            return Err(err);
+        }
+        Ok(ack)
+    }
+
+    fn handle_switch_branch_command(
+        self: &Arc<Self>,
+        request_id: String,
+        target_leaf_id: String,
+    ) {
+        let target = target_leaf_id.trim().to_string();
+        if target.is_empty() {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "switch_branch_result",
+                "requestId": request_id,
+                "ok": false,
+                "error": "目标分支节点不能为空",
+            }));
+            return;
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.is_busy() || state.shutting_down {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "switch_branch_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "error": "任务运行中，暂时无法切换分支",
+                }));
+                return;
+            }
+            state.switching = true;
+            self.transport.post(state.state_event());
+        }
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let workspace = {
+                let mut s = session.state.lock().unwrap();
+                current_workspace(&mut s)
+            };
+            let fail = |msg: String| {
+                let state_ev = {
+                    let mut state = session.state.lock().unwrap();
+                    state.switching = false;
+                    state.state_event()
+                };
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "switch_branch_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "error": msg,
+                }));
+                session.transport.post(state_ev);
+            };
+
+            let client = match session.ensure_client() {
+                Ok(client) => client,
+                Err(err) => {
+                    fail(format!("Pi 不可用：{err}"));
+                    return;
+                }
+            };
+
+            session.cancel_pending_dialog(Some(&client));
+            if let Err(err) = session.navigate_tree(&client, &target, NEW_SESSION_TIMEOUT) {
+                fail(err);
+                return;
+            }
+
+            session.figwright.reset();
+            {
+                let mut state = session.state.lock().unwrap();
+                state.current_assistant_id = None;
+                state.last_assistant_id = None;
+                state.buffering_turn = false;
+                state.buffered_events.clear();
+                state.pending_model_target = None;
+                state.reset_turn_image_state();
+                state.generated_images.clear();
+                state.hydrated_once = true;
+            }
+            session.transport.invalidate_insert();
+
+            let status = refresh_status_with_client(&session.state, &client, &workspace, false);
+            session.hydrate_switched_session(&client);
+            let state_ev = {
+                let mut state = session.state.lock().unwrap();
+                state.switching = false;
+                state.state_event()
+            };
+            session.post_session_status(&status);
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "switch_branch_result",
+                "requestId": request_id,
+                "ok": true,
+            }));
+            session.transport.post(state_ev);
+        });
+    }
+
+    fn handle_fork_to_new_session_command(
+        self: &Arc<Self>,
+        request_id: String,
+        user_turn_index: Option<usize>,
+        expected_text: String,
+    ) {
+        self.execute_fork_and_resend(
+            request_id,
+            "fork_to_new_session",
+            user_turn_index,
+            expected_text,
+            None,
+            true,
+        );
     }
 
     fn post_fork_action_result(
@@ -2134,6 +2447,7 @@ impl PiChatSession {
             user_turn_index,
             expected_text,
             None,
+            false,
         );
     }
 
@@ -2161,6 +2475,7 @@ impl PiChatSession {
             user_turn_index,
             original_text,
             Some(new_text),
+            false,
         );
     }
 
@@ -2171,6 +2486,7 @@ impl PiChatSession {
         user_turn_index: Option<usize>,
         match_text: String,
         override_text: Option<String>,
+        force_file_fork: bool,
     ) {
         let fallback_text = override_text
             .clone()
@@ -2223,59 +2539,115 @@ impl PiChatSession {
                 }
             };
 
-            let fork_messages = match client.get_fork_messages(STATUS_TIMEOUT) {
-                Ok(list) => list,
-                Err(err) => {
+            session.cancel_pending_dialog(Some(&client));
+
+            // Prefer single-file Session Tree navigation when target turn has a non-null parentId
+            let mut navigated_in_tree: Option<(String, String)> = None;
+            if !force_file_fork {
+                if let Ok(tree_snap) = client.get_tree(STATUS_TIMEOUT) {
+                    let active_turns =
+                        extract_active_user_turns(&tree_snap.tree, tree_snap.leaf_id.as_deref());
+                    if let Some(turn_node) =
+                        match_active_user_turn(&active_turns, user_turn_index, &match_text)
+                    {
+                        if let Some(parent_id) = turn_node.parent_id.as_deref() {
+                            if session
+                                .navigate_tree(&client, parent_id, NEW_SESSION_TIMEOUT)
+                                .is_ok()
+                            {
+                                let (prompt_to_send, display_text) = match &override_text {
+                                    Some(new_text) => (new_text.clone(), new_text.clone()),
+                                    None => {
+                                        let prompt = if turn_node.text.trim().is_empty() {
+                                            match_text.clone()
+                                        } else {
+                                            turn_node.text.clone()
+                                        };
+                                        let display = if match_text.trim().is_empty() {
+                                            strip_staged_files_prefix(&prompt).to_string()
+                                        } else {
+                                            strip_staged_files_prefix(&match_text).to_string()
+                                        };
+                                        let fb = if display.trim().is_empty() {
+                                            prompt.clone()
+                                        } else {
+                                            display
+                                        };
+                                        (prompt, fb)
+                                    }
+                                };
+                                navigated_in_tree = Some((prompt_to_send, display_text));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let (prompt_to_send, display_text) = if let Some(pair) = navigated_in_tree {
+                pair
+            } else {
+                let fork_messages = match client.get_fork_messages(STATUS_TIMEOUT) {
+                    Ok(list) => list,
+                    Err(err) => {
+                        fail_with_fallback(
+                            format!("无法读取可分叉条目，已回填草稿框：{err}"),
+                            &fallback_text,
+                        );
+                        return;
+                    }
+                };
+
+                let Some(matched) =
+                    match_fork_message(&fork_messages, user_turn_index, &match_text)
+                else {
                     fail_with_fallback(
-                        format!("无法读取可分叉条目，已回填草稿框：{err}"),
+                        "未找到对应的可分叉条目，已回填草稿框".to_string(),
                         &fallback_text,
                     );
                     return;
-                }
-            };
+                };
 
-            let Some(matched) = match_fork_message(&fork_messages, user_turn_index, &match_text)
-            else {
-                fail_with_fallback("未找到对应的可分叉条目，已回填草稿框".to_string(), &fallback_text);
-                return;
-            };
+                let (prompt_to_send, display_text, effective_fallback) = match &override_text {
+                    Some(new_text) => (new_text.clone(), new_text.clone(), new_text.clone()),
+                    None => {
+                        let prompt = if matched.text.trim().is_empty() {
+                            match_text.clone()
+                        } else {
+                            matched.text.clone()
+                        };
+                        let display = if match_text.trim().is_empty() {
+                            strip_staged_files_prefix(&prompt).to_string()
+                        } else {
+                            strip_staged_files_prefix(&match_text).to_string()
+                        };
+                        let fb = if display.trim().is_empty() {
+                            prompt.clone()
+                        } else {
+                            display.clone()
+                        };
+                        (prompt, fb.clone(), fb)
+                    }
+                };
 
-            let (prompt_to_send, display_text, effective_fallback) = match &override_text {
-                Some(new_text) => (new_text.clone(), new_text.clone(), new_text.clone()),
-                None => {
-                    let prompt = if matched.text.trim().is_empty() {
-                        match_text.clone()
-                    } else {
-                        matched.text.clone()
-                    };
-                    let display = if match_text.trim().is_empty() {
-                        strip_staged_files_prefix(&prompt).to_string()
-                    } else {
-                        strip_staged_files_prefix(&match_text).to_string()
-                    };
-                    let fb = if display.trim().is_empty() {
-                        prompt.clone()
-                    } else {
-                        display.clone()
-                    };
-                    (prompt, fb.clone(), fb)
+                match client.fork(&matched.entry_id, NEW_SESSION_TIMEOUT) {
+                    Ok(outcome) if outcome.cancelled => {
+                        fail_with_fallback(
+                            "会话分叉已取消，已回填草稿框".to_string(),
+                            &effective_fallback,
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        fail_with_fallback(
+                            format!("会话分叉失败，已回填草稿框：{err}"),
+                            &effective_fallback,
+                        );
+                        return;
+                    }
+                    Ok(_) => {}
                 }
+                (prompt_to_send, display_text)
             };
-
-            match client.fork(&matched.entry_id, NEW_SESSION_TIMEOUT) {
-                Ok(outcome) if outcome.cancelled => {
-                    fail_with_fallback("会话分叉已取消，已回填草稿框".to_string(), &effective_fallback);
-                    return;
-                }
-                Err(err) => {
-                    fail_with_fallback(
-                        format!("会话分叉失败，已回填草稿框：{err}"),
-                        &effective_fallback,
-                    );
-                    return;
-                }
-                Ok(_) => {}
-            }
 
             session.figwright.reset();
             {
@@ -2923,6 +3295,7 @@ impl PiChatSession {
                 return;
             };
 
+            session.cancel_pending_dialog(Some(&client));
             match client.abort(ABORT_TIMEOUT) {
                 Ok(()) => {
                     let deadline = Instant::now() + ABORT_SETTLE_WAIT;
@@ -3047,6 +3420,7 @@ impl PiChatSession {
                 return;
             };
 
+            session.cancel_pending_dialog(Some(&client));
             match client.new_session(NEW_SESSION_TIMEOUT) {
                 Ok(NewSessionOutcome::Reset) => {
                     session.figwright.reset();
@@ -3536,6 +3910,7 @@ impl PiChatSession {
                     state.stopping = false;
                     state.turn_user_aborted = false;
                     state.current_assistant_id = None;
+                    state.pending_dialog_id = None;
                     state.settled_turn_id = state.turn_id;
                     if !aborted && !state.panel_open && !state.shutting_down {
                         state.unread_result = true;
@@ -3588,6 +3963,14 @@ impl PiChatSession {
                     "isError": true,
                 }));
             }
+            "auto_compaction_end" => {
+                if record.get("aborted").and_then(Value::as_bool) != Some(true) {
+                    let source = record.get("result").or(Some(&record));
+                    let fields = extract_compaction_fields(source);
+                    self.emit_or_buffer(build_compaction_event(&fields, true));
+                    self.spawn_status_refresh(false, None, true, false, false);
+                }
+            }
             "terminal_dialog_cancelled" => {
                 self.state.lock().unwrap().terminal_dialog_cancelled = true;
                 self.emit_or_buffer(json!({
@@ -3596,6 +3979,80 @@ impl PiChatSession {
                 }));
             }
             "extension_ui_request" => {
+                let method = record.get("method").and_then(Value::as_str);
+                if method == Some("setStatus") {
+                    match record.get("statusKey").and_then(Value::as_str) {
+                        Some(key) if key == STEPS_STATUS_KEY => {
+                            let status_text = record.get("statusText").and_then(Value::as_str);
+                            if let Some(steps) = parse_steps_status_text(status_text) {
+                                self.emit_or_buffer(json!({
+                                    "channel": CHANNEL,
+                                    "event": "steps_updated",
+                                    "steps": steps,
+                                }));
+                            }
+                            return;
+                        }
+                        Some(key) if key == NAV_TREE_STATUS_KEY => {
+                            if let Some(raw) = record.get("statusText").and_then(Value::as_str) {
+                                if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                                    if let Some(req_id) = parsed
+                                        .get("requestId")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        let ack = NavTreeAck {
+                                            ok: parsed
+                                                .get("ok")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false),
+                                            cancelled: parsed
+                                                .get("cancelled")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false),
+                                            error: parsed
+                                                .get("error")
+                                                .and_then(Value::as_str)
+                                                .map(str::to_string),
+                                        };
+                                        if let Some(tx) =
+                                            self.nav_tree_waiters.lock().unwrap().remove(req_id)
+                                        {
+                                            let _ = tx.send(ack);
+                                        }
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if method == Some("input")
+                    && record.get("title").and_then(Value::as_str) == Some(ASK_DIALOG)
+                {
+                    if let Some(dialog_id) = record
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let payload = record
+                            .get("placeholder")
+                            .and_then(Value::as_str)
+                            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                            .unwrap_or_else(|| json!({}));
+                        self.state.lock().unwrap().pending_dialog_id = Some(dialog_id.to_string());
+                        self.emit_or_buffer(json!({
+                            "channel": CHANNEL,
+                            "event": "question_prompt",
+                            "dialogId": dialog_id,
+                            "payload": payload,
+                        }));
+                    }
+                    return;
+                }
                 if let Some(usage) = parse_usage_extension_record(&record) {
                     if let Some(status) = apply_usage_event(&self.state, usage) {
                         self.emit_or_buffer(json!({
@@ -3606,7 +4063,7 @@ impl PiChatSession {
                     }
                     return;
                 }
-                if record.get("method").and_then(Value::as_str) == Some("notify")
+                if method == Some("notify")
                     && !self.state.lock().unwrap().terminal_dialog_cancelled
                 {
                     if let Some(text) = record
@@ -5514,6 +5971,364 @@ fn match_fork_message<'a>(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct BranchMeta {
+    index: usize,
+    total: usize,
+    sibling_leaf_ids: Vec<String>,
+    entry_id: String,
+    parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveUserTurnNode {
+    user_turn_index: usize,
+    entry_id: String,
+    parent_id: Option<String>,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ActiveCompactionMarker {
+    before_user_turn_index: usize,
+    tokens_before: Option<u64>,
+    estimated_tokens_after: Option<u64>,
+    summary: Option<String>,
+}
+
+fn tree_node_entry(node: &Value) -> &Value {
+    node.get("entry").filter(|v| v.is_object()).unwrap_or(node)
+}
+
+fn tree_entry_id(entry: &Value) -> Option<&str> {
+    entry
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn tree_entry_parent_id(entry: &Value) -> Option<&str> {
+    entry
+        .get("parentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_tree_user_message(entry: &Value) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("message")
+        && entry
+            .get("message")
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("user")
+}
+
+fn extract_tree_user_text(entry: &Value) -> String {
+    let content = entry.get("message").and_then(|m| m.get("content"));
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        other => {
+            let (text, _, _) = extract_content_blocks(other);
+            text
+        }
+    }
+}
+
+fn find_active_path<'a>(
+    nodes: &'a [Value],
+    target_leaf_id: &str,
+    path: &mut Vec<(&'a Value, &'a [Value])>,
+) -> bool {
+    for node in nodes {
+        let entry = tree_node_entry(node);
+        path.push((node, nodes));
+        if tree_entry_id(entry) == Some(target_leaf_id) {
+            return true;
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            if find_active_path(children, target_leaf_id, path) {
+                return true;
+            }
+        }
+        path.pop();
+    }
+    false
+}
+
+fn find_deepest_newest_leaf(node: &Value) -> Option<(usize, String)> {
+    let entry = tree_node_entry(node);
+    let own_id = tree_entry_id(entry).map(str::to_string);
+    let children = node.get("children").and_then(Value::as_array);
+    let mut best: Option<(usize, String)> = None;
+    if let Some(children) = children {
+        for child in children {
+            if let Some((depth, leaf_id)) = find_deepest_newest_leaf(child) {
+                let candidate_depth = depth + 1;
+                let replace = match &best {
+                    None => true,
+                    Some((best_depth, _)) => candidate_depth >= *best_depth,
+                };
+                if replace {
+                    best = Some((candidate_depth, leaf_id));
+                }
+            }
+        }
+    }
+    best.or_else(|| own_id.map(|id| (0, id)))
+}
+
+fn extract_branch_info(tree: &[Value], leaf_id: Option<&str>) -> HashMap<usize, BranchMeta> {
+    let mut branches = HashMap::new();
+    let Some(leaf_id) = leaf_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return branches;
+    };
+    let mut path: Vec<(&Value, &[Value])> = Vec::new();
+    if !find_active_path(tree, leaf_id, &mut path) {
+        return branches;
+    }
+
+    let mut user_turn_index = 0usize;
+    for (node, siblings) in path {
+        let entry = tree_node_entry(node);
+        if !is_tree_user_message(entry) {
+            continue;
+        }
+        let user_siblings: Vec<&Value> = siblings
+            .iter()
+            .filter(|sib| is_tree_user_message(tree_node_entry(sib)))
+            .collect();
+        if user_siblings.len() > 1 {
+            if let Some(entry_id) = tree_entry_id(entry) {
+                let pos = user_siblings
+                    .iter()
+                    .position(|sib| tree_entry_id(tree_node_entry(sib)) == Some(entry_id))
+                    .unwrap_or(0);
+                let sibling_leaf_ids: Vec<String> = user_siblings
+                    .iter()
+                    .filter_map(|sib| find_deepest_newest_leaf(sib).map(|(_, id)| id))
+                    .collect();
+                branches.insert(
+                    user_turn_index,
+                    BranchMeta {
+                        index: pos + 1,
+                        total: user_siblings.len(),
+                        sibling_leaf_ids,
+                        entry_id: entry_id.to_string(),
+                        parent_id: tree_entry_parent_id(entry).map(str::to_string),
+                    },
+                );
+            }
+        }
+        user_turn_index += 1;
+    }
+    branches
+}
+
+fn extract_active_user_turns(tree: &[Value], leaf_id: Option<&str>) -> Vec<ActiveUserTurnNode> {
+    let Some(leaf_id) = leaf_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let mut path: Vec<(&Value, &[Value])> = Vec::new();
+    if !find_active_path(tree, leaf_id, &mut path) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (node, _) in path {
+        let entry = tree_node_entry(node);
+        if !is_tree_user_message(entry) {
+            continue;
+        }
+        let Some(entry_id) = tree_entry_id(entry) else {
+            continue;
+        };
+        let user_turn_index = out.len();
+        out.push(ActiveUserTurnNode {
+            user_turn_index,
+            entry_id: entry_id.to_string(),
+            parent_id: tree_entry_parent_id(entry).map(str::to_string),
+            text: extract_tree_user_text(entry),
+        });
+    }
+    out
+}
+
+fn match_active_user_turn<'a>(
+    turns: &'a [ActiveUserTurnNode],
+    user_turn_index: Option<usize>,
+    expected_text: &str,
+) -> Option<&'a ActiveUserTurnNode> {
+    if turns.is_empty() {
+        return None;
+    }
+    let norm_expected = normalize_fork_text(expected_text);
+    let raw_expected = expected_text.replace("\r\n", "\n").trim().to_string();
+    if let Some(idx) = user_turn_index {
+        if let Some(candidate) = turns.get(idx) {
+            if norm_expected.is_empty()
+                || normalize_fork_text(&candidate.text) == norm_expected
+                || candidate.text.replace("\r\n", "\n").trim() == raw_expected
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    if norm_expected.is_empty() {
+        return None;
+    }
+    let matches: Vec<&ActiveUserTurnNode> = turns
+        .iter()
+        .filter(|m| {
+            normalize_fork_text(&m.text) == norm_expected
+                || m.text.replace("\r\n", "\n").trim() == raw_expected
+        })
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else if user_turn_index.is_none() {
+        matches.last().copied()
+    } else {
+        None
+    }
+}
+
+fn extract_active_compactions(tree: &[Value], leaf_id: Option<&str>) -> Vec<ActiveCompactionMarker> {
+    let Some(leaf_id) = leaf_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let mut path: Vec<(&Value, &[Value])> = Vec::new();
+    if !find_active_path(tree, leaf_id, &mut path) {
+        return Vec::new();
+    }
+    let mut markers = Vec::new();
+    let mut user_turns_seen = 0usize;
+    for (node, _) in path {
+        let entry = tree_node_entry(node);
+        if is_tree_user_message(entry) {
+            user_turns_seen += 1;
+        } else if entry.get("type").and_then(Value::as_str) == Some("compaction") {
+            let fields = extract_compaction_fields(Some(entry));
+            markers.push(ActiveCompactionMarker {
+                before_user_turn_index: user_turns_seen,
+                tokens_before: fields.get("tokensBefore").and_then(Value::as_u64),
+                estimated_tokens_after: fields.get("estimatedTokensAfter").and_then(Value::as_u64),
+                summary: fields
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            });
+        }
+    }
+    markers
+}
+
+fn parse_steps_status_text(status_text: Option<&str>) -> Option<Vec<Value>> {
+    let Some(raw) = status_text.map(str::trim) else {
+        return Some(Vec::new());
+    };
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let obj = parsed.as_object()?;
+    if let Some(v) = obj.get("v").and_then(Value::as_u64) {
+        if v != 1 {
+            return None;
+        }
+    }
+    let arr = obj.get("steps")?.as_array()?;
+    let steps = arr
+        .iter()
+        .filter_map(|item| {
+            let step = item.as_object()?;
+            let title = step
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let status = step
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "pending" | "in_progress" | "done" | "skipped" | "failed"
+                    )
+                })
+                .unwrap_or("pending");
+            Some(json!({
+                "title": title,
+                "status": status,
+            }))
+        })
+        .collect();
+    Some(steps)
+}
+
+fn read_opt_u64(value: Option<&Value>) -> Option<u64> {
+    let val = value?;
+    if let Some(u) = val.as_u64() {
+        return Some(u);
+    }
+    val.as_f64()
+        .filter(|f| f.is_finite() && *f >= 0.0)
+        .map(|f| f.round() as u64)
+}
+
+fn extract_compaction_fields(data: Option<&Value>) -> Value {
+    let Some(obj) = data.and_then(Value::as_object) else {
+        return json!({
+            "tokensBefore": Value::Null,
+            "estimatedTokensAfter": Value::Null,
+            "summary": Value::Null,
+        });
+    };
+    let details = obj.get("details").and_then(Value::as_object);
+    let tokens_before = read_opt_u64(obj.get("tokensBefore"))
+        .or_else(|| details.and_then(|d| read_opt_u64(d.get("tokensBefore"))));
+    let estimated_tokens_after = read_opt_u64(obj.get("estimatedTokensAfter"))
+        .or_else(|| read_opt_u64(obj.get("tokensAfter")))
+        .or_else(|| {
+            details.and_then(|d| {
+                read_opt_u64(d.get("estimatedTokensAfter"))
+                    .or_else(|| read_opt_u64(d.get("tokensAfter")))
+            })
+        });
+    let summary = obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            details
+                .and_then(|d| d.get("summary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+    json!({
+        "tokensBefore": tokens_before,
+        "estimatedTokensAfter": estimated_tokens_after,
+        "summary": summary,
+    })
+}
+
+fn build_compaction_event(fields: &Value, auto: bool) -> Value {
+    json!({
+        "channel": CHANNEL,
+        "event": "compaction_event",
+        "tokensBefore": fields.get("tokensBefore").cloned().unwrap_or(Value::Null),
+        "estimatedTokensAfter": fields.get("estimatedTokensAfter").cloned().unwrap_or(Value::Null),
+        "summary": fields.get("summary").cloned().unwrap_or(Value::Null),
+        "auto": auto,
+    })
+}
+
 enum HydratedEntry {
     User {
         turn_id: u64,
@@ -5532,9 +6347,23 @@ enum HydratedEntry {
         tools: Vec<HydratedTool>,
         images: Vec<HydratedImageCandidate>,
     },
+    Compaction {
+        tokens_before: Option<u64>,
+        estimated_tokens_after: Option<u64>,
+        summary: Option<String>,
+    },
 }
 
+#[cfg(test)]
 fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value {
+    build_hydrated_event_with_tree(state, raw_messages, None)
+}
+
+fn build_hydrated_event_with_tree(
+    state: &mut ChatState,
+    raw_messages: &[Value],
+    tree_snapshot: Option<&SessionTreeSnapshot>,
+) -> Value {
     let mut entries: Vec<HydratedEntry> = Vec::new();
     let mut turn_id = 0u64;
     let mut next_user_turn_index = 0usize;
@@ -5851,6 +6680,19 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
                     images.extend(promoted);
                 }
             }
+            "compactionSummary" | "compaction" => {
+                let fields = extract_compaction_fields(Some(msg));
+                entries.push(HydratedEntry::Compaction {
+                    tokens_before: fields.get("tokensBefore").and_then(Value::as_u64),
+                    estimated_tokens_after: fields
+                        .get("estimatedTokensAfter")
+                        .and_then(Value::as_u64),
+                    summary: fields
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
+            }
             _ => {}
         }
     }
@@ -5884,9 +6726,52 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
         _ => None,
     });
 
+    let has_inline_compaction = entries
+        .iter()
+        .any(|e| matches!(e, HydratedEntry::Compaction { .. }));
+    let mut tree_compactions = if !has_inline_compaction {
+        tree_snapshot
+            .map(|snap| extract_active_compactions(&snap.tree, snap.leaf_id.as_deref()))
+            .unwrap_or_default()
+            .into_iter()
+            .peekable()
+    } else {
+        Vec::new().into_iter().peekable()
+    };
+
     let mut out_messages = Vec::with_capacity(entries.len());
     for entry in entries {
+        if let HydratedEntry::User {
+            user_turn_index, ..
+        } = &entry
+        {
+            while let Some(marker) = tree_compactions
+                .peek()
+                .filter(|m| m.before_user_turn_index <= *user_turn_index)
+                .cloned()
+            {
+                tree_compactions.next();
+                out_messages.push(json!({
+                    "role": "compaction",
+                    "tokensBefore": marker.tokens_before,
+                    "estimatedTokensAfter": marker.estimated_tokens_after,
+                    "summary": marker.summary,
+                }));
+            }
+        }
         match entry {
+            HydratedEntry::Compaction {
+                tokens_before,
+                estimated_tokens_after,
+                summary,
+            } => {
+                out_messages.push(json!({
+                    "role": "compaction",
+                    "tokensBefore": tokens_before,
+                    "estimatedTokensAfter": estimated_tokens_after,
+                    "summary": summary,
+                }));
+            }
             HydratedEntry::User {
                 turn_id,
                 user_turn_index,
@@ -5972,6 +6857,19 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
         }
     }
 
+    for marker in tree_compactions {
+        out_messages.push(json!({
+            "role": "compaction",
+            "tokensBefore": marker.tokens_before,
+            "estimatedTokensAfter": marker.estimated_tokens_after,
+            "summary": marker.summary,
+        }));
+    }
+
+    let branches = tree_snapshot
+        .map(|snap| extract_branch_info(&snap.tree, snap.leaf_id.as_deref()))
+        .unwrap_or_default();
+
     let session_file_name = state
         .status
         .session_file
@@ -5987,6 +6885,7 @@ fn build_hydrated_event(state: &mut ChatState, raw_messages: &[Value]) -> Value 
         "sessionFile": session_file_name,
         "sessionName": state.status.session_name,
         "messages": out_messages,
+        "branches": branches,
     })
 }
 
@@ -9736,7 +10635,7 @@ async function handle(rec) {
     send({ id, type: 'response', command: 'abort', success: true });
     return;
   }
-  if (rec.type === 'get_state' || rec.type === 'get_available_models' || rec.type === 'get_available_thinking_levels' || rec.type === 'get_session_stats' || rec.type === 'get_messages') {
+  if (rec.type === 'get_state' || rec.type === 'get_available_models' || rec.type === 'get_available_thinking_levels' || rec.type === 'get_session_stats' || rec.type === 'get_messages' || rec.type === 'get_tree') {
     send({ id, type: 'response', command: rec.type, success: true, data: {} });
     return;
   }
@@ -10543,5 +11442,532 @@ rl.on('line', line => {
         assert_eq!(snap["ok"], true);
         assert_eq!(snap["image"]["mimeType"], "image/png");
         assert_eq!(snap["image"]["data"], VALID_PNG_B64);
+    }
+
+    #[test]
+    fn extract_branch_info_identifies_sibling_branches_and_deepest_newest_leaves() {
+        let tree = vec![json!({
+            "entry": {
+                "id": "u0",
+                "parentId": null,
+                "type": "message",
+                "message": { "role": "user", "content": "turn 0" }
+            },
+            "children": [
+                {
+                    "entry": {
+                        "id": "a0",
+                        "parentId": "u0",
+                        "type": "message",
+                        "message": { "role": "assistant", "content": "ans 0" }
+                    },
+                    "children": [
+                        {
+                            "entry": {
+                                "id": "u1-a",
+                                "parentId": "a0",
+                                "type": "message",
+                                "message": { "role": "user", "content": "branch A" }
+                            },
+                            "children": [
+                                {
+                                    "entry": {
+                                        "id": "a1-a",
+                                        "parentId": "u1-a",
+                                        "type": "message",
+                                        "message": { "role": "assistant", "content": "ans A" }
+                                    },
+                                    "children": [
+                                        {
+                                            "entry": {
+                                                "id": "u2-a1",
+                                                "parentId": "a1-a",
+                                                "type": "message",
+                                                "message": { "role": "user", "content": "follow-up A1" }
+                                            },
+                                            "children": []
+                                        },
+                                        {
+                                            "entry": {
+                                                "id": "u2-a2",
+                                                "parentId": "a1-a",
+                                                "type": "message",
+                                                "message": { "role": "user", "content": "follow-up A2" }
+                                            },
+                                            "children": [
+                                                {
+                                                    "entry": {
+                                                        "id": "a2-a2",
+                                                        "parentId": "u2-a2",
+                                                        "type": "message",
+                                                        "message": { "role": "assistant", "content": "ans A2" }
+                                                    },
+                                                    "children": []
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "entry": {
+                                "id": "u1-b",
+                                "parentId": "a0",
+                                "type": "message",
+                                "message": { "role": "user", "content": "branch B" }
+                            },
+                            "children": [
+                                {
+                                    "entry": {
+                                        "id": "a1-b",
+                                        "parentId": "u1-b",
+                                        "type": "message",
+                                        "message": { "role": "assistant", "content": "ans B" }
+                                    },
+                                    "children": []
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        })];
+
+        // Active leaf on branch B -> turn 1 has 2 siblings (index 2 of 2)
+        let branches_b = extract_branch_info(&tree, Some("a1-b"));
+        assert!(!branches_b.contains_key(&0));
+        let b1 = branches_b.get(&1).expect("turn 1 branch meta");
+        assert_eq!(b1.index, 2);
+        assert_eq!(b1.total, 2);
+        assert_eq!(b1.entry_id, "u1-b");
+        assert_eq!(b1.parent_id.as_deref(), Some("a0"));
+        assert_eq!(b1.sibling_leaf_ids, vec!["a2-a2", "a1-b"]);
+
+        // Active leaf on branch A2 -> both turn 1 and turn 2 have branch metadata
+        let branches_a2 = extract_branch_info(&tree, Some("a2-a2"));
+        assert_eq!(branches_a2.get(&1).unwrap().index, 1);
+        assert_eq!(branches_a2.get(&1).unwrap().total, 2);
+        let b2 = branches_a2.get(&2).expect("turn 2 branch meta");
+        assert_eq!(b2.index, 2);
+        assert_eq!(b2.total, 2);
+        assert_eq!(b2.sibling_leaf_ids, vec!["u2-a1", "a2-a2"]);
+
+        // Empty or unknown leaf returns empty map
+        assert!(extract_branch_info(&tree, None).is_empty());
+        assert!(extract_branch_info(&tree, Some("nonexistent")).is_empty());
+    }
+
+    #[test]
+    fn steps_updated_and_compaction_hydration_formatting() {
+        // Steps Bar parser handles valid steps and empty/null clear
+        let steps_json = json!({
+            "v": 1,
+            "steps": [
+                { "title": "分析选区", "status": "done" },
+                { "title": "生成组件", "status": "in_progress" },
+                { "title": "校验排版", "status": "pending" }
+            ]
+        })
+        .to_string();
+        let parsed = parse_steps_status_text(Some(&steps_json)).expect("valid steps");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0]["title"], "分析选区");
+        assert_eq!(parsed[0]["status"], "done");
+        assert_eq!(parsed[1]["status"], "in_progress");
+        assert_eq!(parse_steps_status_text(Some("")), Some(Vec::new()));
+        assert_eq!(parse_steps_status_text(None), Some(Vec::new()));
+        assert_eq!(parse_steps_status_text(Some("not-json")), None);
+
+        // Compaction payload extraction and event formatting
+        let fields = extract_compaction_fields(Some(&json!({
+            "tokensBefore": 92000,
+            "estimatedTokensAfter": 14500,
+            "summary": "已保留核心设计规范与当前任务进度"
+        })));
+        let manual_ev = build_compaction_event(&fields, false);
+        assert_eq!(manual_ev["event"], "compaction_event");
+        assert_eq!(manual_ev["tokensBefore"], 92000);
+        assert_eq!(manual_ev["estimatedTokensAfter"], 14500);
+        assert_eq!(manual_ev["summary"], "已保留核心设计规范与当前任务进度");
+        assert_eq!(manual_ev["auto"], false);
+
+        let auto_ev = build_compaction_event(&fields, true);
+        assert_eq!(auto_ev["auto"], true);
+
+        // Hydration includes both branches and compaction markers from get_tree
+        let mut state = ChatState::default();
+        let raw_messages = vec![
+            json!({ "role": "user", "content": "第一轮" }),
+            json!({ "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": "回答一" }] }),
+            json!({ "role": "user", "content": "第二轮" }),
+            json!({ "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": "回答二" }] }),
+        ];
+        let tree_snap = SessionTreeSnapshot {
+            leaf_id: Some("a1".into()),
+            tree: vec![json!({
+                "entry": { "id": "u0", "parentId": null, "type": "message", "message": { "role": "user", "content": "第一轮" } },
+                "children": [{
+                    "entry": { "id": "a0", "parentId": "u0", "type": "message", "message": { "role": "assistant", "content": "回答一" } },
+                    "children": [{
+                        "entry": { "id": "c1", "parentId": "a0", "type": "compaction", "tokensBefore": 80000, "estimatedTokensAfter": 12000, "summary": "压缩摘要" },
+                        "children": [
+                            {
+                                "entry": { "id": "u1-old", "parentId": "c1", "type": "message", "message": { "role": "user", "content": "旧第二轮" } },
+                                "children": []
+                            },
+                            {
+                                "entry": { "id": "u1", "parentId": "c1", "type": "message", "message": { "role": "user", "content": "第二轮" } },
+                                "children": [{
+                                    "entry": { "id": "a1", "parentId": "u1", "type": "message", "message": { "role": "assistant", "content": "回答二" } },
+                                    "children": []
+                                }]
+                            }
+                        ]
+                    }]
+                }]
+            })],
+        };
+        let hydrated = build_hydrated_event_with_tree(&mut state, &raw_messages, Some(&tree_snap));
+        let msgs = hydrated["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 5, "compaction divider should be inserted between turn 0 and turn 1");
+        assert_eq!(msgs[2]["role"], "compaction");
+        assert_eq!(msgs[2]["tokensBefore"], 80000);
+        assert_eq!(msgs[2]["estimatedTokensAfter"], 12000);
+        assert_eq!(msgs[2]["summary"], "压缩摘要");
+        assert_eq!(hydrated["branches"]["1"]["index"], 2);
+        assert_eq!(hydrated["branches"]["1"]["total"], 2);
+        assert_eq!(hydrated["branches"]["1"]["siblingLeafIds"], json!(["u1-old", "a1"]));
+    }
+
+    #[test]
+    fn p1_bridge_steps_question_abort_branch_switch_and_compaction() {
+        const FAKE_PI_P1: &str = r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\n');
+const pendingUi = new Map();
+let activeRun = null;
+let leafId = 'a1-b';
+let tree = [
+  {
+    entry: { id: 'u0', parentId: null, type: 'message', message: { role: 'user', content: '第一轮' } },
+    children: [
+      {
+        entry: { id: 'a0', parentId: 'u0', type: 'message', message: { role: 'assistant', content: '回答零' } },
+        children: [
+          {
+            entry: { id: 'u1-a', parentId: 'a0', type: 'message', message: { role: 'user', content: '方案 A' } },
+            children: [
+              {
+                entry: { id: 'a1-a', parentId: 'u1-a', type: 'message', message: { role: 'assistant', content: '结果 A' } },
+                children: [],
+              },
+            ],
+          },
+          {
+            entry: { id: 'u1-b', parentId: 'a0', type: 'message', message: { role: 'user', content: '方案 B' } },
+            children: [
+              {
+                entry: { id: 'a1-b', parentId: 'u1-b', type: 'message', message: { role: 'assistant', content: '结果 B' } },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+];
+function messagesForLeaf(target) {
+  if (target === 'a1-a') {
+    return [
+      { role: 'user', content: '第一轮' },
+      { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '回答零' }] },
+      { role: 'user', content: '方案 A' },
+      { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '结果 A' }] },
+    ];
+  }
+  return [
+    { role: 'user', content: '第一轮' },
+    { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '回答零' }] },
+    { role: 'user', content: '方案 B' },
+    { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '结果 B' }] },
+  ];
+}
+
+rl.on('line', async line => {
+  if (!line.trim()) return;
+  const rec = JSON.parse(line);
+  if (rec.type === 'extension_ui_response' && typeof rec.id === 'string') {
+    const fn = pendingUi.get(rec.id);
+    if (fn) { pendingUi.delete(rec.id); fn(rec); }
+    return;
+  }
+  const id = String(rec.id ?? '');
+  if (rec.type === 'get_state') {
+    send({ id, type: 'response', command: 'get_state', success: true, data: { sessionId: 'sess-p1', isStreaming: Boolean(activeRun) } });
+    return;
+  }
+  if (rec.type === 'get_available_models' || rec.type === 'get_available_thinking_levels' || rec.type === 'get_session_stats') {
+    send({ id, type: 'response', command: rec.type, success: true, data: {} });
+    return;
+  }
+  if (rec.type === 'get_messages') {
+    send({ id, type: 'response', command: 'get_messages', success: true, data: { messages: messagesForLeaf(leafId) } });
+    return;
+  }
+  if (rec.type === 'get_tree') {
+    send({ id, type: 'response', command: 'get_tree', success: true, data: { tree, leafId } });
+    return;
+  }
+  if (rec.type === 'compact') {
+    send({
+      id,
+      type: 'response',
+      command: 'compact',
+      success: true,
+      data: { tokensBefore: 88000, estimatedTokensAfter: 11000, summary: '手动压缩摘要' },
+    });
+    return;
+  }
+  if (rec.type === 'clear_queue') {
+    send({ id, type: 'response', command: 'clear_queue', success: true, data: {} });
+    return;
+  }
+  if (rec.type === 'abort') {
+    if (activeRun) {
+      const fn = activeRun;
+      activeRun = null;
+      fn();
+    }
+    send({ id, type: 'response', command: 'abort', success: true });
+    return;
+  }
+  if (rec.type === 'prompt') {
+    const msg = String(rec.message ?? '');
+    if (msg.startsWith('/pigma-nav-tree ')) {
+      const arg = JSON.parse(msg.slice('/pigma-nav-tree '.length));
+      leafId = arg.targetId;
+      send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'handled' } });
+      send({
+        type: 'extension_ui_request',
+        method: 'setStatus',
+        statusKey: 'pigma-nav-tree',
+        statusText: JSON.stringify({ requestId: arg.requestId, ok: true, cancelled: false, leafId }),
+      });
+      return;
+    }
+    send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+    send({ type: 'message_start', message: { role: 'assistant' } });
+    if (msg === '[steps-and-ask]') {
+      send({
+        type: 'extension_ui_request',
+        method: 'setStatus',
+        statusKey: 'pigma-steps',
+        statusText: JSON.stringify({ v: 1, steps: [{ title: '第一步', status: 'in_progress' }] }),
+      });
+      const uiId = 'dlg-' + id;
+      const resp = await new Promise(resolve => {
+        pendingUi.set(uiId, resolve);
+        send({
+          type: 'extension_ui_request',
+          id: uiId,
+          method: 'input',
+          title: 'pigma:ask:1',
+          placeholder: JSON.stringify({ kind: 'ask_question', questions: [{ question: '选风格', options: ['极简', '拟物'] }] }),
+        });
+      });
+      const reply = resp && resp.cancelled ? 'cancelled' : String(resp && resp.value);
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ask-result:' + reply }] } });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+    if (msg === '[ask-then-abort]') {
+      const uiId = 'dlg-abort-' + id;
+      let aborted = false;
+      const resp = await new Promise(resolve => {
+        activeRun = () => { aborted = true; };
+        pendingUi.set(uiId, resolve);
+        send({
+          type: 'extension_ui_request',
+          id: uiId,
+          method: 'input',
+          title: 'pigma:ask:1',
+          placeholder: JSON.stringify({ kind: 'confirm_destructive', summary: '删除页面' }),
+        });
+      });
+      activeRun = null;
+      const cancelled = Boolean(resp && resp.cancelled);
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'abort-cancelled:' + cancelled + ':' + aborted }] } });
+      send({ type: 'agent_settled', aborted: true });
+      return;
+    }
+    if (msg === '[auto-compact]') {
+      send({
+        type: 'auto_compaction_end',
+        aborted: false,
+        result: { tokensBefore: 95000, estimatedTokensAfter: 16000, summary: '自动压缩摘要' },
+      });
+      send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'done' }] } });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] } });
+    send({ type: 'agent_settled', aborted: false });
+    return;
+  }
+  send({ id, type: 'response', command: rec.type, success: true, data: {} });
+});
+"#;
+
+        struct P1Transport {
+            launch: PiLaunch,
+            events: Mutex<Vec<Value>>,
+        }
+        impl PanelTransport for P1Transport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-p1-bridge-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-p1.mjs");
+        std::fs::write(&script, FAKE_PI_P1).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let transport = Arc::new(P1Transport {
+            launch,
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for event; seen={:?}", transport.events.lock().unwrap());
+        };
+
+        // 1. Steps Bar + Question Card answer flow
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("p1-1".into()),
+            text: Some("[steps-and-ask]".into()),
+            ..Envelope::default()
+        });
+        let steps_ev = wait_event(&|e| e["event"] == "steps_updated");
+        assert_eq!(steps_ev["steps"][0]["title"], "第一步");
+        assert_eq!(steps_ev["steps"][0]["status"], "in_progress");
+
+        let q_ev = wait_event(&|e| e["event"] == "question_prompt");
+        let dialog_id = q_ev["dialogId"].as_str().unwrap().to_string();
+        assert_eq!(q_ev["payload"]["kind"], "ask_question");
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("answer_question".into()),
+            dialog_id: Some(dialog_id.clone()),
+            value: Some(r#"{"answers":["极简"]}"#.into()),
+            cancelled: Some(false),
+            ..Envelope::default()
+        });
+        let ans_ev = wait_event(&|e| e["event"] == "question_answered" && e["dialogId"] == dialog_id);
+        assert_eq!(ans_ev["ok"], true);
+        assert_eq!(ans_ev["cancelled"], false);
+
+        let end1 = wait_event(&|e| e["event"] == "assistant_end");
+        assert!(end1["text"].as_str().unwrap().contains(r#"ask-result:{"answers":["极简"]}"#));
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        // 2. Abort auto-cancels pending Question Card dialog
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("p1-2".into()),
+            text: Some("[ask-then-abort]".into()),
+            ..Envelope::default()
+        });
+        let q_abort = wait_event(&|e| e["event"] == "question_prompt");
+        let abort_dlg_id = q_abort["dialogId"].as_str().unwrap().to_string();
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("abort".into()),
+            request_id: Some("abort-1".into()),
+            ..Envelope::default()
+        });
+        let auto_cancelled = wait_event(&|e| e["event"] == "question_answered" && e["dialogId"] == abort_dlg_id);
+        assert_eq!(auto_cancelled["ok"], true);
+        assert_eq!(auto_cancelled["cancelled"], true);
+        wait_event(&|e| e["event"] == "abort_result" && e["requestId"] == "abort-1");
+
+        // 3. Single-file Session Tree switch_branch re-hydrates with updated branches
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("switch_branch".into()),
+            request_id: Some("sw-1".into()),
+            target_leaf_id: Some("a1-a".into()),
+            ..Envelope::default()
+        });
+        let hyd = wait_event(&|e| e["event"] == "session_hydrated");
+        assert_eq!(hyd["messages"][2]["text"], "方案 A");
+        assert_eq!(hyd["branches"]["1"]["index"], 1);
+        assert_eq!(hyd["branches"]["1"]["total"], 2);
+        let sw_res = wait_event(&|e| e["event"] == "switch_branch_result" && e["requestId"] == "sw-1");
+        assert_eq!(sw_res["ok"], true);
+
+        // 4. Manual compact emits enriched compact_result and compaction_event(auto: false)
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("compact".into()),
+            request_id: Some("cmp-1".into()),
+            ..Envelope::default()
+        });
+        let cmp_res = wait_event(&|e| e["event"] == "compact_result" && e["requestId"] == "cmp-1");
+        assert_eq!(cmp_res["ok"], true);
+        assert_eq!(cmp_res["tokensBefore"], 88000);
+        assert_eq!(cmp_res["estimatedTokensAfter"], 11000);
+        assert_eq!(cmp_res["summary"], "手动压缩摘要");
+        let cmp_ev = wait_event(&|e| e["event"] == "compaction_event" && e["auto"] == false);
+        assert_eq!(cmp_ev["tokensBefore"], 88000);
+
+        // 5. auto_compaction_end emits compaction_event(auto: true)
+        transport.events.lock().unwrap().clear();
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("send".into()),
+            request_id: Some("p1-auto-cmp".into()),
+            text: Some("[auto-compact]".into()),
+            ..Envelope::default()
+        });
+        let auto_ev = wait_event(&|e| e["event"] == "compaction_event" && e["auto"] == true);
+        assert_eq!(auto_ev["tokensBefore"], 95000);
+        assert_eq!(auto_ev["estimatedTokensAfter"], 16000);
+        assert_eq!(auto_ev["summary"], "自动压缩摘要");
+        wait_event(&|e| e["event"] == "agent_settled");
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -18,6 +18,9 @@ const STDERR_TAIL_LIMIT: usize = 12;
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const USAGE_BRIDGE_JS: &str = include_str!("../../dist/pi-panel/usage-bridge.js");
 pub const USAGE_STATUS_KEY: &str = "ligma-companion-usage";
+pub const STEPS_STATUS_KEY: &str = "pigma-steps";
+pub const NAV_TREE_STATUS_KEY: &str = "pigma-nav-tree";
+pub const ASK_DIALOG: &str = "pigma:ask:1";
 const MAX_USAGE_STATUS_BYTES: usize = 256 * 1024;
 const LAST_SESSION_MARKER: &str = "last-session.txt";
 const MAX_SCAN_LINE_BYTES: usize = 2 * 1024 * 1024;
@@ -68,6 +71,13 @@ pub struct ForkMessage {
 pub struct ForkOutcome {
     pub text: String,
     pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionTreeSnapshot {
+    pub tree: Vec<Value>,
+    #[serde(rename = "leafId")]
+    pub leaf_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -410,11 +420,27 @@ pub fn parse_session_stats(data: Option<&Value>) -> SessionStatsSnapshot {
     }
 }
 
+pub fn parse_session_tree(data: Option<&Value>) -> SessionTreeSnapshot {
+    let Some(obj) = data.and_then(Value::as_object) else {
+        return SessionTreeSnapshot::default();
+    };
+    let tree = obj
+        .get("tree")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let leaf_id = read_nonempty_str(obj, "leafId");
+    SessionTreeSnapshot { tree, leaf_id }
+}
+
 pub type PrivateUiJob = Box<dyn FnOnce() -> String + Send>;
 
 pub trait PiEventHandler: Send + Sync + 'static {
     fn private_ui_job(&self, _record: &Value) -> Option<PrivateUiJob> {
         None
+    }
+    fn handles_interactive_ui(&self, _record: &Value) -> bool {
+        false
     }
     fn on_event(&self, record: Value);
     fn on_exit(&self, message: String);
@@ -1746,6 +1772,45 @@ impl PiRpcClient {
             .unwrap_or_default())
     }
 
+    pub fn get_tree(&self, timeout: Duration) -> Result<SessionTreeSnapshot, String> {
+        let result = self.request("get_tree", Map::new(), timeout)?;
+        if !result.success {
+            return Err(result
+                .error
+                .unwrap_or_else(|| "读取会话树失败".to_string()));
+        }
+        Ok(parse_session_tree(result.data.as_ref()))
+    }
+
+    pub fn send_extension_ui_response(
+        &self,
+        id: &str,
+        value: Option<String>,
+        cancelled: bool,
+    ) -> Result<(), String> {
+        if !self.is_running() {
+            return Err("Pi 会话尚未启动或已退出".to_string());
+        }
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err("交互对话框 ID 不能为空".to_string());
+        }
+        let payload = if cancelled {
+            json!({
+                "type": "extension_ui_response",
+                "id": trimmed,
+                "cancelled": true,
+            })
+        } else {
+            json!({
+                "type": "extension_ui_response",
+                "id": trimmed,
+                "value": value.unwrap_or_default(),
+            })
+        };
+        self.inner.write_json_line(&payload)
+    }
+
     pub fn get_fork_messages(&self, timeout: Duration) -> Result<Vec<ForkMessage>, String> {
         let result = self.request("get_fork_messages", Map::new(), timeout)?;
         if !result.success {
@@ -1849,6 +1914,10 @@ fn dispatch_record(inner: &Arc<RpcInner>, handler: &dyn PiEventHandler, record: 
                             "type": "extension_ui_response", "id": id, "value": value,
                         }));
                     });
+                    return;
+                }
+                if handler.handles_interactive_ui(&record) {
+                    handler.on_event(record);
                     return;
                 }
                 let cancel = json!({
@@ -2072,6 +2141,29 @@ async function handle(rec) {
     send({ id, type: 'response', command: 'get_messages', success: true, data: { messages } });
     return;
   }
+  if (rec.type === 'get_tree') {
+    send({
+      id,
+      type: 'response',
+      command: 'get_tree',
+      success: true,
+      data: {
+        leafId: 'entry-a1',
+        tree: [
+          {
+            entry: { id: 'entry-u1', parentId: null, type: 'message', message: { role: 'user', content: '初始问题' } },
+            children: [
+              {
+                entry: { id: 'entry-a1', parentId: 'entry-u1', type: 'message', message: { role: 'assistant', content: '初始回答' } },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    return;
+  }
   if (rec.type === 'steer') {
     const msg = String(rec.message ?? '');
     const imgs = Array.isArray(rec.images) ? rec.images : [];
@@ -2138,6 +2230,7 @@ async function handle(rec) {
       return;
     }
     let cancelled = false;
+    let askReply = '';
     if (msg.includes('[ui-confirm]')) {
       const uiId = 'ui-' + id;
       const wait = new Promise(resolve => {
@@ -2148,9 +2241,31 @@ async function handle(rec) {
       const r = await wait;
       cancelled = Boolean(r && r.cancelled === true);
     }
+    if (msg.includes('[ui-ask]')) {
+      const uiId = 'ask-' + id;
+      const wait = new Promise(resolve => {
+        const t = setTimeout(() => { pendingUi.delete(uiId); resolve(null); }, 4000);
+        pendingUi.set(uiId, r => { clearTimeout(t); resolve(r); });
+      });
+      send({
+        type: 'extension_ui_request',
+        id: uiId,
+        method: 'input',
+        title: 'pigma:ask:1',
+        placeholder: JSON.stringify({ kind: 'ask_question', questions: [{ question: '色板？', options: ['亮色', '暗色'] }] }),
+      });
+      const r = await wait;
+      if (r && r.cancelled === true) {
+        askReply = ' · ask=cancelled';
+      } else if (r && typeof r.value === 'string') {
+        askReply = ' · ask=' + r.value;
+      } else {
+        askReply = ' · ask=timeout';
+      }
+    }
     const imgInfo = imgs.length ? `图片 ${imgs.length} 张 (${imgs[0].mimeType}, ${imgs[0].data.length} b64)` : '无图片';
     const d1 = `流式首段：${msg}\u2028`;
-    const d2 = `次段：${imgInfo}${cancelled ? ' · 已自动取消弹窗' : ''} [model=${currentModel.provider}/${currentModel.id}, thinking=${currentThinking}]`;
+    const d2 = `次段：${imgInfo}${cancelled ? ' · 已自动取消弹窗' : ''}${askReply} [model=${currentModel.provider}/${currentModel.id}, thinking=${currentThinking}]`;
     send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: d1 } });
     send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: d2 } });
     send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: d1 + d2 }] } });
@@ -3457,5 +3572,143 @@ async function handle(rec) {
         assert!(scanned.iter().any(|s| s.id == "utf8" && s.message_count == 1));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rpc_client_get_tree_parses_nodes_and_leaf_id() {
+        let dir = temp_dir("get-tree");
+        let script = write_fake_pi(&dir);
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let (handler, _settled_rx, _exit_rx) = RecordingHandler::new();
+        let client = PiRpcClient::start(&launch, handler).unwrap();
+        let snapshot = client.get_tree(Duration::from_secs(10)).unwrap();
+        assert_eq!(snapshot.leaf_id.as_deref(), Some("entry-a1"));
+        assert_eq!(snapshot.tree.len(), 1);
+        assert_eq!(snapshot.tree[0]["entry"]["id"], "entry-u1");
+        assert_eq!(snapshot.tree[0]["children"][0]["entry"]["id"], "entry-a1");
+
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rpc_client_interactive_ask_passthrough_and_ui_response() {
+        struct AskHandler {
+            events: Mutex<Vec<Value>>,
+            ask_tx: Mutex<Option<mpsc::Sender<Value>>>,
+            settled_tx: Mutex<Option<mpsc::Sender<bool>>>,
+        }
+
+        impl PiEventHandler for AskHandler {
+            fn handles_interactive_ui(&self, record: &Value) -> bool {
+                record.get("method").and_then(Value::as_str) == Some("input")
+                    && record.get("title").and_then(Value::as_str) == Some(ASK_DIALOG)
+            }
+
+            fn on_event(&self, record: Value) {
+                if record.get("type").and_then(Value::as_str) == Some("extension_ui_request")
+                    && record.get("title").and_then(Value::as_str) == Some(ASK_DIALOG)
+                {
+                    if let Some(tx) = self.ask_tx.lock().unwrap().as_ref() {
+                        let _ = tx.send(record.clone());
+                    }
+                }
+                if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
+                    let aborted = record
+                        .get("aborted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(tx) = self.settled_tx.lock().unwrap().as_ref() {
+                        let _ = tx.send(aborted);
+                    }
+                }
+                self.events.lock().unwrap().push(record);
+            }
+
+            fn on_exit(&self, _message: String) {}
+        }
+
+        let dir = temp_dir("ask-ui");
+        let script = write_fake_pi(&dir);
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let (ask_tx, ask_rx) = mpsc::channel();
+        let (settled_tx, settled_rx) = mpsc::channel();
+        let handler = Arc::new(AskHandler {
+            events: Mutex::new(Vec::new()),
+            ask_tx: Mutex::new(Some(ask_tx)),
+            settled_tx: Mutex::new(Some(settled_tx)),
+        });
+
+        let client = PiRpcClient::start(&launch, handler.clone()).unwrap();
+
+        // 1. Answer with structured value
+        client
+            .send_prompt("需要澄清 [ui-ask]", &[], Duration::from_secs(10))
+            .unwrap();
+        let ask_req = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let dialog_id = ask_req["id"].as_str().unwrap().to_string();
+        assert_eq!(ask_req["title"], ASK_DIALOG);
+        client
+            .send_extension_ui_response(
+                &dialog_id,
+                Some(r#"{"answers":["亮色"]}"#.to_string()),
+                false,
+            )
+            .unwrap();
+        assert!(!settled_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+
+        let deltas1: String = handler
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.get("type").and_then(Value::as_str) == Some("message_update"))
+            .filter_map(|e| e.get("assistantMessageEvent"))
+            .filter(|u| u.get("type").and_then(Value::as_str) == Some("text_delta"))
+            .filter_map(|u| u.get("delta").and_then(Value::as_str))
+            .collect();
+        assert!(
+            deltas1.contains(r#"ask={"answers":["亮色"]}"#),
+            "deltas1={deltas1}"
+        );
+
+        // 2. Cancel dialog explicitly
+        handler.events.lock().unwrap().clear();
+        client
+            .send_prompt("取消测试 [ui-ask]", &[], Duration::from_secs(10))
+            .unwrap();
+        let ask_req2 = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let dialog_id2 = ask_req2["id"].as_str().unwrap().to_string();
+        client
+            .send_extension_ui_response(&dialog_id2, None, true)
+            .unwrap();
+        assert!(!settled_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+
+        let deltas2: String = handler
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.get("type").and_then(Value::as_str) == Some("message_update"))
+            .filter_map(|e| e.get("assistantMessageEvent"))
+            .filter(|u| u.get("type").and_then(Value::as_str) == Some("text_delta"))
+            .filter_map(|u| u.get("delta").and_then(Value::as_str))
+            .collect();
+        assert!(deltas2.contains("ask=cancelled"), "deltas2={deltas2}");
+
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
