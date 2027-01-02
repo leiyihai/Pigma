@@ -855,70 +855,6 @@ main {
   line-height: 1;
 }
 
-/* Real-time streaming focus line above active assistant reply */
-.aui-focus-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 2px 0;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-
-.aui-focus-dot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--brand);
-  animation: aui-focus-pulse 1.5s ease-in-out infinite;
-}
-
-.aui-focus-text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-
-.aui-focus-timer {
-  flex-shrink: 0;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-
-@keyframes aui-focus-pulse {
-  0%, 100% {
-    opacity: 0.45;
-    transform: scale(0.88);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.08);
-  }
-}
-
-.aui-message-error {
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--error);
-  background: var(--error-bg);
-  color: var(--error);
-  font-size: 12px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-.aui-message-aborted {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
 /* Message-level action bars (iconized copy / regenerate / fork / edit) */
 .aui-user-footer {
   display: flex;
@@ -1066,53 +1002,6 @@ main {
 .aui-user-edit-cancel:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-/* Collapsible reasoning & tool process (default closed, single-line summary) */
-.aui-reasoning-group,
-.aui-tool-group {
-  min-width: 0;
-  max-width: 100%;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.aui-reasoning-details,
-.aui-tool-details {
-  min-width: 0;
-  max-width: 100%;
-  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
-  overflow: hidden;
-}
-
-.aui-reasoning-summary,
-.aui-tool-summary {
-  display: block;
-  padding: 4px 8px;
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-secondary);
-  line-height: 1.4;
-}
-.aui-reasoning-summary:hover,
-.aui-tool-summary:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.aui-reasoning-body {
-  padding: 6px 8px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 180px;
-  overflow-y: auto;
-  line-height: 1.45;
 }
 
 .aui-tool-list {
@@ -2775,7 +2664,6 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .aui-focus-dot,
   .pi-gen-placeholder-shimmer,
   .pi-image-card {
     animation: none;
@@ -3007,228 +2895,298 @@ button {
   cursor: not-allowed;
 }
 
-/* Steps Bar (composer) & collapsed assistant steps summary badge — Figma UI3 native */
-.pi-steps-bar {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--pi-border, var(--border));
-  border-radius: 8px;
-  background: var(--bg-secondary);
+/* Per-turn execution disclosure */
+.aui-execution {
+  container-type: inline-size;
   min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
-.pi-steps-header {
-  width: 100%;
+.aui-execution-summary,
+.aui-execution-more,
+.aui-execution-records > summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border: none;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
   background: transparent;
-  color: var(--text);
+  color: inherit;
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.35;
   text-align: left;
+  user-select: none;
   cursor: pointer;
 }
-.pi-steps-header:hover {
-  background: var(--hover);
+.aui-execution-summary {
+  width: fit-content;
+  min-height: 26px;
 }
-.pi-steps-header:focus-visible {
+.aui-execution-summary:not(:disabled):hover,
+.aui-execution-more:hover,
+.aui-execution-records > summary:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.aui-execution-summary:focus-visible,
+.aui-execution-more:focus-visible,
+.aui-execution-records > summary:focus-visible {
   outline: 2px solid var(--brand);
-  outline-offset: -2px;
+  outline-offset: -1px;
+}
+.aui-execution-summary:disabled {
+  cursor: default;
 }
 
-.pi-steps-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+.aui-execution-leading {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+.aui-execution-leading::before {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 0 1.4px 1.4px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.aui-execution[data-live="true"] .aui-execution-leading::before {
+  width: 10px;
+  height: 10px;
+  border: 1.4px solid var(--border);
+  border-inline-start-color: var(--brand);
+  border-radius: 50%;
+  animation: aui-execution-spin .95s linear infinite;
+}
+.aui-execution[data-warning="true"] .aui-execution-leading::before {
+  content: "!";
   width: 12px;
   height: 12px;
-  color: var(--text-secondary);
-  transition: transform 140ms ease;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: var(--error);
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 10px;
+  text-align: center;
+  transform: none;
+  animation: none;
 }
-.pi-steps-header[aria-expanded="true"] .pi-steps-chevron {
-  transform: rotate(90deg);
+.aui-execution[data-phase="aborted"][data-warning="false"] .aui-execution-leading::before {
+  width: 8px;
+  height: 8px;
+  border: 0;
+  border-radius: 2px;
+  background: currentColor;
+  transform: none;
 }
-.pi-steps-chevron-svg {
-  display: block;
-}
-
-.pi-steps-header-text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pi-steps-title-label {
-  font-weight: 600;
-  color: var(--text);
-}
-
-.pi-steps-counter {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.pi-steps-active-label {
-  color: var(--text-secondary);
-  font-weight: 450;
-}
-
-.pi-steps-progress-track {
-  width: 100%;
-  height: 2px;
-  background: color-mix(in srgb, var(--border) 65%, transparent);
-  overflow: hidden;
-}
-
-.pi-steps-progress-fill {
-  height: 100%;
-  width: 0%;
-  background: var(--brand, #0d99ff);
-  transition: width 180ms ease;
-}
-
-.pi-steps-list {
-  margin: 0;
-  padding: 4px 10px 6px;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  max-height: 168px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
-}
-
-.pi-step-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 24px;
-  font-size: 12px;
-  font-weight: 450;
-  line-height: 1.35;
-  color: var(--text-secondary);
-}
-.pi-step-item[data-status="in_progress"] {
-  color: var(--text);
-  font-weight: 500;
-}
-.pi-step-item[data-status="in_progress"] .pi-step-icon {
-  color: var(--brand, #0d99ff);
-}
-.pi-step-item[data-status="in_progress"] .pi-step-svg {
-  animation: pi-step-spin 1s linear infinite;
-}
-.pi-step-item[data-status="done"] {
-  color: var(--text-secondary);
-}
-.pi-step-item[data-status="done"] .pi-step-icon {
-  color: var(--brand, #0d99ff);
-}
-.pi-step-item[data-status="pending"] {
-  color: var(--text-tertiary);
-}
-.pi-step-item[data-status="skipped"] {
-  color: var(--text-tertiary);
-  text-decoration: line-through;
-}
-.pi-step-item[data-status="failed"] {
-  color: var(--error, #f24822);
-}
-
-@keyframes pi-step-spin {
-  from { transform: rotate(0deg); }
+@keyframes aui-execution-spin {
   to { transform: rotate(360deg); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pi-step-item[data-status="in_progress"] .pi-step-svg {
-    animation: none;
-  }
-  .pi-steps-chevron,
-  .pi-steps-progress-fill {
-    transition: none;
-  }
-}
-
-.pi-step-icon {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.pi-step-svg {
-  display: block;
-}
-
-.pi-step-title {
+.aui-execution-title {
   min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-
-.aui-assistant-steps {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.aui-steps-summary-badge {
-  display: inline-block;
-  max-width: 100%;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: 999px;
-  background: var(--bg-secondary);
   overflow: hidden;
-  font-size: 11px;
-}
-.aui-steps-summary-badge[open] {
-  display: block;
-  border-radius: 8px;
-}
-
-.aui-steps-summary-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  cursor: pointer;
-  user-select: none;
-  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.35;
-  list-style: none;
 }
-.aui-steps-summary-toggle::-webkit-details-marker {
-  display: none;
-}
-.aui-steps-summary-badge[open] .aui-steps-summary-toggle {
-  display: flex;
-  width: 100%;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-}
-.aui-steps-summary-toggle:hover {
-  background: var(--hover);
+.aui-execution[data-live="true"] .aui-execution-title {
   color: var(--text);
 }
-.aui-steps-badge-icon {
-  display: block;
-  flex-shrink: 0;
-  color: var(--brand, #0d99ff);
+.aui-execution-counter,
+.aui-execution-warning,
+.aui-execution-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aui-execution-counter::before,
+.aui-execution-warning::before,
+.aui-execution-time::before {
+  content: "·";
+  margin-inline-end: 5px;
+  color: var(--text-secondary);
+}
+.aui-execution-warning {
+  color: var(--error);
+}
+.aui-execution-chevron {
+  width: 11px;
+  height: 14px;
+  flex: 0 0 11px;
+  display: grid;
+  place-items: center;
+}
+.aui-execution-chevron::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.25px 1.25px 0;
+  transform: translateX(-1px) rotate(-45deg);
+  transition: transform 160ms ease;
+}
+.aui-execution-summary[aria-expanded="true"] .aui-execution-chevron::before {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.aui-execution-body {
+  padding: 2px 0 3px 15px;
+  animation: aui-execution-enter 160ms ease-out;
+}
+@keyframes aui-execution-enter {
+  from { opacity: .55; }
+  to { opacity: 1; }
+}
+.aui-execution-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0 2px 0 0;
+  max-height: min(216px, 36vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  list-style: none;
+}
+.aui-execution-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 0;
+}
+.aui-execution-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: 20px auto -2px 6.5px;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+.aui-execution-step-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.aui-execution-step-meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.aui-execution-step-icon {
+  display: flex;
+  align-items: center;
+  flex: 0 0 14px;
+  min-height: 17px;
+}
+.aui-execution-row[data-status="in_progress"] {
+  color: var(--text);
+}
+.aui-execution-row[data-status="in_progress"] .aui-execution-step-icon {
+  color: var(--brand);
+  animation: aui-execution-spin .95s linear infinite;
+}
+.aui-execution-row[data-status="failed"] .aui-execution-step-icon,
+.aui-execution-row[data-status="failed"] .aui-execution-step-meta {
+  color: var(--error);
+}
+
+.aui-execution-more,
+.aui-execution-records > summary {
+  min-height: 23px;
+  font-size: 11px;
+}
+.aui-execution-more {
+  margin-top: 2px;
+}
+.aui-execution-records {
+  margin-top: 2px;
+}
+.aui-execution-records > summary {
+  width: fit-content;
+  list-style: none;
+}
+.aui-execution-records > summary::-webkit-details-marker {
+  display: none;
+}
+.aui-execution-records > summary::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+.aui-execution-records[open] > summary::before {
+  transform: rotate(45deg);
+}
+.aui-execution-reasoning > pre {
+  margin: 4px 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border);
+  font: inherit;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 132px;
+  overflow-y: auto;
+}
+.aui-execution-error-detail,
+.aui-execution-feedback {
+  color: var(--error);
+}
+.aui-execution-feedback {
+  margin: 1px 0 2px 6px;
+  font-size: 11px;
+}
+.aui-execution :is(.aui-tool-list, .aui-tool-args, .aui-tool-detail) {
+  font-size: 11px;
+}
+
+@container (max-width: 260px) {
+  .aui-execution-time {
+    display: none;
+  }
+}
+@container (max-width: 190px) {
+  .aui-execution[data-warning="true"] .aui-execution-counter,
+  .aui-execution[data-live="false"] .aui-execution-counter,
+  .aui-execution[data-phase="finished"][data-warning="true"] .aui-execution-title,
+  .aui-execution[data-phase="finished"][data-warning="true"] .aui-execution-warning::before {
+    display: none;
+  }
+  .aui-execution-summary {
+    gap: 4px;
+  }
+  .aui-execution-row {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    column-gap: 6px;
+    row-gap: 1px;
+  }
+  .aui-execution-step-meta {
+    grid-column: 2;
+    overflow-wrap: anywhere;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aui-execution-leading::before,
+  .aui-execution-step-icon,
+  .aui-execution-body {
+    animation: none !important;
+  }
+  .aui-execution-chevron::before {
+    transition: none;
+  }
 }
 
 /* Inline Question Card & destructive confirm gate */
@@ -3403,19 +3361,6 @@ button {
   line-height: 1.4;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
-}
-
-/* Tool Group two-level semantic disclosure */
-.aui-tool-group-badge {
-  flex-shrink: 0;
-  padding: 0 5px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  background: color-mix(in srgb, var(--bg) 70%, transparent);
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 550;
-  line-height: 1.45;
 }
 
 .aui-tool-detail-toggle {

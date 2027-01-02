@@ -1,6 +1,7 @@
 // Connects the isolated Pi panel UI (assistant-ui ThreadViewport + #94 draft composer + #99 status bar)
 // to the native WebView2 host bridge (`channel: "pi-chat"`).
 
+import { normalizeSteps } from './execution-timeline.js';
 import { ContextMenu, ImageCardController } from './image-card.js';
 import { MentionMenu } from './mention-menu.js';
 import { SessionBar } from './session-bar.js';
@@ -307,95 +308,6 @@ function fileToBase64(file) {
   });
 }
 
-function normalizeSteps(rawSteps) {
-  if (!Array.isArray(rawSteps)) return [];
-  const validStatuses = new Set(['pending', 'in_progress', 'done', 'skipped', 'failed']);
-  const out = [];
-  for (const item of rawSteps) {
-    if (!item || typeof item !== 'object') continue;
-    const title = String(item.title ?? '').trim();
-    if (!title) continue;
-    const status = validStatuses.has(item.status) ? item.status : 'pending';
-    out.push({ title, status });
-  }
-  return out;
-}
-
-function createStepChevronIcon(doc) {
-  const svg = svgEl(doc, 'svg', {
-    class: 'pi-steps-chevron-svg',
-    width: 12,
-    height: 12,
-    viewBox: '0 0 12 12',
-    fill: 'none',
-    'aria-hidden': 'true',
-  });
-  svg.append(svgEl(doc, 'path', {
-    d: 'M4.25 2.75L7.5 6 4.25 9.25',
-    stroke: 'currentColor',
-    'stroke-width': '1.45',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-  }));
-  return svg;
-}
-
-function createStepStatusIcon(doc, status) {
-  const svg = svgEl(doc, 'svg', {
-    class: 'pi-step-svg',
-    width: 14,
-    height: 14,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    'aria-hidden': 'true',
-  });
-  if (status === 'done') {
-    svg.append(
-      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
-      svgEl(doc, 'path', {
-        d: 'M5.6 8.1L7.3 9.8L10.6 6.4',
-        stroke: 'currentColor',
-        'stroke-width': '1.4',
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-      }),
-    );
-  } else if (status === 'in_progress') {
-    svg.append(
-      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-opacity': '0.25', 'stroke-width': '1.6' }),
-      svgEl(doc, 'path', {
-        d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8',
-        stroke: 'currentColor',
-        'stroke-width': '1.6',
-        'stroke-linecap': 'round',
-      }),
-    );
-  } else if (status === 'failed') {
-    svg.append(
-      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
-      svgEl(doc, 'path', {
-        d: 'M6 6l4 4M10 6l-4 4',
-        stroke: 'currentColor',
-        'stroke-width': '1.4',
-        'stroke-linecap': 'round',
-      }),
-    );
-  } else if (status === 'skipped') {
-    svg.append(
-      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
-      svgEl(doc, 'path', {
-        d: 'M5.6 8h4.8',
-        stroke: 'currentColor',
-        'stroke-width': '1.4',
-        'stroke-linecap': 'round',
-      }),
-    );
-  } else {
-    svg.append(svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }));
-  }
-  return svg;
-}
-
 export function mountPiPanel({
   headerRoot = null,
   threadRoot,
@@ -407,7 +319,6 @@ export function mountPiPanel({
   togglePropertiesButton = null,
   collapseButton = null,
   selectionChip = null,
-  stepsBarRoot = null,
   contextWarningRoot = null,
   attachButton = null,
   draftInput,
@@ -430,9 +341,6 @@ export function mountPiPanel({
     || null;
   const resolvedSelectionChip = selectionChip
     || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="selection-chip"]')
-    || null;
-  const resolvedStepsBar = stepsBarRoot
-    || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="steps-bar"]')
     || null;
   const resolvedContextWarning = contextWarningRoot
     || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="context-warning"]')
@@ -474,8 +382,6 @@ export function mountPiPanel({
   let pendingSelectionSnapshot = null;
   let renderedSelectionKey = null;
   let updateSelectionSnapshotButton = null;
-  let currentSteps = [];
-  let stepsExpanded = true;
   let lastContextPercent = 0;
   let contextWarningDismissedSession = null;
   let quoteChips = [];
@@ -921,88 +827,6 @@ export function mountPiPanel({
     resolvedSelectionChip.hidden = false;
   };
 
-  const renderStepsBar = () => {
-    if (!resolvedStepsBar || !doc) return;
-    if (currentSteps.length === 0) {
-      resolvedStepsBar.hidden = true;
-      resolvedStepsBar.replaceChildren();
-      return;
-    }
-
-    const doneCount = currentSteps.filter(s => s.status === 'done').length;
-    const total = currentSteps.length;
-    const activeStep = currentSteps.find(s => s.status === 'in_progress');
-    const progressPct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
-
-    const headerBtn = doc.createElement('button');
-    headerBtn.type = 'button';
-    headerBtn.className = 'pi-steps-header';
-    headerBtn.setAttribute('aria-expanded', String(stepsExpanded));
-
-    const chevronEl = doc.createElement('span');
-    chevronEl.className = 'pi-steps-chevron';
-    chevronEl.setAttribute('aria-hidden', 'true');
-    chevronEl.replaceChildren(createStepChevronIcon(doc));
-
-    const labelEl = doc.createElement('span');
-    labelEl.className = 'pi-steps-header-text';
-    const titlePart = doc.createElement('span');
-    titlePart.className = 'pi-steps-title-label';
-    titlePart.textContent = '步骤进度 ';
-    const countPart = doc.createElement('span');
-    countPart.className = 'pi-steps-counter';
-    countPart.textContent = `${doneCount}/${total}`;
-    labelEl.append(titlePart, countPart);
-    if (activeStep) {
-      const activePart = doc.createElement('span');
-      activePart.className = 'pi-steps-active-label';
-      activePart.textContent = ` · ${activeStep.title}`;
-      labelEl.append(activePart);
-    }
-
-    headerBtn.append(chevronEl, labelEl);
-
-    const progressTrack = doc.createElement('div');
-    progressTrack.className = 'pi-steps-progress-track';
-    progressTrack.setAttribute('aria-hidden', 'true');
-    const progressFill = doc.createElement('div');
-    progressFill.className = 'pi-steps-progress-fill';
-    progressFill.style.width = `${progressPct}%`;
-    progressTrack.append(progressFill);
-
-    const listEl = doc.createElement('ul');
-    listEl.className = 'pi-steps-list';
-    listEl.hidden = !stepsExpanded;
-    for (const step of currentSteps) {
-      const li = doc.createElement('li');
-      li.className = 'pi-step-item';
-      li.dataset.status = step.status;
-      const icon = doc.createElement('span');
-      icon.className = 'pi-step-icon';
-      icon.setAttribute('aria-hidden', 'true');
-      icon.replaceChildren(createStepStatusIcon(doc, step.status));
-      const title = doc.createElement('span');
-      title.className = 'pi-step-title';
-      title.textContent = step.title;
-      li.append(icon, title);
-      listEl.append(li);
-    }
-
-    headerBtn.addEventListener('click', () => {
-      stepsExpanded = !stepsExpanded;
-      headerBtn.setAttribute('aria-expanded', String(stepsExpanded));
-      listEl.hidden = !stepsExpanded;
-    });
-
-    resolvedStepsBar.replaceChildren(headerBtn, progressTrack, listEl);
-    resolvedStepsBar.hidden = false;
-  };
-
-  const clearStepsBar = () => {
-    currentSteps = [];
-    stepsExpanded = true;
-    renderStepsBar();
-  };
 
   const renderContextWarning = () => {
     if (!resolvedContextWarning || !doc) return;
@@ -1251,7 +1075,6 @@ export function mountPiPanel({
     pendingForkEditor = null;
     nextUserTurnIndex = 0;
     currentUserTurnIndex = null;
-    clearStepsBar();
     thread.clear();
     setHasMessages(false);
   };
@@ -2405,7 +2228,6 @@ export function mountPiPanel({
             pendingContinueEdit = null;
             clearPendingImageThread();
             clearQuoteChips();
-            clearStepsBar();
             resetContextWarning();
           }
           draftApi.setStatus(data.ok
@@ -2467,8 +2289,7 @@ export function mountPiPanel({
           renderContextWarning();
           break;
         case 'steps_updated':
-          currentSteps = normalizeSteps(data.steps);
-          renderStepsBar();
+          thread.setExecutionSteps(normalizeSteps(data.steps), Boolean(pendingSend || busy));
           break;
         case 'question_prompt':
           setHasMessages(true);
@@ -2542,7 +2363,7 @@ export function mountPiPanel({
         case 'switch_session_result':
           switching = false;
           if (data.ok && !data.cancelled) {
-            draftApi.setStatus('已切换历史会话。', false);
+            draftApi.setStatus('已切换历史会话', false);
           } else {
             draftApi.setStatus(data.error || '切换会话已取消，当前对话已保留。', !data.cancelled);
           }
@@ -2600,7 +2421,14 @@ export function mountPiPanel({
               } else if (msg.role === 'assistant') {
                 const msgId = msg.messageId;
                 const turnIdx = typeof msg.userTurnIndex === 'number' ? msg.userTurnIndex : hydratedTurnIndex;
-                thread.ensureAssistantMessage(msgId, { userTurnIndex: turnIdx });
+                thread.ensureAssistantMessage(msgId, { userTurnIndex: turnIdx, turnId: msg.turnId, execution: 'history' });
+                thread.finishAssistantMessage(msgId, {
+                  text: msg.text || '',
+                  thinking: msg.thinking || '',
+                  stopReason: msg.stopReason || 'stop',
+                  errorMessage: msg.errorMessage || null,
+                  images: [],
+                });
                 if (msg.turnId !== undefined && msg.turnId !== null) {
                   const key = turnKeyFor(msg.turnId, msgId);
                   const existingSlot = turnResultContainers.get(key);
@@ -2621,13 +2449,6 @@ export function mountPiPanel({
                     });
                   }
                 }
-                thread.finishAssistantMessage(msgId, {
-                  text: msg.text || '',
-                  thinking: msg.thinking || '',
-                  stopReason: msg.stopReason || 'stop',
-                  errorMessage: msg.errorMessage || null,
-                  images: [],
-                });
                 if (Array.isArray(msg.generatedImages) && msg.generatedImages.length > 0) {
                   const key = turnKeyFor(msg.turnId, msgId);
                   const slot = getOrCreateTurnContainer(key, msgId);
@@ -2645,10 +2466,10 @@ export function mountPiPanel({
               }
             }
           } finally {
+            thread.finishHistoricalExecutions();
             thread.endBatch();
           }
           nextUserTurnIndex = userTurnCounter;
-          currentUserTurnIndex = hydratedTurnIndex;
           sessionBar?.updateCurrentSession({
             sessionId: data.sessionId ?? null,
             sessionName: data.sessionName ?? null,
@@ -2747,6 +2568,8 @@ export function mountPiPanel({
               setHasMessages(true);
               const turnIdx = nextUserTurnIndex++;
               currentUserTurnIndex = turnIdx;
+              if (data.disposition !== 'handled') thread.beginExecutionRequest(turnIdx);
+              else thread.discardPendingExecutionSteps();
               userTurnTexts.set(turnIdx, current.text || '');
               if (current.text?.trim()) sentPrompts.push(current.text);
               thread.appendUserMessage({
@@ -2768,8 +2591,9 @@ export function mountPiPanel({
               clearPendingImageThread();
             }
             busy = data.disposition !== 'handled';
-            draftApi.setStatus(busy ? 'Pi 正在回复…' : '已发送', false);
+            draftApi.setStatus(busy ? '就绪' : '已发送', false);
           } else {
+            thread.discardPendingExecutionSteps();
             if (current?.fromQueue && current.queueEntry) {
               messageQueue.unshift(current.queueEntry);
               renderQueue();
@@ -2794,6 +2618,7 @@ export function mountPiPanel({
               setHasMessages(true);
               const turnIdx = nextUserTurnIndex++;
               currentUserTurnIndex = turnIdx;
+              thread.beginExecutionRequest(turnIdx);
               userTurnTexts.set(turnIdx, current.text || '');
               if (current.text?.trim()) sentPrompts.push(current.text);
               thread.appendUserMessage({
@@ -2859,7 +2684,7 @@ export function mountPiPanel({
           busy = true;
           setHasMessages(true);
           const turnIdx = typeof data.userTurnIndex === 'number' ? data.userTurnIndex : currentUserTurnIndex;
-          thread.ensureAssistantMessage(data.messageId, { userTurnIndex: turnIdx });
+          thread.ensureAssistantMessage(data.messageId, { userTurnIndex: turnIdx, turnId: data.turnId, execution: 'live' });
           if (data.turnId !== undefined && data.turnId !== null) {
             messageTurnIds.set(String(data.messageId), data.turnId);
             const key = turnKeyFor(data.turnId, data.messageId);
@@ -2884,6 +2709,7 @@ export function mountPiPanel({
             name: data.name,
             status: '准备执行',
             args: data.arguments,
+            newCall: true,
           });
           break;
         case 'tool_start': {
@@ -2998,9 +2824,6 @@ export function mountPiPanel({
             errorMessage: data.errorMessage,
             images: [],
           });
-          if (data.stopReason === 'error' && data.errorMessage) {
-            draftApi.setStatus(`Pi 错误：${data.errorMessage}`, true);
-          }
           break;
         case 'generated_image': {
           setHasMessages(true);
@@ -3073,10 +2896,7 @@ export function mountPiPanel({
           busy = false;
           sending = false;
           stopping = false;
-          if (currentSteps.length > 0) {
-            thread.attachStepsSummary(thread.lastAssistantId(), currentSteps);
-            clearStepsBar();
-          }
+          currentUserTurnIndex = null;
           thread.settleAll({ aborted: Boolean(data.aborted) });
           if (!data.terminalDialogCancelled) {
             if (data.aborted) {
@@ -3096,7 +2916,7 @@ export function mountPiPanel({
         case 'status':
           draftApi.setStatus(data.text || '', Boolean(data.isError));
           break;
-        case 'process_exited':
+        case 'process_exited': {
           busy = false;
           sending = false;
           steering = false;
@@ -3111,12 +2931,13 @@ export function mountPiPanel({
           pendingSteer = null;
           pendingForkEditor = null;
           pendingContinueEdit = null;
-          clearStepsBar();
+          currentUserTurnIndex = null;
           imageCards.resetInteractionState();
-          thread.settleAll();
-          draftApi.setStatus(data.error || 'Pi 进程已退出。', true);
+          const interruptionShown = thread.settleAll({ interrupted: true, error: data.error });
+          draftApi.setStatus(interruptionShown ? '' : 'Pi 进程已退出', !interruptionShown);
           updateControls();
           break;
+        }
       }
     });
     const requestSelection = () => {
@@ -3154,7 +2975,6 @@ function init() {
     togglePropertiesButton: document.querySelector('[data-role="toggle-properties"]'),
     collapseButton: document.querySelector('[data-role="collapse-panel"]') || document.querySelector('button[aria-label="收起 Pi 面板"]'),
     selectionChip: document.querySelector('[data-role="selection-chip"]'),
-    stepsBarRoot: document.querySelector('[data-role="steps-bar"]'),
     contextWarningRoot: document.querySelector('[data-role="context-warning"]'),
     attachButton: document.querySelector('[data-role="attach-btn"]'),
     draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),

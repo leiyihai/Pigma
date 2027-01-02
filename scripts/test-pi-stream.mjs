@@ -370,72 +370,70 @@ test('formatToolLabel and parseAspectRatio handle known tools and clamped dimens
   }
 });
 
-test('focus line tracks active Chinese action summary with elapsed timer and hides on finish', async () => {
+test('the execution summary follows the active action and stops its timer only at turn settlement', async () => {
   const env = installDomEnv();
   try {
     const { ThreadViewport } = await import(`../dist/pi-panel/thread.js?t=${Date.now()}-focus`);
     const { root, viewport } = env.createThreadRoot();
     const thread = new ThreadViewport(root);
 
-    thread.ensureAssistantMessage('m1');
-    const focus = viewport.querySelector('.aui-focus-line');
-    assert.ok(focus, 'focus line should render above active assistant reply');
-    assert.equal(focus.hidden, false);
-    assert.match(collectText(focus), /正在思考/);
+    thread.ensureAssistantMessage('m1', { execution: 'live', userTurnIndex: 0 });
+    const summary = viewport.querySelector('.aui-execution-summary');
+    assert.match(collectText(summary), /正在思考/);
+    thread.upsertToolEvent('m1', { id: 't1', name: 'read', status: '运行中' });
+    assert.match(collectText(summary), /查看文件/);
 
     env.advance(3000);
-    assert.match(collectText(focus), /3s/);
-
+    assert.match(collectText(summary), /3 秒/);
     thread.upsertToolEvent('m1', {
-      id: 't1',
-      name: 'read',
-      status: '运行中',
+      id: 't2', name: 'generate_image', status: '运行中',
+      stage: 'generating', stageStatus: 'GPT Image 2 绘制中…',
     });
-    assert.match(collectText(focus), /查看文件/);
+    assert.match(collectText(summary), /GPT Image 2 绘制中/);
 
-    thread.upsertToolEvent('m1', {
-      id: 't2',
-      name: 'generate_image',
-      status: '运行中',
-      stage: 'generating',
-      stageStatus: 'GPT Image 2 绘制中…',
-    });
-    assert.match(collectText(focus), /GPT Image 2 绘制中/);
-
+    thread.upsertToolEvent('m1', { id: 't1', name: 'read', status: '完成' });
+    assert.match(collectText(summary), /GPT Image 2 绘制中/, 'another completion must not clear the running tool');
     thread.finishAssistantMessage('m1', { text: '完成', stopReason: 'stop' });
-    assert.equal(focus.hidden, true);
-    assert.equal(env.intervals.size, 0, 'elapsed timer should stop when message finishes');
+    assert.equal(env.intervals.size, 1);
+    thread.settleAll();
+    assert.equal(env.intervals.size, 0);
+    assert.match(collectText(summary), /执行了 2 次操作.*用时 3 秒/s);
+    assert.match(collectText(viewport.querySelectorAll('.aui-tool-item')[1]), /未完成/);
   } finally {
     env.restore();
   }
 });
 
-test('tool details show Chinese labels and auto-collapse on finish unless user opened them', async () => {
+test('an execution stays expanded only when the user opened it, including across later turns', async () => {
   const env = installDomEnv();
   try {
     const { ThreadViewport } = await import(`../dist/pi-panel/thread.js?t=${Date.now()}-tools`);
     const { root, viewport } = env.createThreadRoot();
     const thread = new ThreadViewport(root);
-
-    thread.ensureAssistantMessage('m1');
+    thread.ensureAssistantMessage('m1', { execution: 'live', userTurnIndex: 0 });
     thread.upsertToolEvent('m1', { id: 't1', name: 'read', status: '运行中' });
-    const details1 = viewport.querySelector('.aui-tool-details');
-    const summary1 = viewport.querySelector('.aui-tool-summary');
-    assert.match(summary1.textContent, /查看文件/);
-    details1.open = true;
+    const summary = viewport.querySelector('.aui-execution-summary');
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
     thread.finishAssistantMessage('m1', { text: 'done', stopReason: 'stop' });
-    assert.equal(details1.open, false, 'tool details should auto-collapse when not explicitly opened by user');
+    thread.settleAll();
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
 
-    thread.ensureAssistantMessage('m2');
+    thread.ensureAssistantMessage('m2', { execution: 'live', userTurnIndex: 1 });
     thread.upsertToolEvent('m2', { id: 't2', name: 'bash', status: '运行中' });
-    const details2 = viewport.querySelectorAll('.aui-tool-details')[1];
-    const summary2 = viewport.querySelectorAll('.aui-tool-summary')[1];
-    assert.match(summary2.textContent, /执行命令/);
+    const summary2 = viewport.querySelectorAll('.aui-execution-summary')[1];
+    assert.match(collectText(summary2), /执行命令/);
     summary2.dispatchEvent({ type: 'click', target: summary2 });
+    const details2 = viewport.querySelectorAll('.aui-tool-details')[1];
     details2.open = true;
-    details2.dispatchEvent({ type: 'toggle', target: details2 });
+    thread.upsertToolEvent('m2', { id: 't2', name: 'bash', status: '完成' });
     thread.finishAssistantMessage('m2', { text: 'done', stopReason: 'stop' });
-    assert.equal(details2.open, true, 'tool details opened by user should stay open after finish');
+    thread.settleAll();
+    assert.equal(summary2.getAttribute('aria-expanded'), 'true');
+    assert.equal(details2.open, true);
+    thread.ensureAssistantMessage('m3', { execution: 'live', userTurnIndex: 2 });
+    thread.settleAll();
+    assert.equal(summary2.getAttribute('aria-expanded'), 'true');
+    assert.equal(viewport.querySelectorAll('.aui-execution')[2].hidden, true, 'ordinary chat leaves no execution summary');
   } finally {
     env.restore();
   }

@@ -7,6 +7,7 @@
 //
 // Zero external dependencies; DOM-only rendering (never uses innerHTML on model output).
 
+import { ExecutionTimeline, isToolPending, mergeToolProgress, readRecordedSteps } from './execution-timeline.js';
 import { normalizeFigmaNodeId, renderSafeMarkdown } from './markdown.js';
 export { renderSafeMarkdown };
 
@@ -461,28 +462,6 @@ function createStepStatusIcon(status) {
   return svg;
 }
 
-function createStepsBadgeIcon() {
-  const svg = svgEl('svg', {
-    class: 'aui-steps-badge-icon',
-    width: 12,
-    height: 12,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    'aria-hidden': 'true',
-  });
-  svg.append(
-    svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.4' }),
-    svgEl('path', {
-      d: 'M5.6 8.1L7.3 9.8L10.6 6.4',
-      stroke: 'currentColor',
-      'stroke-width': '1.45',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-  );
-  return svg;
-}
-
 function formatCompactTokens(tokens) {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
   if (tokens >= 1000) {
@@ -490,16 +469,6 @@ function formatCompactTokens(tokens) {
     return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}k`;
   }
   return String(Math.round(tokens));
-}
-
-function stepStatusSymbol(status) {
-  switch (status) {
-    case 'done': return '✓';
-    case 'in_progress': return '◉';
-    case 'skipped': return '–';
-    case 'failed': return '✕';
-    default: return '○';
-  }
 }
 
 export function formatToolLabel(name) {
@@ -555,8 +524,8 @@ function formatToolFocusAction(name, stageStatus, stage) {
   if (key === 'bash') return '正在执行命令…';
   if (key === 'get_screenshot') return '正在截取画布预览…';
   if (key === 'batch') return '正在批量操作 Figma 画布…';
-  const label = formatToolLabel(name);
-  return `正在${label}…`;
+  const label = TOOL_LABELS.get(key);
+  return label ? `正在${label}…` : '正在执行操作…';
 }
 
 function formatElapsed(ms) {
@@ -717,6 +686,14 @@ export class ThreadViewport {
     this.actionsDisabled = false;
     this.assistantEntries = new Map();
     this.turnAssistants = new Map();
+    this.lastAssistantEntry = null;
+    this.historicalExecution = null;
+    this.executions = new Map();
+    this.toolExecutions = new Map();
+    this.activeExecution = null;
+    this.pendingExecutionSteps = null;
+    this.dirtyExecutions = new Set();
+    this.nextExecutionId = 0;
     this.userEntries = new Set();
     this.questionCards = new Map();
     this.feedbackTimers = new Set();
@@ -1305,6 +1282,8 @@ export class ThreadViewport {
     if (this.batchDepth <= 0) return;
     this.batchDepth -= 1;
     if (this.batchDepth === 0) {
+      for (const execution of this.dirtyExecutions) this.refreshExecution(execution);
+      this.dirtyExecutions.clear();
       this.scrollToBottom(true);
     }
   }
@@ -1377,39 +1356,158 @@ export class ThreadViewport {
     this.scrollToBottom();
   }
 
-  startFocusTimer(entry) {
-    this.stopFocusTimer(entry);
-    entry.focusTimerEl.textContent = formatElapsed(Date.now() - entry.startedAt);
-    entry.focusTimer = setInterval(() => {
-      entry.focusTimerEl.textContent = formatElapsed(Date.now() - entry.startedAt);
-    }, 1000);
+  executionKey(userTurnIndex, turnId) {
+    if (this.hasForkTarget(userTurnIndex)) return `user:${userTurnIndex}`;
+    if (turnId !== null && turnId !== undefined) return `turn:${turnId}`;
+    return null;
   }
 
-  stopFocusTimer(entry) {
-    if (entry?.focusTimer !== null && entry?.focusTimer !== undefined) {
-      clearInterval(entry.focusTimer);
-      entry.focusTimer = null;
+  getExecution(key, historical = false) {
+    let execution = key ? this.executions.get(key) : null;
+    if (!execution) {
+      const id = `pi-execution-${++this.nextExecutionId}`;
+      execution = new ExecutionTimeline(document, {
+        id, historical, createStepIcon: createStepStatusIcon,
+        onToggle: change => {
+          this.pinnedToBottom = false;
+          this.disclosurePaused = true;
+          change();
+          this.updateScrollButton();
+        },
+      });
+      this.executions.set(key ?? id, execution);
+    }
+    return execution;
+  }
+
+  beginExecutionRequest(userTurnIndex) {
+    this.activateExecution(this.getExecution(this.executionKey(userTurnIndex)));
+  }
+
+  activateExecution(execution) {
+    const prior = this.activeExecution;
+    if (prior && prior !== execution && prior.phase === 'running') {
+      prior.suspended = true;
+      this.refreshExecution(prior);
+    }
+    this.activeExecution = execution;
+    execution.suspended = false;
+    if (this.pendingExecutionSteps !== null) {
+      execution.setSteps(this.pendingExecutionSteps);
+      this.pendingExecutionSteps = null;
     }
   }
 
-  setFocusText(entry, text) {
-    if (!entry || entry.article.dataset.streaming !== 'true') return;
-    const next = stripTrailingPeriod(text);
-    if (next) entry.focusTextEl.textContent = next;
+  discardPendingExecutionSteps() {
+    this.pendingExecutionSteps = null;
   }
 
-  hasRunningTools(entry) {
-    for (const tool of entry.tools.values()) {
-      if (tool.status === '准备执行' || tool.status === '运行中') return true;
+  setExecutionSteps(steps, allowPending = false) {
+    const execution = this.activeExecution;
+    if (!execution || execution.phase !== 'running') {
+      if (allowPending) this.pendingExecutionSteps = steps;
+      return;
     }
-    return false;
+    execution.setSteps(steps);
+    this.withViewportAnchor(() => {
+      if (steps.length && execution.latestEntry) this.anchorExecution(execution, execution.latestEntry, true);
+      this.refreshExecution(execution);
+    });
+    this.scrollToBottom();
   }
 
-  collapseToolDetails(entry) {
-    if (!entry?.toolDetails || entry.userOpenedTools || entry.hasToolError) return;
-    entry.suppressToolToggle = true;
-    entry.toolDetails.open = false;
-    entry.suppressToolToggle = false;
+  bindAssistantExecution(entry, { turnId = null, execution: mode } = entry.executionOptions) {
+    const historical = mode === 'history';
+    const key = this.executionKey(entry.userTurnIndex, turnId);
+    const active = historical ? this.historicalExecution
+      : this.activeExecution?.phase === 'running' ? this.activeExecution : null;
+    const execution = entry.execution ?? (key || !active ? this.getExecution(key, historical) : active);
+    entry.execution = execution;
+    execution.latestEntry = entry;
+    if (historical) this.historicalExecution = execution;
+    if (mode === 'live' && execution.phase === 'running' && !execution.suspended) {
+      this.activateExecution(execution);
+      execution.waiting = true;
+      const solid = execution.steps.length > 0 || [...execution.tools.values()].some(tool => !tool.li.hidden);
+      this.anchorExecution(execution, entry, solid);
+      this.refreshExecution(execution);
+    }
+    return execution;
+  }
+
+  anchorExecution(execution, entry, solid) {
+    if (execution.anchor && (execution.solidAnchor || (!solid && execution.anchor === entry))) return;
+    const old = execution.anchor;
+    execution.anchor = entry;
+    execution.solidAnchor = solid;
+    if (old !== entry) {
+      if (old) old.anchoredExecution = null;
+      entry.anchoredExecution = execution;
+      const before = entry.text.trim() ? entry.questionSlot : entry.content;
+      if (entry.article.insertBefore) entry.article.insertBefore(execution.root, before);
+      else entry.article.append(execution.root);
+      if (old) this.syncAssistantVisibility(old);
+    } else if (solid && entry.text.trim()) {
+      entry.article.insertBefore?.(execution.root, entry.questionSlot);
+    }
+  }
+
+  syncAssistantVisibility(entry) {
+    entry.content.hidden = !entry.text.trim();
+    const hasReply = !entry.content.hidden || !entry.imagesWrap.hidden || !entry.resultsSlot.hidden || !entry.questionSlot.hidden;
+    const execution = entry.anchoredExecution;
+    entry.article.hidden = !hasReply && (!execution || execution.root.hidden);
+    const hasRetry = execution && ['failed', 'interrupted', 'aborted'].includes(execution.phase);
+    entry.actionsBar.hidden = (!hasReply && !hasRetry) || entry.isIntermediate || entry.article.dataset.streaming === 'true';
+  }
+
+  refreshExecution(execution) {
+    if (this.batchDepth > 0) {
+      this.dirtyExecutions.add(execution);
+      return;
+    }
+    execution.render();
+    if (execution.anchor) this.syncAssistantVisibility(execution.anchor);
+  }
+
+  withViewportAnchor(change) {
+    if (this.pinnedToBottom || this.batchDepth > 0 || !this.viewport.getBoundingClientRect) return change();
+    const top = this.viewport.getBoundingClientRect().top;
+    const anchor = [...this.viewport.children].find(el => !el.hidden && el.getBoundingClientRect().bottom > top);
+    const before = anchor?.getBoundingClientRect().top;
+    const result = change();
+    if (anchor && !anchor.hidden) this.viewport.scrollTop += anchor.getBoundingClientRect().top - before;
+    return result;
+  }
+
+  finishHistoricalExecutions() {
+    for (const execution of this.executions.values()) {
+      if (execution.historical) this.finishExecution(execution);
+    }
+    this.historicalExecution = null;
+  }
+
+  recordReasoning(entry, execution) {
+    const text = truncateSafeText(entry.thinking, MAX_REASONING_CHARS);
+    if (!text) return;
+    if (!entry.reasoningRecord) {
+      entry.reasoningRecord = document.createElement('pre');
+      entry.reasoningRecord.className = 'aui-execution-thought';
+      execution.reasoning.append(entry.reasoningRecord);
+      execution.hasRecords = true;
+    }
+    entry.reasoningRecord.textContent = text;
+  }
+
+  recordExecutionError(execution, message) {
+    if (!message) return;
+    if (!execution.errorRecord) {
+      execution.errorRecord = document.createElement('pre');
+      execution.errorRecord.className = 'aui-execution-error-detail';
+      execution.reasoning.append(execution.errorRecord);
+      execution.hasRecords = true;
+    }
+    execution.errorRecord.textContent = truncateSafeText(message, MAX_TOOL_DETAIL_CHARS);
   }
 
   createActionButton(action, { title, ariaLabel, icon }) {
@@ -1478,21 +1576,16 @@ export class ThreadViewport {
       item.article.dataset.intermediate = intermediate ? 'true' : 'false';
       if (intermediate) {
         item.actionsBar.hidden = true;
-      } else if (item.article.dataset.streaming === 'false') {
-        item.actionsBar.hidden = false;
+      } else {
+        this.syncAssistantVisibility(item);
       }
     }
   }
 
-  syncLastAssistantFlag() {
-    let last = null;
-    for (const entry of this.assistantEntries.values()) {
-      entry.article.dataset.lastAssistant = 'false';
-      last = entry;
-    }
-    if (last) {
-      last.article.dataset.lastAssistant = 'true';
-    }
+  markLastAssistant(entry) {
+    if (this.lastAssistantEntry) this.lastAssistantEntry.article.dataset.lastAssistant = 'false';
+    this.lastAssistantEntry = entry;
+    entry.article.dataset.lastAssistant = 'true';
   }
 
   hasForkTarget(userTurnIndex) {
@@ -1788,6 +1881,8 @@ export class ThreadViewport {
         }
         this.registerAssistantForTurn(existing);
       }
+      if (options.execution) existing.executionOptions = options;
+      if (options.execution === 'live') this.bindAssistantExecution(existing);
       return existing;
     }
 
@@ -1796,51 +1891,6 @@ export class ThreadViewport {
     article.dataset.messageId = key;
     article.dataset.streaming = 'true';
     article.setAttribute('aria-label', 'Pi 回复');
-
-    const focusLine = document.createElement('div');
-    focusLine.className = 'aui-focus-line';
-    focusLine.setAttribute('role', 'status');
-    focusLine.setAttribute('aria-live', 'polite');
-    const focusDot = document.createElement('span');
-    focusDot.className = 'aui-focus-dot';
-    focusDot.setAttribute('aria-hidden', 'true');
-    const focusTextEl = document.createElement('span');
-    focusTextEl.className = 'aui-focus-text';
-    focusTextEl.textContent = '正在思考…';
-    const focusTimerEl = document.createElement('span');
-    focusTimerEl.className = 'aui-focus-timer';
-    focusTimerEl.textContent = '0s';
-    focusLine.append(focusDot, focusTextEl, focusTimerEl);
-
-    const reasoningGroup = document.createElement('div');
-    reasoningGroup.className = 'aui-reasoning-group';
-    reasoningGroup.hidden = true;
-    const reasoningDetails = document.createElement('details');
-    reasoningDetails.className = 'aui-reasoning-details';
-    const reasoningSummary = document.createElement('summary');
-    reasoningSummary.className = 'aui-reasoning-summary';
-    reasoningSummary.textContent = '思考过程';
-    const reasoningBody = document.createElement('div');
-    reasoningBody.className = 'aui-reasoning-body';
-    reasoningDetails.append(reasoningSummary, reasoningBody);
-    reasoningGroup.append(reasoningDetails);
-
-    const toolGroup = document.createElement('div');
-    toolGroup.className = 'aui-tool-group';
-    toolGroup.hidden = true;
-    const toolDetails = document.createElement('details');
-    toolDetails.className = 'aui-tool-details';
-    const toolSummary = document.createElement('summary');
-    toolSummary.className = 'aui-tool-summary';
-    toolSummary.textContent = '工具过程';
-    const toolList = document.createElement('ul');
-    toolList.className = 'aui-tool-list';
-    toolDetails.append(toolSummary, toolList);
-    toolGroup.append(toolDetails);
-
-    const stepsSlot = document.createElement('div');
-    stepsSlot.className = 'aui-assistant-steps';
-    stepsSlot.hidden = true;
 
     const content = document.createElement('div');
     content.className = 'aui-assistant-content';
@@ -1861,15 +1911,7 @@ export class ThreadViewport {
     streamingIndicator.className = 'aui-streaming-indicator';
     streamingIndicator.textContent = '●';
     streamingIndicator.setAttribute('aria-label', '正在生成');
-
-    const errorBox = document.createElement('div');
-    errorBox.className = 'aui-message-error';
-    errorBox.hidden = true;
-
-    const abortedNote = document.createElement('div');
-    abortedNote.className = 'aui-message-aborted';
-    abortedNote.textContent = '已停止';
-    abortedNote.hidden = true;
+    streamingIndicator.hidden = true;
 
     const actionsBar = document.createElement('div');
     actionsBar.className = 'aui-message-actions aui-assistant-actions';
@@ -1895,34 +1937,22 @@ export class ThreadViewport {
     forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
     actionsBar.append(copyFullBtn, regenBtn, forkSessionBtn);
 
-    article.append(focusLine, reasoningGroup, toolGroup, stepsSlot, content, questionSlot, imagesWrap, resultsSlot, streamingIndicator, abortedNote, errorBox, actionsBar);
+    article.hidden = true;
+    article.append(content, questionSlot, imagesWrap, resultsSlot, streamingIndicator, actionsBar);
     this.viewport.append(article);
 
     const entry = {
       key,
       article,
-      focusLine,
-      focusTextEl,
-      focusTimerEl,
-      focusTimer: null,
-      startedAt: Date.now(),
-      reasoningGroup,
-      reasoningBody,
-      toolGroup,
-      toolDetails,
-      toolSummary,
-      toolList,
-      stepsSlot,
       questionSlot,
-      userOpenedTools: false,
-      hasToolError: false,
-      suppressToolToggle: false,
+      execution: null,
+      executionOptions: options,
+      anchoredExecution: null,
+      reasoningRecord: null,
       content,
       imagesWrap,
       resultsSlot,
       streamingIndicator,
-      abortedNote,
-      errorBox,
       actionsBar,
       copyFullBtn,
       regenBtn,
@@ -1931,7 +1961,6 @@ export class ThreadViewport {
       isIntermediate: false,
       text: '',
       thinking: '',
-      tools: new Map(),
     };
     this.bindCopyFeedback(copyFullBtn, () => entry.text, {
       createIdleIcon: createCopyIcon,
@@ -1953,17 +1982,10 @@ export class ThreadViewport {
         messageId: entry.key,
       });
     });
-    toolSummary.addEventListener('click', () => {
-      entry.userOpenedTools = !toolDetails.open;
-    });
-    toolDetails.addEventListener('toggle', () => {
-      if (entry.suppressToolToggle) return;
-      entry.userOpenedTools = Boolean(toolDetails.open);
-    });
-    this.startFocusTimer(entry);
     this.assistantEntries.set(key, entry);
+    if (options.execution === 'live') this.bindAssistantExecution(entry);
     this.registerAssistantForTurn(entry);
-    this.syncLastAssistantFlag();
+    this.markLastAssistant(entry);
     this.scrollToBottom();
     return entry;
   }
@@ -1971,21 +1993,27 @@ export class ThreadViewport {
   appendAssistantTextDelta(messageId, delta) {
     const entry = this.ensureAssistantMessage(messageId);
     entry.text += delta;
-    if (!this.hasRunningTools(entry)) {
-      this.setFocusText(entry, '正在输出回复…');
+    entry.streamingIndicator.hidden = !entry.text.trim();
+    const execution = entry.execution;
+    if (execution && !execution.solidAnchor && execution.anchor === entry) {
+      execution.waiting = false;
+      this.refreshExecution(execution);
     }
+    this.syncAssistantVisibility(entry);
     this.scheduleMarkdownRender(entry);
   }
 
   appendAssistantThinkingDelta(messageId, delta) {
     const entry = this.ensureAssistantMessage(messageId);
+    const execution = entry.execution ?? this.bindAssistantExecution(entry);
     entry.thinking += delta;
-    entry.reasoningBody.textContent = truncateSafeText(entry.thinking, MAX_REASONING_CHARS);
-    entry.reasoningGroup.hidden = !entry.thinking.trim();
-    if (!this.hasRunningTools(entry)) {
-      this.setFocusText(entry, '正在思考…');
+    this.recordReasoning(entry, execution);
+    if (!execution.solidAnchor && !entry.text.trim()) {
+      execution.waiting = true;
+      this.anchorExecution(execution, entry, false);
+      this.refreshExecution(execution);
+      this.scrollToBottom();
     }
-    this.scrollToBottom();
   }
 
   syncToolDisclosure(tool) {
@@ -1997,47 +2025,24 @@ export class ThreadViewport {
     tool.output.hidden = !(tool.detailExpanded && tool.hasDetail);
   }
 
-  refreshToolCategoryGroups(entry) {
-    const list = [...entry.tools.values()];
-    let i = 0;
-    let lastRun = null;
-    while (i < list.length) {
-      const cat = list[i].category;
-      let j = i + 1;
-      while (j < list.length && list[j].category.key === cat.key) j += 1;
-      const runLen = j - i;
-      for (let k = i; k < j; k++) {
-        const item = list[k];
-        item.li.dataset.category = cat.key;
-        if (k === i && runLen >= 2) {
-          item.groupBadge.textContent = `${cat.label} ×${runLen}`;
-          item.groupBadge.hidden = false;
-          item.li.dataset.groupCount = String(runLen);
-        } else {
-          item.groupBadge.textContent = '';
-          item.groupBadge.hidden = true;
-          delete item.li.dataset.groupCount;
-        }
-      }
-      lastRun = { cat, runLen };
-      i = j;
-    }
-    return lastRun;
-  }
-
-  upsertToolEvent(messageId, { id, name, status, args, detail, durationMs, isError, stage, stageStatus }) {
-    const entry = this.ensureAssistantMessage(messageId ?? this.lastAssistantId() ?? 'tool');
-    const toolKey = id || name || `tool-${entry.tools.size + 1}`;
-    let tool = entry.tools.get(toolKey);
-    const now = Date.now();
+  upsertToolEvent(messageId, { id, name, status, args, detail, durationMs, isError, stage, stageStatus, newCall = false }) {
+    const toolKey = id == null || String(id).trim() === '' ? null : String(id);
+    const entry = messageId == null ? null : this.ensureAssistantMessage(messageId);
+    const prior = toolKey === null ? null : this.toolExecutions.get(toolKey);
+    // Pi can attribute a late tool result to the latest assistant message
+    const receipt = status === '完成' || status === '失败';
+    const historical = entry?.executionOptions.execution === 'history';
+    const execution = (!historical && !newCall && !prior?.historical ? prior : null) ?? entry?.execution
+      ?? (entry ? this.bindAssistantExecution(entry) : this.activeExecution);
+    if (!execution) return;
+    if (!this.activeExecution && !execution.historical && execution.phase === 'running') this.activateExecution(execution);
+    if (toolKey !== null) this.toolExecutions.set(toolKey, execution);
+    let tool = toolKey === null ? null : execution.tools.get(toolKey);
     if (!tool) {
       const li = document.createElement('li');
       li.className = 'aui-tool-item';
       const title = document.createElement('div');
       title.className = 'aui-tool-title';
-      const groupBadge = document.createElement('span');
-      groupBadge.className = 'aui-tool-group-badge';
-      groupBadge.hidden = true;
       const titleText = document.createElement('span');
       titleText.className = 'aui-tool-title-text';
       const nodePills = document.createElement('span');
@@ -2049,7 +2054,7 @@ export class ThreadViewport {
       detailToggle.setAttribute('aria-expanded', 'false');
       detailToggle.textContent = '明细';
       detailToggle.hidden = true;
-      title.append(groupBadge, titleText, nodePills, detailToggle);
+      title.append(titleText, nodePills, detailToggle);
       const argsBox = document.createElement('pre');
       argsBox.className = 'aui-tool-args';
       argsBox.hidden = true;
@@ -2057,11 +2062,9 @@ export class ThreadViewport {
       output.className = 'aui-tool-detail';
       output.hidden = true;
       li.append(title, argsBox, output);
-      entry.toolList.append(li);
       tool = {
         li,
         title,
-        groupBadge,
         titleText,
         nodePills,
         nodeIdsKey: '',
@@ -2075,7 +2078,8 @@ export class ThreadViewport {
         hasArgs: false,
         hasDetail: false,
         detailExpanded: false,
-        startedAt: now,
+        terminal: false,
+        control: false,
         durationMs: null,
       };
       detailToggle.addEventListener('click', event => {
@@ -2084,29 +2088,33 @@ export class ThreadViewport {
         tool.detailExpanded = !tool.detailExpanded;
         this.syncToolDisclosure(tool);
       });
-      entry.tools.set(toolKey, tool);
+      execution.tools.set(toolKey ?? Symbol(), tool);
     }
 
-    if (name) {
-      tool.name = name;
-      tool.category = classifyToolCategory(name);
+    const acceptPayload = mergeToolProgress(tool, { name, status, isError, durationMs });
+    tool.category = classifyToolCategory(tool.name);
+    tool.control = normalizeToolKey(tool.name) === 'update_steps';
+    tool.li.hidden = tool.control && !tool.isError;
+    if (!tool.li.hidden) {
+      if (!tool.li.parentNode) execution.toolList.append(tool.li);
+      execution.hasRecords = true;
     }
-    if (status) tool.status = status;
-    if (typeof isError === 'boolean') tool.isError = isError;
-    if (typeof durationMs === 'number' && Number.isFinite(durationMs)) {
-      tool.durationMs = durationMs;
-    } else if ((status === '完成' || status === '失败') && tool.durationMs === null && tool.startedAt) {
-      const elapsed = now - tool.startedAt;
-      if (elapsed > 0) tool.durationMs = elapsed;
+    if (!tool.control || tool.isError) {
+      execution.markActivity();
+      const anchor = entry?.execution === execution ? entry : execution.latestEntry;
+      if (anchor) this.anchorExecution(execution, anchor, true);
     }
+    if (tool.control && execution.historical && !tool.isError && receipt) {
+      const steps = readRecordedSteps(args);
+      if (steps !== null) {
+        execution.setSteps(steps);
+        if (steps.length && entry) this.anchorExecution(execution, entry, true);
+      }
+    }
+    if (acceptPayload && isToolPending(tool)) tool.action = formatToolFocusAction(tool.name, stageStatus, stage);
+    this.renderToolTitle(tool, execution);
 
-    const label = formatToolLabel(tool.name);
-    const dur = formatDuration(tool.durationMs);
-    const statusLabel = dur ? `${tool.status} · ${dur}` : tool.status;
-    tool.titleText.textContent = `${label} · ${statusLabel}`;
-    tool.li.dataset.error = tool.isError ? 'true' : 'false';
-
-    const extractedNodeIds = extractToolNodeIds(args);
+    const extractedNodeIds = acceptPayload || !tool.hasArgs ? extractToolNodeIds(args) : [];
     if (extractedNodeIds.length > 0) {
       const nextKey = extractedNodeIds.join(',');
       if (nextKey !== tool.nodeIdsKey) {
@@ -2130,83 +2138,25 @@ export class ThreadViewport {
       }
     }
 
-    if (typeof args === 'string' && args.trim()) {
+    if ((acceptPayload || !tool.hasArgs) && typeof args === 'string' && args.trim()) {
       tool.argsBox.textContent = `参数：${truncateSafeText(args, MAX_TOOL_ARGS_CHARS)}`;
       tool.hasArgs = true;
     }
-    if (typeof detail === 'string' && detail.trim()) {
+    if (acceptPayload && typeof detail === 'string' && detail.trim()) {
       tool.output.textContent = truncateSafeText(detail, MAX_TOOL_DETAIL_CHARS);
       tool.hasDetail = true;
     }
 
-    if (tool.isError) {
-      tool.detailExpanded = true;
-      entry.hasToolError = true;
-      entry.suppressToolToggle = true;
-      entry.toolDetails.open = true;
-      entry.suppressToolToggle = false;
-    }
     this.syncToolDisclosure(tool);
-    const lastRun = this.refreshToolCategoryGroups(entry);
-
-    entry.toolGroup.hidden = false;
-    const count = entry.tools.size;
-    if (count > 1) {
-      const groupPrefix = lastRun && lastRun.runLen >= 2 ? `${lastRun.cat.label} ×${lastRun.runLen} · ` : '';
-      entry.toolSummary.textContent = `${groupPrefix}${label} · ${statusLabel}（共 ${count} 项）`;
-    } else {
-      entry.toolSummary.textContent = `${label} · ${statusLabel}`;
-    }
-
-    if (tool.status === '准备执行' || tool.status === '运行中') {
-      this.setFocusText(entry, formatToolFocusAction(tool.name, stageStatus, stage));
-    } else if (!this.hasRunningTools(entry)) {
-      this.setFocusText(entry, '正在整理回复…');
-    }
+    this.refreshExecution(execution);
     this.scrollToBottom();
   }
 
-  attachStepsSummary(messageId, steps) {
-    if (!Array.isArray(steps) || steps.length === 0) return null;
-    const targetId = messageId ?? this.lastAssistantId();
-    if (!targetId) return null;
-    const entry = this.assistantEntries.get(String(targetId));
-    if (!entry) return null;
-
-    const doneCount = steps.filter(s => s.status === 'done').length;
-    const details = document.createElement('details');
-    details.className = 'aui-steps-summary-badge';
-    details.open = false;
-
-    const summary = document.createElement('summary');
-    summary.className = 'aui-steps-summary-toggle';
-    const summaryText = document.createElement('span');
-    summaryText.className = 'aui-steps-summary-text';
-    summaryText.textContent = `已完成 ${doneCount}/${steps.length} 步`;
-    summary.append(createStepsBadgeIcon(), summaryText);
-
-    const list = document.createElement('ul');
-    list.className = 'pi-steps-list';
-    for (const step of steps) {
-      const li = document.createElement('li');
-      li.className = 'pi-step-item';
-      li.dataset.status = step.status || 'pending';
-      const icon = document.createElement('span');
-      icon.className = 'pi-step-icon';
-      icon.setAttribute('aria-hidden', 'true');
-      icon.replaceChildren(createStepStatusIcon(step.status));
-      const text = document.createElement('span');
-      text.className = 'pi-step-title';
-      text.textContent = String(step.title || '');
-      li.append(icon, text);
-      list.append(li);
-    }
-
-    details.append(summary, list);
-    entry.stepsSlot.replaceChildren(details);
-    entry.stepsSlot.hidden = false;
-    this.scrollToBottom();
-    return details;
+  renderToolTitle(tool, execution) {
+    const duration = formatDuration(tool.durationMs);
+    const status = execution.phase !== 'running' && isToolPending(tool) ? '未完成' : tool.status;
+    tool.titleText.textContent = [formatToolLabel(tool.name), status, duration].filter(Boolean).join(' · ');
+    tool.li.dataset.error = String(tool.isError);
   }
 
   renderQuestionCard(dialogId, payload = {}, { messageId = null } = {}) {
@@ -2436,6 +2386,7 @@ export class ThreadViewport {
     if (entry) {
       entry.questionSlot.append(card);
       entry.questionSlot.hidden = false;
+      this.syncAssistantVisibility(entry);
     } else {
       this.viewport.append(card);
     }
@@ -2525,6 +2476,7 @@ export class ThreadViewport {
     const target = container || entry.resultsSlot;
     target.append(card);
     entry.resultsSlot.hidden = false;
+    this.syncAssistantVisibility(entry);
 
     const startedAt = Date.now();
     const timer = setInterval(() => {
@@ -2639,8 +2591,7 @@ export class ThreadViewport {
     this.flushMarkdown();
     if (typeof thinking === 'string' && thinking.length > 0) {
       entry.thinking = thinking;
-      entry.reasoningBody.textContent = truncateSafeText(entry.thinking, MAX_REASONING_CHARS);
-      entry.reasoningGroup.hidden = false;
+      this.recordReasoning(entry, entry.execution ?? this.bindAssistantExecution(entry));
     }
     if (Array.isArray(images) && images.length > 0) {
       entry.imagesWrap.replaceChildren();
@@ -2651,17 +2602,23 @@ export class ThreadViewport {
       }
       entry.imagesWrap.hidden = false;
     }
-    if (stopReason === 'aborted') {
-      entry.article.dataset.aborted = 'true';
-      entry.abortedNote.hidden = false;
-      this.settleImagePlaceholder({ state: 'aborted', text: '已取消生图' });
-    } else if (stopReason === 'error' || errorMessage) {
-      entry.errorBox.textContent = stripTrailingPeriod(errorMessage) || '模型返回错误';
-      entry.errorBox.hidden = false;
+    let execution = entry.execution;
+    if (stopReason === 'aborted' || stopReason === 'error' || errorMessage) {
+      execution ??= this.bindAssistantExecution(entry);
+      if (stopReason === 'aborted') {
+        execution.stopped = true;
+        entry.article.dataset.aborted = 'true';
+        this.settleImagePlaceholder({ state: 'aborted', text: '已取消生图' });
+      } else {
+        execution.failed = true;
+        this.recordExecutionError(execution, errorMessage);
+      }
+      this.anchorExecution(execution, entry, true);
     }
-    this.collapseToolDetails(entry);
-    this.stopFocusTimer(entry);
-    entry.focusLine.hidden = true;
+    if (execution && execution.anchor === entry) {
+      execution.waiting = false;
+      this.refreshExecution(execution);
+    }
     entry.article.dataset.streaming = 'false';
     entry.streamingIndicator.hidden = true;
     entry.copyFullBtn.disabled = !entry.text;
@@ -2669,30 +2626,50 @@ export class ThreadViewport {
     if (entry.forkSessionBtn) {
       entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
     }
-    entry.actionsBar.hidden = Boolean(entry.isIntermediate);
+    this.syncAssistantVisibility(entry);
     this.scrollToBottom();
   }
 
-  settleAll({ aborted = false } = {}) {
-    this.flushMarkdown();
-    for (const entry of this.assistantEntries.values()) {
-      const wasStreaming = entry.article.dataset.streaming === 'true';
-      entry.article.dataset.streaming = 'false';
-      entry.streamingIndicator.hidden = true;
-      this.stopFocusTimer(entry);
-      entry.focusLine.hidden = true;
-      this.collapseToolDetails(entry);
-      entry.copyFullBtn.disabled = !entry.text;
-      entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
-      if (entry.forkSessionBtn) {
-        entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
-      }
-      entry.actionsBar.hidden = Boolean(entry.isIntermediate);
-      if (aborted && wasStreaming) {
-        entry.article.dataset.aborted = 'true';
-        entry.abortedNote.hidden = false;
-      }
+  finishExecution(execution, result = null) {
+    if (execution.phase !== 'running') return false;
+    execution.finish(result);
+    if (!execution.anchor && execution.latestEntry && (result || execution.steps.length)) {
+      this.anchorExecution(execution, execution.latestEntry, true);
     }
+    for (const tool of execution.tools.values()) {
+      if (isToolPending(tool)) this.renderToolTitle(tool, execution);
+    }
+    this.refreshExecution(execution);
+    return Boolean(execution.anchor && !execution.root.hidden);
+  }
+
+  settleAll({ aborted = false, interrupted = false, error = null } = {}) {
+    this.flushMarkdown();
+    let showedInterruption = false;
+    this.withViewportAnchor(() => {
+      for (const execution of this.executions.values()) {
+        if (execution.historical || execution.phase !== 'running') continue;
+        const isActive = execution === this.activeExecution;
+        const result = isActive && interrupted ? 'interrupted'
+          : (isActive && aborted) || execution.stopped ? 'aborted' : null;
+        if (result === 'interrupted') this.recordExecutionError(execution, error);
+        const visible = this.finishExecution(execution, result);
+        if (result === 'interrupted' && visible) showedInterruption = true;
+      }
+      for (const entry of this.assistantEntries.values()) {
+        if (entry.article.dataset.streaming !== 'true') continue;
+        entry.article.dataset.streaming = 'false';
+        entry.streamingIndicator.hidden = true;
+        entry.copyFullBtn.disabled = !entry.text;
+        entry.regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+        if (entry.forkSessionBtn) {
+          entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
+        }
+        this.syncAssistantVisibility(entry);
+      }
+    });
+    this.activeExecution = null;
+    this.pendingExecutionSteps = null;
     if (aborted) {
       for (const rec of this.questionCards.values()) {
         if (!rec.resolved) {
@@ -2707,7 +2684,8 @@ export class ThreadViewport {
     for (const rec of this.placeholders.values()) {
       rec.turnSettled = true;
     }
-    this.updateScrollButton();
+    this.scrollToBottom();
+    return showedInterruption;
   }
 
   clear() {
@@ -2722,9 +2700,12 @@ export class ThreadViewport {
       this.markdownRafId = null;
     }
     this.pendingMarkdownEntries.clear();
-    for (const entry of this.assistantEntries.values()) {
-      this.stopFocusTimer(entry);
-    }
+    for (const execution of this.executions.values()) execution.stopTimer();
+    this.executions.clear();
+    this.toolExecutions.clear();
+    this.dirtyExecutions.clear();
+    this.activeExecution = null;
+    this.pendingExecutionSteps = null;
     for (const rec of this.placeholders.values()) {
       this.stopPlaceholderTimer(rec);
     }
@@ -2739,6 +2720,8 @@ export class ThreadViewport {
     }
     this.blobUrls.clear();
     this.assistantEntries.clear();
+    this.lastAssistantEntry = null;
+    this.historicalExecution = null;
     this.turnAssistants.clear();
     this.userEntries.clear();
     this.viewport.replaceChildren();
@@ -2755,18 +2738,20 @@ export class ThreadViewport {
       element.remove?.();
       if (prevParent.className?.split(/\s+/).includes('aui-assistant-results') && prevParent.children.length === 0) {
         prevParent.hidden = true;
+        const article = prevParent.parentElement ?? prevParent.parentNode;
+        const previous = this.assistantEntries.get(article?.dataset.messageId);
+        if (previous) this.syncAssistantVisibility(previous);
       }
     }
     if (element.parentNode !== entry.resultsSlot) {
       entry.resultsSlot.append(element);
     }
     entry.resultsSlot.hidden = false;
+    this.syncAssistantVisibility(entry);
     this.scrollToBottom();
   }
 
   lastAssistantId() {
-    let last = null;
-    for (const key of this.assistantEntries.keys()) last = key;
-    return last;
+    return this.lastAssistantEntry?.key ?? null;
   }
 }

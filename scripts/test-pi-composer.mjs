@@ -328,7 +328,7 @@ function createFakeHost() {
   };
 }
 
-function loadDraftScript({ withDecoyUl = false } = {}) {
+function loadDraftScript({ withDecoyUl = false, timers = { setTimeout, clearTimeout } } = {}) {
   const doc = new FakeDocument();
   if (withDecoyUl) {
     const decoy = doc.createElement('ul');
@@ -372,8 +372,7 @@ function loadDraftScript({ withDecoyUl = false } = {}) {
     Uint8Array,
     ArrayBuffer,
     console,
-    setTimeout,
-    clearTimeout,
+    ...timers,
   };
   sandbox.window = sandbox;
   const code = fs.readFileSync(piDraftJsPath, 'utf8');
@@ -535,6 +534,32 @@ test('pi-draft.js binds attachments to .pi-composer-box ul even with an earlier 
   assert.equal(count, 1);
   assert.equal(decoyUl.children.length, 0);
   assert.equal(attachmentList.children.length, 1);
+});
+
+test('the session switch notice expires without clearing a newer composer warning', () => {
+  let nextId = 0;
+  const pending = new Map();
+  const { status, draftApi } = loadDraftScript({
+    timers: {
+      setTimeout(fn, delay) {
+        assert.equal(delay, 2000);
+        pending.set(++nextId, fn);
+        return nextId;
+      },
+      clearTimeout(id) { pending.delete(id); },
+    },
+  });
+  draftApi.setStatus('已切换历史会话');
+  assert.equal(status.dataset.idle, 'false');
+  assert.equal(pending.size, 1);
+  pending.values().next().value();
+  assert.equal(status.textContent, '');
+  assert.equal(status.dataset.idle, 'true');
+  draftApi.setStatus('已切换历史会话');
+  draftApi.setStatus('操作失败', true);
+  assert.equal(pending.size, 0);
+  assert.equal(status.textContent, '操作失败');
+  assert.equal(status.dataset.error, 'true');
 });
 
 test('pi-draft.js auto-grows textarea up to max height and shrinks back on clearDraft', () => {

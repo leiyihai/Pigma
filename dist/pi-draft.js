@@ -93,11 +93,17 @@ const notifyChange = () => {
   for (const listener of listeners) listener();
 };
 
+let sessionStatusTimer = null;
 const setStatus = (text, isError = false) => {
+  if (sessionStatusTimer !== null) clearTimeout(sessionStatusTimer);
+  sessionStatusTimer = null;
   const normalized = String(text ?? '');
   status.textContent = normalized;
   status.dataset.error = isError ? 'true' : 'false';
   status.dataset.idle = (!isError && IDLE_MESSAGES.has(normalized.trim())) ? 'true' : 'false';
+  if (!isError && normalized === '已切换历史会话') {
+    sessionStatusTimer = setTimeout(() => setStatus(''), 2000);
+  }
 };
 status.dataset.idle = 'true';
 

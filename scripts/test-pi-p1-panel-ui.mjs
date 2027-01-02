@@ -365,82 +365,150 @@ function installPanelHarness() {
   };
 }
 
-test('Steps Bar renders collapsible checklist on steps_updated and settles into collapsed assistant badge on agent_settled', async () => {
+test('a user turn has one execution summary across assistant messages and duplicate tool receipts', async () => {
+  const env = installPanelHarness();
+  try {
+    const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-execution`);
+    mountPiPanel(env);
+    const emit = env.emitHost;
+    emit({ event: 'assistant_start', messageId: 'a', turnId: 4, userTurnIndex: 0 });
+    emit({ event: 'assistant_end', messageId: 'a', text: '先检查选区', stopReason: 'toolUse' });
+    emit({ event: 'tool_start', messageId: 'a', id: 't1', name: 'get_selection' });
+    emit({ event: 'tool_end', messageId: 'a', id: 't1', name: 'get_selection', durationMs: 900 });
+    emit({ event: 'assistant_start', messageId: 'b', turnId: 4, userTurnIndex: 0 });
+    emit({ event: 'tool_result', messageId: 'b', toolCallId: 't1', toolName: 'get_selection', text: '选区已读取' });
+    emit({ event: 'tool_end', messageId: 'b', id: 't2', name: 'design_diff' });
+    emit({ event: 'assistant_end', messageId: 'b', stopReason: 'toolUse' });
+    assert.equal(env.viewport.querySelector('.aui-execution').dataset.phase, 'running');
+    emit({ event: 'assistant_start', messageId: 'c', turnId: 4, userTurnIndex: 0 });
+    emit({ event: 'assistant_end', messageId: 'c', text: '未修改画布', stopReason: 'stop' });
+    emit({ event: 'agent_settled' });
+
+    const summaries = env.viewport.querySelectorAll('.aui-execution-summary');
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].getAttribute('aria-expanded'), 'false');
+    assert.match(collectText(summaries[0]), /执行了 2 次操作/);
+    assert.equal(env.viewport.querySelectorAll('.aui-tool-item').length, 2);
+    assert.match(collectText(env.viewport), /先检查选区.*执行了 2 次操作.*未修改画布/s);
+  } finally {
+    env.restore();
+  }
+});
+
+test('live plan replaces snapshots inline, limits the preview, and collapses after settlement', async () => {
   const env = installPanelHarness();
   try {
     const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-steps`);
-    mountPiPanel({
-      threadRoot: env.threadRoot,
-      sendButton: env.sendButton,
-      stopButton: env.stopButton,
-      draftInput: env.draftInput,
-      stepsBarRoot: env.stepsBarRoot,
-      queueRoot: env.queueRoot,
-      contextWarningRoot: env.contextWarningRoot,
-      draftApi: env.draftApi,
-      host: env.host,
-      doc: env.doc,
-    });
-
+    mountPiPanel(env);
     env.emitHost({ event: 'assistant_start', messageId: 'm1', turnId: 1 });
+    const steps = [
+      { title: '读取选区结构', status: 'done' },
+      { title: '调整按钮圆角与间距', status: 'in_progress' },
+      { title: '生成预览校验', status: 'pending' },
+      { title: '导出资产', status: 'pending' },
+    ];
+    env.emitHost({ event: 'steps_updated', steps });
+    const summary = env.viewport.querySelector('.aui-execution-summary');
+    assert.equal(env.stepsBarRoot.hidden, true);
+    assert.equal(summary.getAttribute('aria-expanded'), 'true');
+    assert.match(collectText(summary), /正在调整按钮圆角与间距.*1\/4 步/s);
+    assert.deepEqual(env.viewport.querySelectorAll('.aui-execution-row').map(row => row.dataset.status),
+      ['done', 'in_progress', 'pending']);
+    assert.ok(env.viewport.querySelector('.aui-execution-step-icon svg'));
+
+    const more = env.viewport.querySelector('.aui-execution-more');
+    more.dispatchEvent(new FakeEvent('click'));
+    assert.equal(env.viewport.querySelectorAll('.aui-execution-row').length, 4);
+    more.dispatchEvent(new FakeEvent('click'));
+    assert.equal(env.viewport.querySelectorAll('.aui-execution-row').length, 3);
+    summary.dispatchEvent(new FakeEvent('click'));
+
+    env.emitHost({ event: 'steps_updated', steps: [] });
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
     env.emitHost({
       event: 'steps_updated',
-      steps: [
-        { title: '读取选区结构', status: 'done' },
-        { title: '调整按钮圆角与间距', status: 'in_progress' },
-        { title: '生成预览校验', status: 'pending' },
-      ],
+      steps: steps.map((step, i) => ({...step, status: ['done', 'done', 'skipped', 'failed'][i]})),
     });
-
-    assert.equal(env.stepsBarRoot.hidden, false);
-    const header = env.stepsBarRoot.querySelector('.pi-steps-header');
-    const list = env.stepsBarRoot.querySelector('.pi-steps-list');
-    const progressFill = env.stepsBarRoot.querySelector('.pi-steps-progress-fill');
-    assert.ok(header && list && progressFill);
-    assert.equal(header.getAttribute('aria-expanded'), 'true', 'Steps Bar should start expanded by default');
-    assert.equal(list.hidden, false);
-    assert.ok(header.querySelector('.pi-steps-chevron svg'), 'Steps Bar header should render chevron SVG');
-    assert.equal(progressFill.style.width, '33%');
-    assert.match(collectText(header), /步骤进度 1\/3 · 调整按钮圆角与间距/);
-
-    const items = env.stepsBarRoot.querySelectorAll('.pi-step-item');
-    assert.equal(items.length, 3);
-    assert.equal(items[0].dataset.status, 'done');
-    assert.equal(items[1].dataset.status, 'in_progress');
-    assert.equal(items[2].dataset.status, 'pending');
-    assert.ok(items[0].querySelector('.pi-step-icon svg'), 'step row should render SVG status icon');
-
-    // Clicking header collapses and re-expands cleanly
-    header.dispatchEvent(new FakeEvent('click'));
-    assert.equal(header.getAttribute('aria-expanded'), 'false');
-    assert.equal(list.hidden, true);
-    header.dispatchEvent(new FakeEvent('click'));
-    assert.equal(header.getAttribute('aria-expanded'), 'true');
-    assert.equal(list.hidden, false);
-
-    // Update steps with skipped and failed states, then settle turn
-    env.emitHost({
-      event: 'steps_updated',
-      steps: [
-        { title: '读取选区结构', status: 'done' },
-        { title: '调整按钮圆角与间距', status: 'done' },
-        { title: '导出资产', status: 'skipped' },
-        { title: '校验对比度', status: 'failed' },
-      ],
-    });
-    assert.match(collectText(env.stepsBarRoot.querySelector('.pi-steps-header')), /步骤进度 2\/4/);
-
+    assert.equal(env.viewport.querySelector('.aui-execution-summary'), summary);
     env.emitHost({ event: 'assistant_end', messageId: 'm1', text: '处理完成', stopReason: 'stop' });
     env.emitHost({ event: 'agent_settled', aborted: false });
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
+    assert.match(collectText(summary), /已完成 2\/4 步.*1 步失败/s);
+    summary.dispatchEvent(new FakeEvent('click'));
+    assert.equal(summary.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(env.viewport.querySelectorAll('.aui-execution-row').map(row => row.dataset.status),
+      ['done', 'done', 'skipped', 'failed']);
+  } finally {
+    env.restore();
+  }
+});
 
-    // Composer Steps Bar hides and assistant message receives collapsed summary badge
-    assert.equal(env.stepsBarRoot.hidden, true);
-    const badge = env.viewport.querySelector('.aui-steps-summary-badge');
-    assert.ok(badge, 'finished assistant message should display collapsed steps summary badge');
-    assert.equal(badge.tagName, 'DETAILS');
-    assert.equal(badge.open, false);
-    assert.match(collectText(badge.querySelector('.aui-steps-summary-toggle')), /已完成 2\/4 步/);
-    assert.equal(badge.querySelectorAll('.pi-step-item').length, 4);
+test('history rebuilds one collapsed execution per user turn and never invents clock time', async () => {
+  const env = installPanelHarness();
+  try {
+    const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-timeline-history`);
+    mountPiPanel(env);
+    const plan = steps => ({ name: 'update_steps', status: '完成', args: JSON.stringify({ steps }) });
+    const read = (id, detail) => ({ id, name: 'get_node', status: '完成', detail });
+    const steps = [{ title: '读取节点', status: 'done' }, { title: '对比差异', status: 'done' }];
+    const messages = [
+      { role: 'user', userTurnIndex: 0, text: '检查并解释' },
+      { role: 'assistant', messageId: 1, turnId: 1, text: '先读取图层', thinking: '已有摘要',
+        tools: [plan([{...steps[0], status: 'in_progress'}]), read('a', '第一条')] },
+      { role: 'assistant', messageId: 2, turnId: 1, tools: [read('a', '补充明细'), plan(steps)] },
+      { role: 'assistant', messageId: 3, turnId: 1, text: '| 项目 | 结果 |\n| --- | --- |\n| 差异 | 无 |' },
+      { role: 'user', userTurnIndex: 1, text: '再扫描 20 个目标' },
+      { role: 'assistant', messageId: 4, turnId: 2, tools: Array.from({ length: 20 }, (_, i) => read(`scan-${i}`, `目标 ${i}`)) },
+      { role: 'assistant', messageId: 5, turnId: 2, text: '扫描结束' },
+      { role: 'user', userTurnIndex: 2, text: '谢谢' },
+      { role: 'assistant', messageId: 6, turnId: 3, text: '不客气', thinking: '不要显示单独思考过程' },
+    ];
+    env.emitHost({ event: 'session_hydrated', sessionId: 'old', messages });
+    const summaries = env.viewport.querySelectorAll('.aui-execution-summary');
+    assert.equal(summaries.length, 2);
+    assert.match(collectText(summaries[0]), /已完成 2\/2 步/);
+    assert.match(collectText(summaries[1]), /执行了 20 次操作/);
+    assert.equal(summaries[0].getAttribute('aria-expanded'), 'false');
+    assert.ok(env.viewport.querySelector('table'), 'the result remains available outside the disclosure');
+    assert.ok(env.viewport.querySelectorAll('.aui-execution-time').every(el => el.hidden));
+    assert.equal(env.viewport.querySelectorAll('.aui-tool-item').length, 21);
+    assert.equal(env.viewport.querySelectorAll('.aui-assistant-message').filter(el => !el.hidden).length, 5);
+    assert.match(collectText(env.viewport), /先读取图层.*已完成 2\/2 步.*差异.*执行了 20 次操作.*扫描结束/s);
+    summaries[0].dispatchEvent(new FakeEvent('click'));
+    env.emitHost({ event: 'steps_updated', steps: [{ title: '过期步骤', status: 'in_progress' }] });
+    env.emitHost({ event: 'agent_settled' });
+    assert.equal(summaries[0].getAttribute('aria-expanded'), 'true');
+    assert.doesNotMatch(collectText(env.viewport), /过期步骤/);
+    env.emitHost({ event: 'session_hydrated', sessionId: 'empty', messages: [] });
+    assert.equal(env.viewport.querySelectorAll('.aui-execution-summary').length, 0);
+  } finally {
+    env.restore();
+  }
+});
+
+test('interruption settles the timeline and keeps technical errors behind the disclosure', async () => {
+  const env = installPanelHarness();
+  try {
+    const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-timeline-interrupt`);
+    mountPiPanel(env);
+    const emit = env.emitHost;
+    emit({ event: 'assistant_start', messageId: 'one', turnId: 1, userTurnIndex: 0 });
+    emit({ event: 'tool_start', messageId: 'one', id: 'pending', name: 'read' });
+    emit({ event: 'process_exited', error: 'EPIPE: technical detail' });
+    const timeline = env.viewport.querySelector('.aui-execution');
+    const summary = timeline.querySelector('.aui-execution-summary');
+    assert.equal(timeline.dataset.live, 'false');
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
+    assert.match(collectText(summary), /执行中断/);
+    assert.doesNotMatch(collectText(summary), /EPIPE/);
+    assert.equal(timeline.querySelector('.aui-execution-error-detail').textContent, 'EPIPE: technical detail');
+    assert.match(collectText(timeline.querySelector('.aui-tool-item')), /未完成/);
+    emit({ event: 'assistant_start', messageId: 'two', turnId: 2, userTurnIndex: 1 });
+    emit({ event: 'agent_settled', aborted: true });
+    const second = env.viewport.querySelectorAll('.aui-execution')[1];
+    assert.match(collectText(second.querySelector('.aui-execution-summary')), /已停止/);
+    assert.equal(second.dataset.live, 'false');
+    assert.match(collectText(summary), /执行中断/);
   } finally {
     env.restore();
   }
@@ -572,7 +640,7 @@ test('Question Card supports confirm_destructive, single/multi ask_question, que
   }
 });
 
-test('Tool Group provides two-level semantic disclosure, category grouping badge, node pills, and auto-expand on error', async () => {
+test('execution groups consecutive operations and keeps node pills and failures in optional details', async () => {
   const env = installPanelHarness();
   try {
     const { ThreadViewport } = await import(`../dist/pi-panel/thread.js?t=${Date.now()}-tool-l2`);
@@ -605,17 +673,16 @@ test('Tool Group provides two-level semantic disclosure, category grouping badge
       isError: false,
     });
 
-    const summary = env.viewport.querySelector('.aui-tool-summary');
-    assert.match(summary.textContent, /画布读取 ×3/);
-    assert.match(summary.textContent, /读取画布视口/);
-
+    thread.settleAll();
+    const summary = env.viewport.querySelector('.aui-execution-summary');
+    assert.match(collectText(summary), /执行了 3 次操作/);
+    summary.dispatchEvent(new FakeEvent('click'));
+    const groups = env.viewport.querySelectorAll('.aui-execution-row');
+    assert.equal(groups.length, 1);
+    assert.match(collectText(groups[0]), /读取画布.*3 次/s);
     const items = env.viewport.querySelectorAll('.aui-tool-item');
     assert.equal(items.length, 3);
-    assert.equal(items[0].querySelector('.aui-tool-group-badge').hidden, false);
-    assert.equal(items[0].querySelector('.aui-tool-group-badge').textContent, '画布读取 ×3');
-    assert.equal(items[1].querySelector('.aui-tool-group-badge').hidden, true);
 
-    // Level 1 shows node pills, hides raw args & detail behind 明细 button
     const firstPill = items[0].querySelector('.pi-node-pill');
     assert.ok(firstPill);
     assert.equal(firstPill.getAttribute('data-node-id'), '12:34');
@@ -634,7 +701,7 @@ test('Tool Group provides two-level semantic disclosure, category grouping badge
     assert.equal(args0.hidden, false);
     assert.equal(detail0.hidden, false);
 
-    // Error tool auto-expands both its detail box and outer toolDetails
+    // A late failure is visible in the summary without opening the technical payload
     thread.upsertToolEvent('m1', {
       id: 't4',
       name: 'set_fills',
@@ -648,13 +715,15 @@ test('Tool Group provides two-level semantic disclosure, category grouping badge
     const errDetail = errItem.querySelector('.aui-tool-detail');
     const toolDetails = env.viewport.querySelector('.aui-tool-details');
     assert.equal(errItem.dataset.error, 'true');
-    assert.equal(errToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(errToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(errDetail.hidden, true);
+    assert.notEqual(toolDetails.open, true);
+    assert.match(collectText(summary), /有 1 次操作失败/);
+    errToggle.dispatchEvent(new FakeEvent('click'));
     assert.equal(errDetail.hidden, false);
-    assert.equal(toolDetails.open, true);
-
-    // Finish keeps error tool group open
+    assert.equal(errDetail.textContent, 'Node 99:1 not found');
     thread.finishAssistantMessage('m1', { text: '部分失败', stopReason: 'stop' });
-    assert.equal(toolDetails.open, true);
+    assert.equal(summary.getAttribute('aria-expanded'), 'true');
   } finally {
     env.restore();
   }
@@ -896,15 +965,16 @@ test('pi-draft.html and pi-draft.css wire P1 slots and styles cleanly', () => {
   const queueIdx = html.indexOf('data-role="queue"');
   const warningIdx = html.indexOf('data-role="context-warning"');
   const composerBoxIdx = html.indexOf('class="pi-composer-box"');
-  assert.ok(stepsIdx > 0 && queueIdx > stepsIdx, 'steps-bar must appear inside .pi-composer above .pi-queue');
+  assert.equal(stepsIdx, -1, 'progress must not have a duplicate composer slot');
+  assert.ok(queueIdx > 0 && composerBoxIdx > queueIdx);
   assert.ok(warningIdx > 0 && composerBoxIdx > warningIdx, 'context-warning must appear above .pi-composer-box');
 
   for (const selector of [
-    '.pi-steps-bar',
-    '.aui-steps-summary-badge',
+    '.aui-execution-summary',
+    '.aui-execution-row',
     '.pi-question-card',
     '.pi-question-pill',
-    '.aui-tool-group-badge',
+    '.aui-execution-records',
     '.aui-tool-detail-toggle',
     '.aui-branch-pager',
     '.pi-context-warning',

@@ -413,6 +413,49 @@ test('Alt+Enter and .pi-steer dispatch cmd: steer while busy, while Enter queues
   }
 });
 
+test('steering creates a separate execution even with the same runtime turn id and preserves late failures', async () => {
+  const env = installDomEnv();
+  try {
+    const { mountPiPanel } = await import(`../dist/pi-panel/app.js?t=${Date.now()}-steer-execution`);
+    const panel = env.createPanelEnv();
+    mountPiPanel(panel);
+    const emit = panel.emitHost;
+    panel.typeDraft('检查上一组选区');
+    panel.draftInput.dispatchEvent({ type: 'keydown', key: 'Enter' });
+    await flushMicrotasks();
+    const send = panel.posted.find(m => m.cmd === 'send');
+    emit({ event: 'steps_updated', steps: [{ title: '检查初始选区', status: 'in_progress' }] });
+    emit({ event: 'send_result', requestId: send.requestId, ok: true, disposition: 'started' });
+    emit({ event: 'assistant_start', messageId: 'previous', turnId: 9 });
+    emit({ event: 'tool_call', messageId: 'previous', id: 'old-read', name: 'get_node' });
+    const previous = panel.viewport.querySelector('.aui-execution');
+    assert.match(collectText(previous.querySelector('.aui-execution-summary')), /检查初始选区/);
+
+    panel.typeDraft('改看另一组选区');
+    panel.draftInput.dispatchEvent({ type: 'keydown', key: 'Enter', altKey: true });
+    await flushMicrotasks();
+    const steer = panel.posted.find(m => m.cmd === 'steer');
+    emit({ event: 'steer_result', requestId: steer.requestId, ok: true, disposition: 'queued' });
+    emit({ event: 'assistant_start', messageId: 'next', turnId: 9 });
+    emit({ event: 'tool_result', messageId: 'next', toolCallId: 'old-read', toolName: 'get_node', isError: true, text: '原图层不存在' });
+    emit({ event: 'tool_update', id: 'old-read', name: 'get_node', text: '过期的运行状态' });
+    emit({ event: 'tool_end', messageId: 'next', id: 'new-read', name: 'get_node' });
+    emit({ event: 'assistant_end', messageId: 'next', text: '已读取新选区', stopReason: 'stop' });
+    emit({ event: 'agent_settled' });
+
+    const [oldTimeline, newTimeline, ...duplicates] = panel.viewport.querySelectorAll('.aui-execution');
+    assert.equal(oldTimeline, previous);
+    assert.equal(duplicates.length, 0);
+    assert.match(collectText(oldTimeline.querySelector('.aui-execution-summary')), /有 1 次操作失败/);
+    assert.match(collectText(oldTimeline.querySelector('.aui-tool-item')), /原图层不存在/);
+    assert.doesNotMatch(collectText(oldTimeline.querySelector('.aui-tool-item')), /过期的运行状态/);
+    assert.match(collectText(newTimeline.querySelector('.aui-execution-summary')), /执行了 1 次操作/);
+    assert.doesNotMatch(collectText(newTimeline), /检查初始选区|原图层不存在/);
+  } finally {
+    env.restore();
+  }
+});
+
 test('per-session draft persists across session switch, reload, and clears on send', async () => {
   const storage = createMemoryStorage();
   const env = installDomEnv({ storage });
