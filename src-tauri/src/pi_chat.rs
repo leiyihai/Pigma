@@ -126,6 +126,8 @@ struct SelectionContextNode {
     width: i64,
     #[serde(default)]
     height: i64,
+    #[serde(flatten)]
+    lineage: canvas::ComponentLineage,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -12245,6 +12247,38 @@ rl.on('line', line => {
     }
 
     #[test]
+    fn selection_context_requests_keep_component_lineage() {
+        let request: Envelope = serde_json::from_value(json!({
+            "cmd": "steer",
+            "selectionContext": {
+                "selection": [{
+                    "id": "I12:34;56:78", "type": "TEXT",
+                    "owningInstanceId": "12:34", "owningInstanceName": "Button",
+                    "mainComponentId": "8:2", "mainComponentName": "Primary",
+                    "mainComponentPageName": "Components", "isRemoteComponent": false,
+                    "samePageInstanceCount": 2
+                }]
+            }
+        }))
+        .unwrap();
+        let context = request.selection_context.unwrap();
+        let node = &context.selection[0];
+        assert_eq!(node.id, "I12:34;56:78");
+        assert_eq!(
+            node.lineage,
+            canvas::ComponentLineage {
+                owning_instance_id: Some("12:34".into()),
+                owning_instance_name: Some("Button".into()),
+                main_component_id: Some("8:2".into()),
+                main_component_name: Some("Primary".into()),
+                main_component_page_name: Some("Components".into()),
+                is_remote_component: Some(false),
+                same_page_instance_count: Some(2),
+            }
+        );
+    }
+
+    #[test]
     fn selection_context_prompt_formatting_and_display_stripping() {
         let ctx = SelectionContext {
             file_key: Some("fileAbc".into()),
@@ -12259,6 +12293,7 @@ rl.on('line', line => {
                     node_type: "COMPONENT".into(),
                     width: 120,
                     height: 40,
+                    ..SelectionContextNode::default()
                 },
                 SelectionContextNode {
                     id: "12:35".into(),
@@ -12266,6 +12301,7 @@ rl.on('line', line => {
                     node_type: "TEXT".into(),
                     width: 64,
                     height: 20,
+                    ..SelectionContextNode::default()
                 },
             ],
         };
@@ -12343,9 +12379,18 @@ rl.on('line', line => {
                     selection: vec![canvas::SelectionNode {
                         id: "12:34".into(),
                         name: "Card".into(),
-                        node_type: "FRAME".into(),
+                        node_type: "INSTANCE".into(),
                         width: 320,
                         height: 180,
+                        lineage: canvas::ComponentLineage {
+                            owning_instance_id: Some("12:34".into()),
+                            owning_instance_name: Some("Card".into()),
+                            main_component_id: Some("8:9".into()),
+                            main_component_name: Some("Library card".into()),
+                            is_remote_component: Some(true),
+                            same_page_instance_count: Some(1),
+                            ..canvas::ComponentLineage::default()
+                        },
                     }],
                 })
             }
@@ -12463,7 +12508,14 @@ rl.on('line', line => {
         let sel = wait_event(&|e| e["event"] == "selection_changed");
         assert_eq!(sel["fileKey"], "fileKey1");
         assert_eq!(sel["selectionCount"], 1);
-        assert_eq!(sel["selection"][0]["id"], "12:34");
+        assert_eq!(
+            sel["selection"][0],
+            json!({
+                "id": "12:34", "name": "Card", "type": "INSTANCE", "width": 320, "height": 180,
+                "owningInstanceId": "12:34", "owningInstanceName": "Card", "mainComponentId": "8:9",
+                "mainComponentName": "Library card", "isRemoteComponent": true, "samePageInstanceCount": 1
+            })
+        );
 
         // 5. capture_selection_snapshot emits PNG image payload
         session.dispatch_command(Envelope {

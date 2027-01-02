@@ -225,11 +225,24 @@ function createTogglePropertiesIcon(doc) {
   return svg;
 }
 
+function normalizeComponentLineage(item) {
+  const lineage = {};
+  for (const key of ['owningInstanceId', 'owningInstanceName', 'mainComponentId', 'mainComponentName', 'mainComponentPageName']) {
+    if (typeof item[key] === 'string') lineage[key] = item[key];
+  }
+  if (typeof item.isRemoteComponent === 'boolean') lineage.isRemoteComponent = item.isRemoteComponent;
+  if (Number.isSafeInteger(item.samePageInstanceCount) && item.samePageInstanceCount >= 0) {
+    lineage.samePageInstanceCount = item.samePageInstanceCount;
+  }
+  return lineage;
+}
+
 function normalizeSelectionPayload(data) {
   const rawItems = Array.isArray(data?.selection) ? data.selection : [];
   const selection = rawItems
     .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim())
     .map(item => ({
+      ...normalizeComponentLineage(item),
       id: item.id.trim(),
       name: typeof item.name === 'string' ? item.name.trim() : '',
       type: typeof item.type === 'string' ? item.type.trim() : '',

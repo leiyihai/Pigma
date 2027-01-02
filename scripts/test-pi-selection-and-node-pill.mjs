@@ -367,7 +367,12 @@ test('Selection Chip reacts to selection_changed, injects selectionContext on se
     selection: [
       { id: '12:34', name: 'Button', type: 'COMPONENT', width: 120, height: 40 },
       { id: '12:35', name: 'Icon', type: 'VECTOR', width: 16, height: 16 },
-      { id: '12:36', name: 'Label', type: 'TEXT', width: 64, height: 18 },
+      {
+        id: 'I12:40;12:36', name: 'Label', type: 'TEXT', width: 64, height: 18,
+        owningInstanceId: '12:40', owningInstanceName: 'Confirm', mainComponentId: '12:34',
+        mainComponentName: 'Button', mainComponentPageName: 'Components',
+        isRemoteComponent: false, samePageInstanceCount: 2,
+      },
     ],
   };
   panel.emitHost({ event: 'selection_changed', ...selectionPayload });

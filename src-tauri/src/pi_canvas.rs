@@ -156,6 +156,25 @@ pub(super) struct ConnectedFile {
     pub shown: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ComponentLineage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owning_instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owning_instance_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_component_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_component_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_component_page_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_remote_component: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_page_instance_count: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SelectionNode {
     pub id: String,
@@ -166,6 +185,8 @@ pub(super) struct SelectionNode {
     pub width: i64,
     #[serde(default)]
     pub height: i64,
+    #[serde(flatten)]
+    pub lineage: ComponentLineage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1103,6 +1124,34 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::sync::Barrier;
+
+    #[test]
+    fn selection_snapshot_round_trips_optional_component_lineage() {
+        let nodes = json!([
+            {
+                "id": "I12:34;56:78", "name": "Label", "type": "TEXT", "width": 64, "height": 18,
+                "owningInstanceId": "12:34", "owningInstanceName": "Button",
+                "mainComponentId": "8:2", "mainComponentName": "Primary",
+                "mainComponentPageName": "Components", "isRemoteComponent": false,
+                "samePageInstanceCount": 2
+            },
+            {
+                "id": "12:35", "name": "Icon", "type": "INSTANCE", "width": 16, "height": 16,
+                "owningInstanceId": "12:35", "owningInstanceName": "Icon",
+                "mainComponentId": "8:3", "mainComponentName": "Library icon",
+                "isRemoteComponent": true, "samePageInstanceCount": 1
+            },
+            {
+                "id": "12:36", "name": "Missing", "type": "INSTANCE", "width": 16, "height": 16,
+                "owningInstanceId": "12:36", "owningInstanceName": "Missing",
+                "isRemoteComponent": false
+            },
+            { "id": "12:37", "name": "Card", "type": "FRAME", "width": 320, "height": 180 }
+        ]);
+        let raw = json!({"status": "ok", "selection": nodes});
+        let snapshot = parse_selection_snapshot("demo", &raw).unwrap();
+        assert_eq!(serde_json::to_value(snapshot).unwrap()["selection"], nodes);
+    }
 
     struct FakeHost {
         files: Mutex<Vec<ConnectedFile>>,
