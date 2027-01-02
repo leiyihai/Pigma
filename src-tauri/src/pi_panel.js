@@ -167,6 +167,20 @@
       [data-pigma-pi-pick-hud] button:hover { background: var(--color-bg-hover, #8882); }
       [data-pigma-pi-pick-hud] .pigma-pi-pick-finish { background: #0d79db; color: white; }
       [data-pigma-pi-pick-hud] .pigma-pi-pick-finish:hover { background: #0966bc; }
+      .pigma-pi-pick-notice {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 50%;
+        transform: translateX(-50%);
+        width: max-content;
+        max-width: min(290px, 90vw);
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: inherit;
+        box-shadow: inherit;
+        white-space: normal;
+        pointer-events: none;
+      }
       [data-pigma-pi-collapsing="true"] {
         transition: transform 200ms cubic-bezier(0.2, 0, 0, 1),
                     opacity 180ms ease,
@@ -737,7 +751,12 @@
     };
     const finish = makeAction('✓ 完成选择', 'pick_finish');
     finish.className = 'pigma-pi-pick-finish';
-    hud.append(label, finish, makeAction('取消', 'pick_cancel'));
+    const notice = document.createElement('span');
+    notice.className = 'pigma-pi-pick-notice';
+    notice.setAttribute('role', 'status');
+    notice.hidden = true;
+    notice.textContent = '已锁定前 30 个图层，如需整体处理请直接选外层父画框';
+    hud.append(label, finish, makeAction('取消', 'pick_cancel'), notice);
     const api = window.figma;
     const samples = [];
     let seen = '';
@@ -758,7 +777,7 @@
       signal('pick_cancel', [id]);
       return;
     }
-    pick = { id, hud, label, api, capture, samples, collapsed: false };
+    pick = { id, hud, label, notice, api, capture, samples, collapsed: false };
     api?.on?.('selectionchange', capture);
     api?.on?.('currentpagechange', capture);
     document.body.append(hud);
@@ -780,7 +799,7 @@
     if (pick?.id !== id) return;
     const text = `正在从画布选择（已选 ${count} 项）`;
     if (pick.label.textContent !== text) pick.label.textContent = text;
-    pick.label.title = limited ? '已锁定前 30 个图层，如需整体处理请直接选外层父画框' : '';
+    if (pick.notice.hidden === limited) pick.notice.hidden = !limited;
   };
 
   const restore = (opts = {}) => {

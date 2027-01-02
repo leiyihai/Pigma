@@ -144,9 +144,9 @@ export class SelectionChip {
     if (!this.sample(data)) return false;
     const pick = this.#pick;
     if (data.ok) {
-      this.#locked = { source: pick.source, ...pick.output };
+      this.#locked = pick.output.context.selectionCount ? { source: pick.source, ...pick.output } : null;
       this.#live = pick.current;
-      this.#dismissed = null;
+      this.#dismissed = this.#locked ? null : signature(this.#live);
     } else {
       this.#live = pick.preLive;
       this.#dismissed = pick.preDismissed;
@@ -167,7 +167,8 @@ export class SelectionChip {
     }
     const context = { ...view.context, selection: view.context.selection.filter(node => node.id !== id) };
     context.selectionCount = context.selection.length;
-    this.#locked = { source: this.#source, context, truncated: false };
+    if (context.selectionCount) this.#locked = { source: this.#source, context, truncated: false };
+    else this.dismiss();
   }
 
   sent(context) {
