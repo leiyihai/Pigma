@@ -697,6 +697,282 @@ test('ThreadViewport searchMessages, stepSearchMatch, and clearSearch highlight 
   }
 });
 
+test('adaptive tables support card view for 5+ cols, nowrap short cells, small table bar, and 6-row collapse threshold', async () => {
+  const env = installDomEnv();
+  try {
+    const { renderSafeMarkdown } = await import(`../dist/pi-panel/markdown.js?t=${Date.now()}-adaptive-tables`);
+    const container = env.doc.createElement('div');
+    const fullscreens = [];
+    const copied = [];
+
+    const fiveColTable = [
+      '| Token | Type | Light | Dark | Description |',
+      '| --- | --- | --- | --- | --- |',
+      '| bg-primary | color | #3B82F6 | #1D4ED8 | Primary interactive button background across states |',
+      '| spacing-md | size | 12px | 12px | Default spacing between cards |',
+    ].join('\n');
+
+    const fourColTable = [
+      '| A | B | C | D |',
+      '| --- | --- | --- | --- |',
+      '| x | 1 | 2 | 3 |',
+    ].join('\n');
+
+    const sixRowTable = [
+      '| Name | Value |',
+      '| --- | --- |',
+      '| r1 | 10px |',
+      '| r2 | 20px |',
+      '| r3 | 30px |',
+      '| r4 | 40px |',
+      '| r5 | 50px |',
+      '| r6 | 60px |',
+    ].join('\n');
+
+    const smallTable = [
+      '| Key | Val |',
+      '| --- | --- |',
+      '| radius | 12px |',
+    ].join('\n');
+
+    renderSafeMarkdown(
+      container,
+      [fiveColTable, fourColTable, sixRowTable, smallTable].join('\n\n'),
+      {
+        onOpenFullscreen: p => fullscreens.push(p),
+        onCopy: t => { copied.push(t); return true; },
+      },
+    );
+
+    const collapsibles = container.querySelectorAll('.aui-md-collapsible');
+    assert.equal(collapsibles.length, 3, '5-col, 4-col, and 6-row tables should collapse; 2-col 1-row should not');
+
+    // 5-col table defaults to cards view with badge and toggle-view button
+    const c5 = collapsibles[0].querySelector('.aui-md-table-container');
+    assert.equal(c5.getAttribute('data-cols'), '5');
+    assert.equal(c5.getAttribute('data-view'), 'cards');
+    const toggle5 = collapsibles[0].querySelector('[data-action="toggle-view"]');
+    assert.ok(toggle5);
+    assert.equal(toggle5.textContent, '表格');
+    toggle5.dispatchEvent(new FakeEvent('click'));
+    assert.equal(c5.getAttribute('data-view'), 'table');
+    assert.equal(toggle5.textContent, '卡片');
+
+    const cards = c5.querySelectorAll('.aui-md-table-card');
+    assert.equal(cards.length, 2);
+    assert.equal(collectText(cards[0].querySelector('.aui-md-table-card-title')), 'bg-primary');
+    assert.equal(collectText(cards[0].querySelector('.aui-md-table-card-badge')), 'color');
+    const fields = cards[0].querySelectorAll('.aui-md-table-card-field');
+    assert.equal(fields.length, 3);
+    assert.equal(collectText(fields[0].querySelector('.aui-md-table-card-key')), 'Light');
+    assert.ok(fields[0].querySelector('.aui-md-color-swatch'), 'inline markdown color swatch renders in card values');
+
+    // Short cells get data-nowrap="true", long prose does not
+    const tds = c5.querySelectorAll('tbody tr')[0].querySelectorAll('td');
+    assert.equal(tds[0].getAttribute('data-nowrap'), 'true');
+    assert.equal(tds[2].getAttribute('data-nowrap'), 'true');
+    assert.equal(tds[4].getAttribute('data-nowrap'), null);
+
+    // 4-col table defaults to table view with toggle-view button
+    const c4 = collapsibles[1].querySelector('.aui-md-table-container');
+    assert.equal(c4.getAttribute('data-view'), 'table');
+    const toggle4 = collapsibles[1].querySelector('[data-action="toggle-view"]');
+    assert.equal(toggle4.textContent, '卡片');
+    toggle4.dispatchEvent(new FakeEvent('click'));
+    assert.equal(c4.getAttribute('data-view'), 'cards');
+    assert.equal(toggle4.textContent, '表格');
+
+    // 6-row narrow table collapses without toggle-view button
+    assert.equal(collapsibles[2].querySelector('[data-action="toggle-view"]'), null);
+
+    // Small table is not collapsible and has lightweight .aui-md-table-bar
+    const allContainers = container.querySelectorAll('.aui-md-table-container');
+    const smallContainer = allContainers[3];
+    assert.equal(smallContainer.closest('.aui-md-collapsible'), null);
+    const smallBar = smallContainer.querySelector('.aui-md-table-bar');
+    assert.ok(smallBar);
+    smallBar.querySelector('[data-action="fullscreen"]').dispatchEvent(new FakeEvent('click'));
+    smallBar.querySelector('[data-action="copy"]').dispatchEvent(new FakeEvent('click'));
+    assert.equal(fullscreens.length, 1);
+    assert.equal(fullscreens[0].kind, 'table');
+    assert.deepEqual(copied, [smallTable]);
+
+    // disableCollapsible forces table view and omits table bar
+    const previewContainer = env.doc.createElement('div');
+    renderSafeMarkdown(previewContainer, fiveColTable, { disableCollapsible: true });
+    assert.equal(previewContainer.querySelector('.aui-md-collapsible'), null);
+    assert.equal(previewContainer.querySelector('.aui-md-table-bar'), null);
+    assert.equal(previewContainer.querySelector('.aui-md-table-container').getAttribute('data-view'), 'table');
+  } finally {
+    env.restore();
+  }
+});
+
+test('code blocks default to soft-wrap with toggle, collapse at >18 lines, and swatches show copied feedback', async () => {
+  const env = installDomEnv();
+  try {
+    const { renderSafeMarkdown } = await import(`../dist/pi-panel/markdown.js?t=${Date.now()}-code-wrap`);
+    const container = env.doc.createElement('div');
+    const lines18 = Array.from({ length: 18 }, (_, i) => `const a${i} = ${i};`).join('\n');
+    const lines19 = Array.from({ length: 19 }, (_, i) => `const b${i} = ${i};`).join('\n');
+    renderSafeMarkdown(container, `颜色 #3B82F6\n\n\`\`\`js\n${lines18}\n\`\`\`\n\n\`\`\`js\n${lines19}\n\`\`\``, {
+      onCopy: () => true,
+    });
+
+    const collapsibles = container.querySelectorAll('.aui-md-collapsible');
+    assert.equal(collapsibles.length, 1, '19-line code block collapses while 18-line does not');
+
+    const blocks = container.querySelectorAll('.aui-md-code-block');
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0].getAttribute('data-wrap'), 'true');
+    const actions = blocks[0].querySelector('.aui-md-code-actions');
+    assert.ok(actions);
+    const wrapBtn = actions.querySelector('button.aui-md-code-wrap[data-action="toggle-wrap"]');
+    assert.ok(wrapBtn);
+    assert.equal(wrapBtn.textContent, '换行');
+    assert.equal(wrapBtn.getAttribute('data-active'), 'true');
+    assert.ok(actions.querySelector('.aui-code-copy.aui-md-code-copy'));
+
+    wrapBtn.dispatchEvent(new FakeEvent('click'));
+    assert.equal(blocks[0].getAttribute('data-wrap'), 'false');
+    assert.equal(wrapBtn.getAttribute('data-active'), 'false');
+
+    const swatch = container.querySelector('.aui-md-color-swatch');
+    swatch.dispatchEvent(new FakeEvent('click'));
+    assert.equal(swatch.getAttribute('data-copied'), 'true');
+  } finally {
+    env.restore();
+  }
+});
+
+test('quote popover clamps left within root width, search registers CSS highlights, user mentions render node pills, and question card supports keyboard shortcuts', async () => {
+  const env = installDomEnv();
+  const prevCSS = globalThis.CSS;
+  const prevHighlight = globalThis.Highlight;
+  try {
+    const highlightMap = new Map();
+    globalThis.CSS = { highlights: highlightMap };
+    globalThis.Highlight = class FakeHighlight {
+      constructor(...ranges) { this.ranges = ranges; }
+    };
+    env.doc.createRange = () => ({
+      startNode: null,
+      startOffset: 0,
+      endNode: null,
+      endOffset: 0,
+      setStart(n, o) { this.startNode = n; this.startOffset = o; },
+      setEnd(n, o) { this.endNode = n; this.endOffset = o; },
+    });
+    env.doc.createTreeWalker = rootNode => {
+      const textNodes = [];
+      const walk = n => {
+        if (!n) return;
+        if (n.nodeType === 3) {
+          textNodes.push(n);
+          return;
+        }
+        if (n.children && n.children.length > 0) {
+          for (const ch of n.children) walk(ch);
+        } else if (n.textContent) {
+          textNodes.push({ nodeType: 3, nodeValue: n.textContent, textContent: n.textContent });
+        }
+      };
+      walk(rootNode);
+      let idx = 0;
+      return { nextNode: () => (idx < textNodes.length ? textNodes[idx++] : null) };
+    };
+
+    const { ThreadViewport } = await import(`../dist/pi-panel/thread.js?t=${Date.now()}-d1-thread`);
+    const { root, viewport } = env.createThreadRoot();
+    const revealed = [];
+    const copied = [];
+    const answered = [];
+    const thread = new ThreadViewport(root, {
+      onRevealNode: payload => revealed.push(payload),
+      onCopy: text => { copied.push(text); return true; },
+      onAnswerQuestion: payload => answered.push(payload),
+    });
+
+    // User message @图层 node pills
+    const rawUserText = '请修改 @图层:HeroCard(10:2) 和 @图层:主按钮(12-34) 的圆角';
+    const userArticle = thread.appendUserMessage({ text: rawUserText, userTurnIndex: 0 });
+    const pills = userArticle.querySelectorAll('button.pi-node-pill');
+    assert.equal(pills.length, 2);
+    assert.equal(pills[0].getAttribute('data-node-id'), '10:2');
+    assert.equal(pills[0].textContent, 'HeroCard');
+    assert.equal(pills[1].getAttribute('data-node-id'), '12:34');
+    assert.equal(pills[1].textContent, '主按钮');
+    pills[0].dispatchEvent(new FakeEvent('click'));
+    assert.deepEqual(revealed, [{ nodeId: '10:2', fileKey: null, label: 'HeroCard' }]);
+    userArticle.querySelector('[data-action="copy-user"]').dispatchEvent(new FakeEvent('click'));
+    assert.deepEqual(copied, [rawUserText]);
+
+    // Quote popover right-edge clamping (rootRect.left=20, width=320 -> maxLeft=232)
+    thread.finishAssistantMessage('m1', { text: '建议使用圆角 12px 和主色 #3B82F6', stopReason: 'stop' });
+    const assistantContent = viewport.querySelector('.aui-assistant-content');
+    const pNode = assistantContent.querySelector('p');
+    env.setSelection({
+      toString: () => '圆角 12px',
+      anchorNode: pNode,
+      focusNode: pNode,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        commonAncestorContainer: pNode,
+        getBoundingClientRect: () => ({ left: 320, top: 120, width: 60, height: 18 }),
+      }),
+    });
+    viewport.dispatchEvent(new FakeEvent('mouseup'));
+    const popover = root.querySelector('.aui-quote-popover');
+    assert.equal(popover.hidden, false);
+    assert.equal(popover.style.left, '232px');
+
+    // Word-level search highlight registration & cleanup
+    const res = thread.searchMessages('圆角');
+    assert.deepEqual(res, { total: 2, current: 1 });
+    assert.ok(highlightMap.has('pi-search-match'));
+    assert.ok(highlightMap.has('pi-search-active'));
+    assert.equal(highlightMap.get('pi-search-match').ranges.length, 2);
+    assert.equal(highlightMap.get('pi-search-active').ranges.length, 1);
+
+    thread.stepSearchMatch(1);
+    assert.equal(highlightMap.get('pi-search-active').ranges.length, 1);
+    thread.clearSearch();
+    assert.equal(highlightMap.has('pi-search-match'), false);
+    assert.equal(highlightMap.has('pi-search-active'), false);
+
+    // Question Card keyboard shortcuts (1..9 and Enter)
+    const card = thread.renderQuestionCard('q-kbd-1', {
+      title: '选择圆角方案',
+      questions: [{ question: '圆角大小', options: ['8px', '12px', '16px'], isMultiSelect: false }],
+    }, { messageId: 'm1' });
+    const noteInput = card.querySelector('.pi-question-note');
+    // Digit inside INPUT should NOT toggle option pill
+    card.dispatchEvent(new FakeEvent('keydown', { key: '2', target: noteInput }));
+    const optPills = card.querySelectorAll('.pi-question-pill');
+    assert.equal(optPills[1].getAttribute('aria-pressed'), 'false');
+
+    // Digit outside INPUT toggles option 2
+    card.dispatchEvent(new FakeEvent('keydown', { key: '2', target: card }));
+    assert.equal(optPills[1].getAttribute('aria-pressed'), 'true');
+
+    // Composing Enter must not submit
+    card.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', isComposing: true, target: card }));
+    assert.equal(answered.length, 0);
+
+    // Normal Enter submits
+    card.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', target: card }));
+    assert.equal(answered.length, 1);
+    assert.equal(answered[0].dialogId, 'q-kbd-1');
+    assert.equal(answered[0].cancelled, false);
+  } finally {
+    if (prevCSS === undefined) delete globalThis.CSS;
+    else globalThis.CSS = prevCSS;
+    if (prevHighlight === undefined) delete globalThis.Highlight;
+    else globalThis.Highlight = prevHighlight;
+    env.restore();
+  }
+});
+
 test('markdown.js and thread.js never use innerHTML', () => {
   const mdSrc = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'markdown.js'), 'utf8');
   const threadSrc = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-panel', 'thread.js'), 'utf8');

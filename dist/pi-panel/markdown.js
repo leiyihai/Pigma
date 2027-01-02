@@ -24,9 +24,9 @@ const RGB_COLOR_RE = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i
 const RGBA_COLOR_RE = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\s*\)$/i;
 const INLINE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-zA-Z_-])/;
 const INLINE_RGB_COLOR_RE = /^rgba?\([^)\n]{5,48}\)/i;
-const COLLAPSE_CODE_MIN_LINES = 30;
+const COLLAPSE_CODE_MIN_LINES = 18;
 const COLLAPSE_TABLE_MIN_COLS = 4;
-const COLLAPSE_TABLE_MIN_ROWS = 8;
+const COLLAPSE_TABLE_MIN_ROWS = 6;
 const MAX_HIGHLIGHT_CHARS = 40000;
 
 const ALERT_LABELS = {
@@ -126,6 +126,7 @@ function createColorSwatchButton(color, options = {}) {
   btn.setAttribute('title', `复制色值 ${color}`);
   btn.setAttribute('aria-label', `复制色值 ${color}`);
   btn.style.backgroundColor = color;
+  let copiedTimer = null;
   btn.addEventListener('click', event => {
     event?.preventDefault?.();
     event?.stopPropagation?.();
@@ -134,6 +135,13 @@ function createColorSwatchButton(color, options = {}) {
     } else {
       void defaultCopyText(color);
     }
+    btn.setAttribute('data-copied', 'true');
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      btn.removeAttribute('data-copied');
+      copiedTimer = null;
+    }, 1200);
+    copiedTimer?.unref?.();
   });
   return btn;
 }
@@ -849,22 +857,7 @@ function defaultExportFilename(kind, language) {
   return `snippet.${ext}`;
 }
 
-function wrapCollapsibleBlock(contentEl, { kind, title, metaLabel, rawText, language = '' }, options = {}) {
-  const wrap = document.createElement('div');
-  wrap.className = 'aui-md-collapsible';
-  wrap.setAttribute('data-collapsed', 'true');
-  wrap.setAttribute('data-kind', kind);
-
-  const toolbar = document.createElement('div');
-  toolbar.className = 'aui-md-collapsible-toolbar';
-
-  const meta = document.createElement('span');
-  meta.className = 'aui-md-collapsible-meta';
-  meta.textContent = metaLabel;
-
-  const actions = document.createElement('div');
-  actions.className = 'aui-md-collapsible-actions';
-
+function createActionFullscreenButton({ title, kind, rawText, language = '' }, options = {}) {
   const fullscreenBtn = document.createElement('button');
   fullscreenBtn.type = 'button';
   fullscreenBtn.className = 'aui-md-collapsible-btn';
@@ -873,7 +866,10 @@ function wrapCollapsibleBlock(contentEl, { kind, title, metaLabel, rawText, lang
   fullscreenBtn.addEventListener('click', () => {
     options.onOpenFullscreen?.({ title, kind, text: rawText, language });
   });
+  return fullscreenBtn;
+}
 
+function createActionCopyButton(rawText, options = {}) {
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'aui-md-collapsible-btn';
@@ -897,7 +893,29 @@ function wrapCollapsibleBlock(contentEl, { kind, title, metaLabel, rawText, lang
       copyBtn.dataset.copied = 'false';
       resetTimer = null;
     }, 1500);
+    resetTimer?.unref?.();
   });
+  return copyBtn;
+}
+
+function wrapCollapsibleBlock(contentEl, { kind, title, metaLabel, rawText, language = '', extraActions = [] }, options = {}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'aui-md-collapsible';
+  wrap.setAttribute('data-collapsed', 'true');
+  wrap.setAttribute('data-kind', kind);
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'aui-md-collapsible-toolbar';
+
+  const meta = document.createElement('span');
+  meta.className = 'aui-md-collapsible-meta';
+  meta.textContent = metaLabel;
+
+  const actions = document.createElement('div');
+  actions.className = 'aui-md-collapsible-actions';
+
+  const fullscreenBtn = createActionFullscreenButton({ title, kind, rawText, language }, options);
+  const copyBtn = createActionCopyButton(rawText, options);
 
   const exportBtn = document.createElement('button');
   exportBtn.type = 'button';
@@ -911,7 +929,7 @@ function wrapCollapsibleBlock(contentEl, { kind, title, metaLabel, rawText, lang
     });
   });
 
-  actions.append(fullscreenBtn, copyBtn, exportBtn);
+  actions.append(...extraActions, fullscreenBtn, copyBtn, exportBtn);
   toolbar.append(meta, actions);
 
   const body = document.createElement('div');
@@ -939,6 +957,7 @@ function wrapCollapsibleBlock(contentEl, { kind, title, metaLabel, rawText, lang
 function createCodeBlock(language, codeText, options = {}) {
   const wrapper = document.createElement('div');
   wrapper.className = 'aui-md-code-block';
+  wrapper.setAttribute('data-wrap', 'true');
 
   const header = document.createElement('div');
   header.className = 'aui-code-header aui-md-code-header';
@@ -946,6 +965,23 @@ function createCodeBlock(language, codeText, options = {}) {
   const lang = document.createElement('span');
   lang.className = 'aui-code-lang aui-md-code-lang';
   lang.textContent = language || '代码';
+
+  const codeActions = document.createElement('div');
+  codeActions.className = 'aui-md-code-actions';
+
+  const wrapBtn = document.createElement('button');
+  wrapBtn.type = 'button';
+  wrapBtn.className = 'aui-md-code-wrap';
+  wrapBtn.setAttribute('data-action', 'toggle-wrap');
+  wrapBtn.setAttribute('data-active', 'true');
+  wrapBtn.setAttribute('aria-pressed', 'true');
+  wrapBtn.textContent = '换行';
+  wrapBtn.addEventListener('click', () => {
+    const nextWrap = wrapper.getAttribute('data-wrap') !== 'true';
+    wrapper.setAttribute('data-wrap', nextWrap ? 'true' : 'false');
+    wrapBtn.setAttribute('data-active', nextWrap ? 'true' : 'false');
+    wrapBtn.setAttribute('aria-pressed', nextWrap ? 'true' : 'false');
+  });
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
@@ -970,8 +1006,10 @@ function createCodeBlock(language, codeText, options = {}) {
       copyBtn.dataset.copied = 'false';
       resetTimer = null;
     }, 1500);
+    resetTimer?.unref?.();
   });
-  header.append(lang, copyBtn);
+  codeActions.append(wrapBtn, copyBtn);
+  header.append(lang, codeActions);
 
   const pre = document.createElement('pre');
   pre.className = 'aui-md-pre';
@@ -993,6 +1031,16 @@ function createCodeBlock(language, codeText, options = {}) {
     }, options);
   }
   return wrapper;
+}
+
+function isNowrapTableCell(rawCell) {
+  const trimmed = String(rawCell ?? '').trim().replace(/^`+|`+$/g, '').trim();
+  if (!trimmed || trimmed.length > 14) return false;
+  if (isValidColorLiteral(trimmed)) return true;
+  if (/^[+-]?\d+(?:\.\d+)?(?:\s*(?:px|rem|em|%|vh|vw|ms|s|deg|pt|dp|sp|fr|x|×|:)\s*\d*(?:\.\d+)?(?:px|rem|em|%)?)?$/i.test(trimmed)) {
+    return true;
+  }
+  return /^[A-Za-z0-9_.:/#@+-]+$/.test(trimmed);
 }
 
 function splitTableCells(row) {
@@ -1142,6 +1190,12 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
       }
       const rawTableText = lines.slice(tableStartIdx, i).join('\n');
 
+      const tableContainer = document.createElement('div');
+      tableContainer.className = 'aui-md-table-container';
+      tableContainer.setAttribute('data-cols', String(headers.length));
+      const defaultView = !options.disableCollapsible && headers.length >= 5 ? 'cards' : 'table';
+      tableContainer.setAttribute('data-view', defaultView);
+
       const wrap = document.createElement('div');
       wrap.className = 'aui-md-table-wrapper';
       const table = document.createElement('table');
@@ -1158,31 +1212,108 @@ export function renderSafeMarkdown(container, rawText, options = {}, depth = 0) 
       thead.append(headTr);
       table.append(thead);
 
+      const cards = document.createElement('div');
+      cards.className = 'aui-md-table-cards';
+
       if (rows.length > 0) {
         const tbody = document.createElement('tbody');
         for (const r of rows) {
           const tr = document.createElement('tr');
           for (let c = 0; c < headers.length; c++) {
+            const cellRaw = r[c] ?? '';
             const td = document.createElement('td');
             if (aligns[c] && aligns[c] !== 'left') td.dataset.align = aligns[c];
-            renderInlineSafe(td, r[c] ?? '', 0, options);
+            if (isNowrapTableCell(cellRaw)) td.setAttribute('data-nowrap', 'true');
+            renderInlineSafe(td, cellRaw, 0, options);
             tr.append(td);
           }
           tbody.append(tr);
+
+          const card = document.createElement('div');
+          card.className = 'aui-md-table-card';
+
+          const cardHead = document.createElement('div');
+          cardHead.className = 'aui-md-table-card-head';
+          const cardTitle = document.createElement('span');
+          cardTitle.className = 'aui-md-table-card-title';
+          renderInlineSafe(cardTitle, r[0] ?? '', 0, options);
+          cardHead.append(cardTitle);
+
+          const col1Raw = String(r[1] ?? '').trim();
+          const col1Plain = col1Raw.replace(/^`+|`+$/g, '').trim();
+          const hasBadge = headers.length >= 3 && col1Plain.length > 0 && col1Plain.length <= 18;
+          if (hasBadge) {
+            const badge = document.createElement('span');
+            badge.className = 'aui-md-table-card-badge';
+            renderInlineSafe(badge, col1Raw, 0, options);
+            cardHead.append(badge);
+          }
+
+          const cardGrid = document.createElement('div');
+          cardGrid.className = 'aui-md-table-card-grid';
+          const startCol = hasBadge ? 2 : 1;
+          for (let c = startCol; c < headers.length; c++) {
+            const field = document.createElement('div');
+            field.className = 'aui-md-table-card-field';
+            const keyEl = document.createElement('span');
+            keyEl.className = 'aui-md-table-card-key';
+            renderInlineSafe(keyEl, headers[c] ?? '', 0, options);
+            const valEl = document.createElement('span');
+            valEl.className = 'aui-md-table-card-val';
+            renderInlineSafe(valEl, r[c] ?? '', 0, options);
+            field.append(keyEl, valEl);
+            cardGrid.append(field);
+          }
+
+          card.append(cardHead, cardGrid);
+          cards.append(card);
         }
         table.append(tbody);
       }
 
       wrap.append(table);
-      if (!options.disableCollapsible && (headers.length >= COLLAPSE_TABLE_MIN_COLS || rows.length >= COLLAPSE_TABLE_MIN_ROWS)) {
-        container.append(wrapCollapsibleBlock(wrap, {
+      const isCollapsible = !options.disableCollapsible
+        && (headers.length >= COLLAPSE_TABLE_MIN_COLS || rows.length >= COLLAPSE_TABLE_MIN_ROWS);
+      if (isCollapsible) {
+        tableContainer.append(wrap, cards);
+        const extraActions = [];
+        if (headers.length >= 4) {
+          const viewBtn = document.createElement('button');
+          viewBtn.type = 'button';
+          viewBtn.className = 'aui-md-collapsible-btn';
+          viewBtn.setAttribute('data-action', 'toggle-view');
+          viewBtn.textContent = defaultView === 'cards' ? '表格' : '卡片';
+          viewBtn.addEventListener('click', () => {
+            const currentView = tableContainer.getAttribute('data-view') === 'cards' ? 'cards' : 'table';
+            const nextView = currentView === 'cards' ? 'table' : 'cards';
+            tableContainer.setAttribute('data-view', nextView);
+            viewBtn.textContent = nextView === 'cards' ? '表格' : '卡片';
+          });
+          extraActions.push(viewBtn);
+        }
+        container.append(wrapCollapsibleBlock(tableContainer, {
           kind: 'table',
           title: '表格预览',
           metaLabel: `表格 · ${rows.length} 行 × ${headers.length} 列`,
           rawText: rawTableText,
+          extraActions,
         }, options));
       } else {
-        container.append(wrap);
+        if (!options.disableCollapsible) {
+          const tableBar = document.createElement('div');
+          tableBar.className = 'aui-md-table-bar';
+          const barActions = document.createElement('div');
+          barActions.className = 'aui-md-collapsible-actions';
+          barActions.append(
+            createActionFullscreenButton({ title: '表格预览', kind: 'table', rawText: rawTableText }, options),
+            createActionCopyButton(rawTableText, options),
+          );
+          tableBar.append(barActions);
+          tableContainer.append(tableBar, wrap, cards);
+        } else {
+          tableContainer.append(wrap, cards);
+        }
+        container.append(tableContainer);
       }
       continue;
     }

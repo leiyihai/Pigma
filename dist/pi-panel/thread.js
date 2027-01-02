@@ -662,6 +662,37 @@ function getElementText(node) {
   return '';
 }
 
+const USER_NODE_MENTION_RE = /@图层:([^()\r\n]+?)\(([A-Za-z0-9:;%-]+)\)/g;
+
+function collectSearchTextRanges(rootEl, needleLower) {
+  if (!rootEl || !needleLower) return [];
+  if (typeof document === 'undefined' || typeof document.createRange !== 'function' || typeof document.createTreeWalker !== 'function') {
+    return [];
+  }
+  const showText = typeof NodeFilter !== 'undefined' && NodeFilter.SHOW_TEXT ? NodeFilter.SHOW_TEXT : 4;
+  const ranges = [];
+  const walker = document.createTreeWalker(rootEl, showText);
+  let node = walker.nextNode();
+  while (node) {
+    const text = String(node.nodeValue ?? node.textContent ?? '');
+    if (text) {
+      const lower = text.toLowerCase();
+      let pos = 0;
+      while (pos < lower.length) {
+        const idx = lower.indexOf(needleLower, pos);
+        if (idx < 0) break;
+        const range = document.createRange();
+        range.setStart(node, idx);
+        range.setEnd(node, idx + needleLower.length);
+        ranges.push(range);
+        pos = idx + needleLower.length;
+      }
+    }
+    node = walker.nextNode();
+  }
+  return ranges;
+}
+
 export class ThreadViewport {
   constructor(rootEl, options = {}) {
     this.root = rootEl;
@@ -703,6 +734,7 @@ export class ThreadViewport {
     this.blobUrls = new Set();
     this.lastLightboxCopyAt = 0;
     this.searchMatches = [];
+    this.searchMatchRanges = new Map();
     this.searchActiveIndex = -1;
     this.searchQuery = '';
     this.quoteSelectionText = '';
@@ -1127,12 +1159,41 @@ export class ThreadViewport {
     const rect = range?.getBoundingClientRect?.();
     const rootRect = this.root.getBoundingClientRect?.();
     if (rect && rootRect && (rect.width > 0 || rect.height > 0)) {
-      const left = Math.max(8, Math.round(rect.left - rootRect.left));
+      const rawLeft = Math.round(rect.left - rootRect.left);
+      const maxLeft = Math.max(8, Math.round((rootRect.width || 0) - 88));
+      const left = Math.min(Math.max(8, rawLeft), maxLeft);
       const top = Math.max(8, Math.round(rect.top - rootRect.top - 34));
       this.quotePopover.style.left = `${left}px`;
       this.quotePopover.style.top = `${top}px`;
     }
     this.quotePopover.hidden = false;
+  }
+
+  syncSearchHighlights() {
+    const registry = globalThis.CSS?.highlights;
+    const HighlightCtor = globalThis.Highlight;
+    if (!registry || typeof HighlightCtor !== 'function') return;
+    try {
+      const allRanges = [];
+      for (const article of this.searchMatches) {
+        const list = this.searchMatchRanges.get(article);
+        if (list?.length) allRanges.push(...list);
+      }
+      if (allRanges.length > 0) {
+        registry.set('pi-search-match', new HighlightCtor(...allRanges));
+      } else {
+        registry.delete('pi-search-match');
+      }
+      const activeArticle = this.searchMatches[this.searchActiveIndex] ?? null;
+      const activeRanges = activeArticle ? (this.searchMatchRanges.get(activeArticle) || []) : [];
+      if (activeRanges.length > 0) {
+        registry.set('pi-search-active', new HighlightCtor(...activeRanges));
+      } else {
+        registry.delete('pi-search-active');
+      }
+    } catch {
+      // Ignore unsupported highlight registry errors
+    }
   }
 
   clearSearch() {
@@ -1154,8 +1215,18 @@ export class ThreadViewport {
       }
     }
     this.searchMatches = [];
+    this.searchMatchRanges.clear();
     this.searchActiveIndex = -1;
     this.searchQuery = '';
+    const registry = globalThis.CSS?.highlights;
+    if (registry) {
+      try {
+        registry.delete('pi-search-match');
+        registry.delete('pi-search-active');
+      } catch {
+        // Ignore highlight cleanup errors
+      }
+    }
   }
 
   searchMessages(query) {
@@ -1165,6 +1236,7 @@ export class ThreadViewport {
       return { total: 0, current: 0 };
     }
     this.searchQuery = needle;
+    const canHighlight = Boolean(globalThis.CSS?.highlights && typeof document?.createRange === 'function');
     for (const child of this.viewport.children || []) {
       if (child.nodeType !== 1) continue;
       const classes = String(child.className || '').split(/\s+/);
@@ -1174,6 +1246,9 @@ export class ThreadViewport {
       if (getElementText(contentEl).toLowerCase().includes(needle)) {
         child.setAttribute('data-search-match', 'true');
         this.searchMatches.push(child);
+        if (canHighlight) {
+          this.searchMatchRanges.set(child, collectSearchTextRanges(contentEl, needle));
+        }
       }
     }
     if (this.searchMatches.length === 0) {
@@ -1182,6 +1257,7 @@ export class ThreadViewport {
     this.searchActiveIndex = 0;
     const active = this.searchMatches[0];
     active.setAttribute('data-search-active', 'true');
+    this.syncSearchHighlights();
     active.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     return { total: this.searchMatches.length, current: 1 };
   }
@@ -1200,6 +1276,7 @@ export class ThreadViewport {
     this.searchActiveIndex = ((this.searchActiveIndex + step) % len + len) % len;
     const next = this.searchMatches[this.searchActiveIndex];
     next.setAttribute('data-search-active', 'true');
+    this.syncSearchHighlights();
     next.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     return { total: len, current: this.searchActiveIndex + 1 };
   }
@@ -1706,6 +1783,45 @@ export class ThreadViewport {
     textarea.setSelectionRange?.(textarea.value.length, textarea.value.length);
   }
 
+  renderUserBubbleContent(bubble, rawText) {
+    USER_NODE_MENTION_RE.lastIndex = 0;
+    const nodes = [];
+    let lastIndex = 0;
+    let matched = false;
+    let match;
+    while ((match = USER_NODE_MENTION_RE.exec(rawText)) !== null) {
+      const label = String(match[1] ?? '').trim();
+      const nodeId = normalizeFigmaNodeId(match[2]);
+      if (!nodeId) continue;
+      matched = true;
+      if (match.index > lastIndex) {
+        nodes.push(document.createTextNode(rawText.slice(lastIndex, match.index)));
+      }
+      const displayLabel = label || nodeId;
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'pi-node-pill';
+      pill.setAttribute('data-node-id', nodeId);
+      pill.textContent = displayLabel;
+      pill.setAttribute('title', `在画布中定位：${displayLabel} (${nodeId})`);
+      pill.addEventListener('click', event => {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        this.onRevealNode?.({ nodeId, fileKey: null, label: displayLabel });
+      });
+      nodes.push(pill);
+      lastIndex = match.index + match[0].length;
+    }
+    if (!matched) {
+      bubble.textContent = rawText;
+      return;
+    }
+    if (lastIndex < rawText.length) {
+      nodes.push(document.createTextNode(rawText.slice(lastIndex)));
+    }
+    bubble.append(...nodes);
+  }
+
   appendUserMessage({ text = '', images = [], files = [], userTurnIndex = null, branch = null }) {
     const rawText = String(text ?? '');
     const article = document.createElement('article');
@@ -1760,7 +1876,7 @@ export class ThreadViewport {
     if (rawText.length > 0) {
       bubble = document.createElement('div');
       bubble.className = 'aui-user-message-content';
-      bubble.textContent = rawText;
+      this.renderUserBubbleContent(bubble, rawText);
       article.append(bubble);
     }
 
@@ -2198,6 +2314,9 @@ export class ThreadViewport {
     resultEl.hidden = true;
 
     const record = { id, kind, card, body, actions, resultEl, resolved: false };
+    const optionPillActions = [];
+    let primarySubmit = null;
+    let cancelBtnRef = null;
 
     const lockCard = (cancelled, summaryText) => {
       if (record.resolved) return;
@@ -2233,13 +2352,16 @@ export class ThreadViewport {
       cancelBtn.className = 'pi-question-btn pi-question-cancel';
       cancelBtn.setAttribute('data-action', 'cancel');
       cancelBtn.textContent = '取消';
+      cancelBtnRef = cancelBtn;
 
-      confirmBtn.addEventListener('click', () => {
-        if (record.resolved) return;
+      const doConfirm = () => {
+        if (record.resolved || confirmBtn.disabled) return;
         const value = JSON.stringify({ confirmed: true, answer: '确认执行' });
         lockCard(false, '已确认执行');
         this.onAnswerQuestion?.({ dialogId: id, value, cancelled: false });
-      });
+      };
+      primarySubmit = { button: confirmBtn, run: doConfirm };
+      confirmBtn.addEventListener('click', doConfirm);
       cancelBtn.addEventListener('click', () => {
         if (record.resolved) return;
         lockCard(true, '已取消操作');
@@ -2268,6 +2390,7 @@ export class ThreadViewport {
       cancelBtn.className = 'pi-question-btn pi-question-cancel';
       cancelBtn.setAttribute('data-action', 'cancel');
       cancelBtn.textContent = '取消';
+      cancelBtnRef = cancelBtn;
 
       const syncSubmitDisabled = () => {
         const hasAnyInput = questionStates.some(st => st.selected.size > 0 || st.noteInput.value.trim().length > 0);
@@ -2300,8 +2423,8 @@ export class ThreadViewport {
             pill.setAttribute('aria-pressed', 'false');
             pill.setAttribute('data-value', optValue);
             pill.textContent = optLabel || optValue;
-            pill.addEventListener('click', () => {
-              if (record.resolved) return;
+            const togglePill = () => {
+              if (record.resolved || pill.disabled) return;
               if (isMulti) {
                 if (selected.has(optValue)) {
                   selected.delete(optValue);
@@ -2320,7 +2443,9 @@ export class ThreadViewport {
                 }
               }
               syncSubmitDisabled();
-            });
+            };
+            pill.addEventListener('click', togglePill);
+            optionPillActions.push({ pill, toggle: togglePill });
             buttons.push(pill);
             optWrap.append(pill);
           }
@@ -2346,7 +2471,7 @@ export class ThreadViewport {
 
       syncSubmitDisabled();
 
-      submitBtn.addEventListener('click', () => {
+      const doSubmit = () => {
         if (record.resolved || submitBtn.disabled) return;
         const answers = questionStates.map(st => {
           const picked = [...st.selected];
@@ -2367,7 +2492,9 @@ export class ThreadViewport {
           value: JSON.stringify({ answers }),
           cancelled: false,
         });
-      });
+      };
+      primarySubmit = { button: submitBtn, run: doSubmit };
+      submitBtn.addEventListener('click', doSubmit);
 
       cancelBtn.addEventListener('click', () => {
         if (record.resolved) return;
@@ -2377,6 +2504,31 @@ export class ThreadViewport {
 
       actions.append(cancelBtn, submitBtn);
     }
+
+    card.addEventListener('keydown', event => {
+      if (record.resolved) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = String(event.key ?? '');
+      const targetTag = String(event.target?.tagName ?? '').toUpperCase();
+      const isEditable = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
+      if (!isEditable && /^[1-9]$/.test(key)) {
+        const idx = Number(key) - 1;
+        const item = optionPillActions[idx];
+        if (item && !item.pill.disabled) {
+          event.preventDefault?.();
+          item.toggle();
+        }
+        return;
+      }
+      if (key === 'Enter' && !event.shiftKey) {
+        if (event.target && event.target === cancelBtnRef) return;
+        if (primarySubmit && !primarySubmit.button.disabled) {
+          event.preventDefault?.();
+          primarySubmit.run();
+        }
+      }
+    });
 
     card.append(header, body, actions, resultEl);
     this.questionCards.set(id, record);
