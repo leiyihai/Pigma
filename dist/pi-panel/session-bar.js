@@ -124,6 +124,8 @@ export class SessionBar {
     this.onOpenHistory = typeof options.onOpenHistory === 'function' ? options.onOpenHistory : null;
     this.onRenameSession = typeof options.onRenameSession === 'function' ? options.onRenameSession : null;
     this.onSelectSession = typeof options.onSelectSession === 'function' ? options.onSelectSession : null;
+    this.onPinSession = typeof options.onPinSession === 'function' ? options.onPinSession : null;
+    this.onDeleteSession = typeof options.onDeleteSession === 'function' ? options.onDeleteSession : null;
     this.onInvalidRename = typeof options.onInvalidRename === 'function' ? options.onInvalidRename : null;
 
     this.titleBtn = headerRoot.querySelector('[data-role="session-title"]') || headerRoot.querySelector('.pi-session-title');
@@ -144,6 +146,7 @@ export class SessionBar {
     this.renaming = false;
     this.cancellingRename = false;
     this.disabled = false;
+    this.confirmingDeleteKey = null;
     this.searchInput = null;
     this.listEl = null;
 
@@ -271,6 +274,11 @@ export class SessionBar {
         if (!this.popoverOpen) return;
         if (!this.root.contains?.(event?.target)) {
           this.closePopover();
+          return;
+        }
+        if (this.confirmingDeleteKey !== null && !event?.target?.closest?.('[data-action="delete"]')) {
+          this.confirmingDeleteKey = null;
+          this._renderList();
         }
       });
     }
@@ -388,6 +396,7 @@ export class SessionBar {
     if (!this.popover) return;
     if (this.renaming) this.cancelRename();
     this.popoverOpen = true;
+    this.confirmingDeleteKey = null;
     this.popover.hidden = false;
     const trigger = this.historyBtn || this.titleBtn;
     trigger?.setAttribute('aria-expanded', 'true');
@@ -401,6 +410,7 @@ export class SessionBar {
   closePopover() {
     if (!this.popover) return;
     this.popoverOpen = false;
+    this.confirmingDeleteKey = null;
     this.popover.hidden = true;
     const trigger = this.historyBtn || this.titleBtn;
     trigger?.setAttribute('aria-expanded', 'false');
@@ -409,6 +419,12 @@ export class SessionBar {
 
   updateSessions(sessions) {
     this.sessions = Array.isArray(sessions) ? sessions : [];
+    if (
+      this.confirmingDeleteKey !== null &&
+      !this.sessions.some(item => item?.key === this.confirmingDeleteKey)
+    ) {
+      this.confirmingDeleteKey = null;
+    }
     this._renderList();
   }
 
@@ -434,14 +450,20 @@ export class SessionBar {
     }
 
     const nodes = filtered.map(item => {
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pi-session-item';
-      btn.setAttribute('role', 'option');
-      btn.dataset.sessionKey = String(item.key ?? '');
-      btn.dataset.current = item.isCurrent ? 'true' : 'false';
-      btn.setAttribute('aria-selected', item.isCurrent ? 'true' : 'false');
-      btn.disabled = Boolean(this.disabled && !item.isCurrent);
+      const row = doc.createElement('div');
+      row.className = 'pi-session-item';
+      row.setAttribute('role', 'option');
+      row.tabIndex = this.disabled && !item.isCurrent ? -1 : 0;
+      row.dataset.sessionKey = String(item.key ?? '');
+      row.dataset.current = item.isCurrent ? 'true' : 'false';
+      row.dataset.pinned = item.pinned ? 'true' : 'false';
+      row.setAttribute('aria-selected', item.isCurrent ? 'true' : 'false');
+      if (this.disabled && !item.isCurrent) {
+        row.setAttribute('aria-disabled', 'true');
+      }
+
+      const main = doc.createElement('div');
+      main.className = 'pi-session-item-main';
 
       const topRow = doc.createElement('div');
       topRow.className = 'pi-session-item-top';
@@ -451,6 +473,13 @@ export class SessionBar {
         dot.setAttribute('aria-hidden', 'true');
         dot.textContent = '●';
         topRow.append(dot);
+      }
+      if (item.pinned) {
+        const pinBadge = doc.createElement('span');
+        pinBadge.className = 'pi-session-item-pin';
+        pinBadge.setAttribute('aria-label', '已置顶');
+        pinBadge.textContent = '★';
+        topRow.append(pinBadge);
       }
       const label = doc.createElement('span');
       label.className = 'pi-session-item-title';
@@ -469,8 +498,60 @@ export class SessionBar {
       const timeText = formatSessionTime(item.updatedAtMs);
       meta.textContent = timeText ? `${count} 条消息 · ${timeText}` : `${count} 条消息`;
 
-      btn.append(topRow, meta);
-      btn.addEventListener('click', () => {
+      main.append(topRow, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'pi-session-item-actions';
+
+      const pinBtn = doc.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'pi-session-action-btn pi-session-pin-btn';
+      pinBtn.setAttribute('data-action', 'pin');
+      pinBtn.setAttribute('aria-label', item.pinned ? '取消置顶会话' : '置顶会话');
+      pinBtn.textContent = item.pinned ? '取消置顶' : '置顶';
+      pinBtn.disabled = Boolean(this.disabled);
+      pinBtn.addEventListener('click', event => {
+        event?.stopPropagation?.();
+        event?.preventDefault?.();
+        if (this.disabled) return;
+        if (this.confirmingDeleteKey !== null) {
+          this.confirmingDeleteKey = null;
+          this._renderList();
+        }
+        this.onPinSession?.(item.key, !item.pinned);
+      });
+
+      const isConfirming = this.confirmingDeleteKey === item.key;
+      const deleteBtn = doc.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'pi-session-action-btn pi-session-delete-btn';
+      deleteBtn.setAttribute('data-action', 'delete');
+      deleteBtn.dataset.confirming = isConfirming ? 'true' : 'false';
+      deleteBtn.setAttribute('aria-label', isConfirming ? '确认删除会话' : '删除会话');
+      deleteBtn.textContent = isConfirming ? '确认删除' : '删除';
+      deleteBtn.disabled = Boolean(this.disabled);
+      deleteBtn.addEventListener('click', event => {
+        event?.stopPropagation?.();
+        event?.preventDefault?.();
+        if (this.disabled) return;
+        if (this.confirmingDeleteKey === item.key) {
+          this.confirmingDeleteKey = null;
+          this._renderList();
+          this.onDeleteSession?.(item.key);
+        } else {
+          this.confirmingDeleteKey = item.key;
+          this._renderList();
+        }
+      });
+
+      actions.append(pinBtn, deleteBtn);
+      row.append(main, actions);
+
+      row.addEventListener('click', () => {
+        if (this.confirmingDeleteKey !== null) {
+          this.confirmingDeleteKey = null;
+          this._renderList();
+        }
         if (item.isCurrent) {
           this.closePopover();
           return;
@@ -479,7 +560,7 @@ export class SessionBar {
         this.closePopover();
         this.onSelectSession?.(item.key);
       });
-      return btn;
+      return row;
     });
 
     this.listEl.replaceChildren(...nodes);
