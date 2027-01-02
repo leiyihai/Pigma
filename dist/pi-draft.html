@@ -36,7 +36,7 @@
     <section class="aui-thread-root" aria-label="Pi 对话">
       <div class="aui-thread-viewport" role="log" aria-live="polite"></div>
       <div class="pi-welcome" data-role="welcome" aria-label="欢迎引导"></div>
-      <button type="button" class="aui-thread-scroll-to-bottom" aria-label="回到最新" hidden>回到最新</button>
+      <button type="button" class="aui-thread-scroll-to-bottom" aria-label="回到最新" title="回到最新" hidden></button>
     </section>
     <section class="pi-composer" aria-label="输入区">
       <div id="pi-slash-commands" class="pi-slash-menu" role="listbox" aria-label="斜杠指令" data-role="slash-menu" hidden></div>
@@ -47,6 +47,12 @@
       <div class="pi-selection-chip" data-role="selection-chip" hidden></div>
       <div class="pi-context-warning" data-role="context-warning" role="alert" hidden></div>
       <div class="pi-quote-chips" data-role="quote-chips" hidden></div>
+      <section class="pi-status-bar" aria-label="会话状态">
+        <div id="pi-workspaces" class="pi-status-popover pi-workspace-popover" data-role="workspace-popover" hidden></div>
+        <button type="button" class="pi-status-btn pi-workspace-btn" data-role="workspace-btn" aria-label="项目工作区" aria-expanded="false" aria-controls="pi-workspaces" disabled>
+          <span data-role="workspace-label">工作区</span><span aria-hidden="true">▾</span>
+        </button>
+      </section>
       <div class="pi-composer-box">
         <ul aria-label="参考图附件"></ul>
         <textarea aria-label="Pi 草稿" placeholder="输入内容，或粘贴/拖入图片与文档（Enter 发送，Shift+Enter 换行）" autocomplete="off" spellcheck="false"></textarea>
@@ -54,18 +60,13 @@
           <button type="button" class="pi-attach-btn" data-role="attach-btn" aria-label="添加附件" title="添加图片或常用文档">+</button>
           <div class="pi-composer-controls" data-role="composer-controls"></div>
           <div class="pi-composer-actions">
+            <div class="pi-composer-status" data-role="composer-status"></div>
             <button type="button" class="pi-steer" aria-label="立即转向" title="立即转向（Alt+Enter）" hidden></button>
             <button type="button" class="pi-stop" aria-label="停止" title="停止当前任务" hidden></button>
             <button type="button" class="pi-send" data-mode="send" aria-label="发送" title="发送（Enter）"></button>
           </div>
         </div>
       </div>
-    </section>
-    <section class="pi-status-bar" aria-label="会话状态">
-      <div id="pi-workspaces" class="pi-status-popover pi-workspace-popover" data-role="workspace-popover" hidden></div>
-      <button type="button" class="pi-status-btn pi-workspace-btn" data-role="workspace-btn" aria-label="项目工作区" aria-expanded="false" aria-controls="pi-workspaces" disabled>
-        <span data-role="workspace-label">工作区</span><span aria-hidden="true">▾</span>
-      </button>
     </section>
   </main>
 </body>

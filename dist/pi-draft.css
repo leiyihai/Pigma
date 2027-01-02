@@ -473,21 +473,30 @@ main {
 
 .aui-thread-scroll-to-bottom {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
   z-index: 5;
-  padding: 4px 10px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-secondary);
   color: var(--text);
   box-shadow: var(--shadow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  font-size: 11px;
-  line-height: 1.4;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
 .aui-thread-scroll-to-bottom:hover {
   background: var(--bg-tertiary, var(--hover));
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--border));
+}
+.aui-scroll-down-icon {
+  display: block;
 }
 
 /* Restrained empty-session welcome overlay */
@@ -769,18 +778,26 @@ main {
   color: var(--text-secondary);
 }
 
-/* Message-level action bars (copy / regenerate / edit & resend) */
+/* Message-level action bars (iconized copy / regenerate / fork / edit) */
+.aui-user-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+  min-height: 24px;
+}
+
 .aui-message-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 2px;
+  gap: 2px;
 }
 
 .aui-user-actions {
   justify-content: flex-end;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity 140ms ease;
 }
 
 .aui-user-message:hover .aui-user-actions,
@@ -790,8 +807,13 @@ main {
 
 .aui-assistant-actions {
   justify-content: flex-start;
-  opacity: 0.72;
-  transition: opacity 120ms ease;
+  margin-top: 2px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.aui-assistant-message[data-last-assistant="true"] .aui-assistant-actions {
+  opacity: 0.62;
 }
 
 .aui-assistant-message:hover .aui-assistant-actions,
@@ -800,15 +822,23 @@ main {
 }
 
 .aui-message-action-btn {
-  padding: 2px 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
-  font: inherit;
-  font-size: 11px;
-  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.aui-action-icon {
+  display: block;
 }
 
 .aui-message-action-btn:hover:not(:disabled) {
@@ -1593,6 +1623,20 @@ main {
   background: var(--bg-secondary);
 }
 
+.pi-composer li.pi-image-thumb {
+  position: relative;
+  padding: 0;
+  gap: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  transition: border-color 120ms ease;
+}
+.pi-composer li.pi-image-thumb:hover {
+  border-color: var(--brand);
+}
+
 .pi-composer li button {
   padding: 1px 6px;
   font-size: 10.5px;
@@ -1607,12 +1651,41 @@ main {
   color: var(--text);
 }
 
+.pi-composer li.pi-image-thumb .pi-image-thumb-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.pi-composer li.pi-image-thumb .pi-image-thumb-remove:hover {
+  background: var(--error);
+  border-color: var(--error);
+  color: #ffffff;
+}
+.pi-thumb-remove-icon {
+  display: block;
+}
+
 .pi-composer img {
-  max-width: 64px;
-  max-height: 48px;
-  object-fit: contain;
-  border-radius: 4px;
-  border: 1px solid var(--border);
+  display: block;
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 7px;
+  border: none;
+  cursor: zoom-in;
 }
 
 .pi-composer li.pi-file-chip {
@@ -1762,8 +1835,37 @@ main {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+.pi-composer-status {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.pi-composer-status:empty {
+  display: none;
+}
+
+.pi-context-ring-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.pi-context-ring-btn:hover:not(:disabled),
+.pi-context-ring-btn[data-open="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.pi-context-ring-btn[data-high="true"] {
+  color: var(--error);
 }
 
 .pi-steer {
@@ -1892,11 +1994,19 @@ button {
 .pi-insert button { margin: 2px; }
 .pi-insert img { vertical-align: middle; }
 
-/* #99 compact status footer, searchable model/thinking picker, and session details */
+/* #99 compact popover host anchored above composer box */
 .pi-status-bar {
-  position: relative; flex-shrink: 0; min-width: 0; max-width: 100%;
-  display: flex; flex-direction: column; gap: 6px;
+  position: relative;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   font-size: 11px;
+}
+.pi-status-bar:empty {
+  display: none;
 }
 .pi-status-footer {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
@@ -2366,12 +2476,12 @@ button {
   cursor: not-allowed;
 }
 
-/* Steps Bar (composer) & collapsed assistant steps summary badge */
+/* Steps Bar (composer) & collapsed assistant steps summary badge — Figma UI3 native */
 .pi-steps-bar {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid var(--pi-border, var(--border));
+  border-radius: 8px;
   background: var(--bg-secondary);
   min-width: 0;
   max-width: 100%;
@@ -2382,15 +2492,15 @@ button {
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 8px 10px;
   border: none;
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 11px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
 }
@@ -2402,6 +2512,23 @@ button {
   outline-offset: -2px;
 }
 
+.pi-steps-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  color: var(--text-secondary);
+  transition: transform 140ms ease;
+}
+.pi-steps-header[aria-expanded="true"] .pi-steps-chevron {
+  transform: rotate(90deg);
+}
+.pi-steps-chevron-svg {
+  display: block;
+}
+
 .pi-steps-header-text {
   min-width: 0;
   flex: 1;
@@ -2410,21 +2537,44 @@ button {
   white-space: nowrap;
 }
 
-.pi-steps-chevron {
-  flex-shrink: 0;
-  font-size: 10px;
+.pi-steps-title-label {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pi-steps-counter {
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.pi-steps-active-label {
+  color: var(--text-secondary);
+  font-weight: 450;
+}
+
+.pi-steps-progress-track {
+  width: 100%;
+  height: 2px;
+  background: color-mix(in srgb, var(--border) 65%, transparent);
+  overflow: hidden;
+}
+
+.pi-steps-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--brand, #0d99ff);
+  transition: width 180ms ease;
 }
 
 .pi-steps-list {
   margin: 0;
-  padding: 4px 8px 6px;
+  padding: 4px 10px 6px;
   list-style: none;
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-height: 150px;
+  gap: 0;
+  max-height: 168px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
@@ -2432,38 +2582,66 @@ button {
 
 .pi-step-item {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 11px;
-  line-height: 1.4;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.35;
   color: var(--text-secondary);
 }
 .pi-step-item[data-status="in_progress"] {
   color: var(--text);
-  font-weight: 550;
+  font-weight: 500;
 }
 .pi-step-item[data-status="in_progress"] .pi-step-icon {
-  color: var(--brand);
+  color: var(--brand, #0d99ff);
+}
+.pi-step-item[data-status="in_progress"] .pi-step-svg {
+  animation: pi-step-spin 1s linear infinite;
 }
 .pi-step-item[data-status="done"] {
   color: var(--text-secondary);
 }
 .pi-step-item[data-status="done"] .pi-step-icon {
-  color: var(--brand);
+  color: var(--brand, #0d99ff);
+}
+.pi-step-item[data-status="pending"] {
+  color: var(--text-tertiary);
 }
 .pi-step-item[data-status="skipped"] {
   color: var(--text-tertiary);
   text-decoration: line-through;
 }
 .pi-step-item[data-status="failed"] {
-  color: var(--error);
+  color: var(--error, #f24822);
+}
+
+@keyframes pi-step-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-step-item[data-status="in_progress"] .pi-step-svg {
+    animation: none;
+  }
+  .pi-steps-chevron,
+  .pi-steps-progress-fill {
+    transition: none;
+  }
 }
 
 .pi-step-icon {
   flex-shrink: 0;
-  width: 12px;
-  text-align: center;
-  font-size: 10.5px;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pi-step-svg {
+  display: block;
 }
 
 .pi-step-title {
@@ -2478,24 +2656,48 @@ button {
 }
 
 .aui-steps-summary-badge {
-  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
+  display: inline-block;
+  max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 999px;
+  background: var(--bg-secondary);
   overflow: hidden;
   font-size: 11px;
 }
+.aui-steps-summary-badge[open] {
+  display: block;
+  border-radius: 8px;
+}
 
 .aui-steps-summary-toggle {
-  display: block;
-  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
   cursor: pointer;
   user-select: none;
   color: var(--text-secondary);
-  line-height: 1.4;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  list-style: none;
+}
+.aui-steps-summary-toggle::-webkit-details-marker {
+  display: none;
+}
+.aui-steps-summary-badge[open] .aui-steps-summary-toggle {
+  display: flex;
+  width: 100%;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 .aui-steps-summary-toggle:hover {
   background: var(--hover);
   color: var(--text);
+}
+.aui-steps-badge-icon {
+  display: block;
+  flex-shrink: 0;
+  color: var(--brand, #0d99ff);
 }
 
 /* Inline Question Card & destructive confirm gate */
@@ -2708,52 +2910,53 @@ button {
   outline-offset: 1px;
 }
 
-/* Single-file Session Tree branch pager */
-.aui-user-message[data-has-branches="true"] .aui-user-actions {
-  opacity: 1;
-}
-
+/* Single-file Session Tree branch pager (always visible, crisp pill badge) */
 .aui-branch-pager {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 1px 4px;
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: 5px;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: 10.5px;
+  padding: 2px 5px;
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 10%, var(--bg-secondary));
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
+  opacity: 1;
+  flex-shrink: 0;
 }
 
 .aui-branch-btn {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: none;
-  border-radius: 3px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-secondary);
-  font: inherit;
-  font-size: 11px;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .aui-branch-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
+  color: var(--brand);
 }
 .aui-branch-btn:disabled {
-  opacity: 0.35;
+  opacity: 0.32;
   cursor: default;
+}
+.aui-branch-icon {
+  display: block;
 }
 
 .aui-branch-indicator {
-  padding: 0 2px;
+  padding: 0 3px;
   user-select: none;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Context overload warning banner (>80%) */

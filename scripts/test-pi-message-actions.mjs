@@ -333,15 +333,27 @@ test('assistant message footer shows copy full markdown and regenerate only afte
 
     const copyBtn = actions.querySelector('[data-action="copy-assistant"]');
     const regenBtn = actions.querySelector('[data-action="regenerate"]');
-    assert.equal(copyBtn.textContent, '复制全文');
-    assert.equal(regenBtn.textContent, '重新生成');
+    const forkBtn = actions.querySelector('[data-action="fork-session"]');
+    assert.equal(copyBtn.textContent, '');
+    assert.equal(copyBtn.getAttribute('aria-label'), '复制全文');
+    assert.equal(copyBtn.getAttribute('title'), '复制全文');
+    assert.ok(copyBtn.querySelector('svg'), 'copy button should render an SVG icon');
+    assert.equal(regenBtn.textContent, '');
+    assert.equal(regenBtn.getAttribute('aria-label'), '重新生成');
+    assert.equal(regenBtn.getAttribute('title'), '重新生成');
+    assert.ok(regenBtn.querySelector('svg'), 'regenerate button should render an SVG icon');
+    assert.equal(forkBtn.getAttribute('title'), '另存为新会话');
+    assert.ok(forkBtn.querySelector('svg'), 'fork session button should render an SVG icon');
 
     copyBtn.dispatchEvent(new FakeEvent('click'));
     await flushMicrotasks();
     assert.deepEqual(copied, [rawMd]);
-    assert.equal(copyBtn.textContent, '已复制');
+    assert.equal(copyBtn.dataset.copied, 'true');
+    assert.equal(copyBtn.getAttribute('title'), '已复制');
+    assert.ok(copyBtn.querySelector('svg'));
     env.flushTimers();
-    assert.equal(copyBtn.textContent, '复制全文');
+    assert.equal(copyBtn.dataset.copied, 'false');
+    assert.equal(copyBtn.getAttribute('title'), '复制全文');
 
     regenBtn.dispatchEvent(new FakeEvent('click'));
     assert.deepEqual(regenerated, [{ userTurnIndex: 2, messageId: 'm1' }]);
@@ -373,13 +385,20 @@ test('user message hover actions support copy and inline edit-and-resend with ke
     assert.ok(actions, 'user hover action bar should exist');
     const copyBtn = actions.querySelector('[data-action="copy-user"]');
     const editBtn = actions.querySelector('[data-action="edit-user"]');
-    assert.equal(copyBtn.textContent, '复制');
-    assert.equal(editBtn.textContent, '编辑并重发');
+    assert.equal(copyBtn.textContent, '');
+    assert.equal(copyBtn.getAttribute('aria-label'), '复制');
+    assert.equal(copyBtn.getAttribute('title'), '复制');
+    assert.ok(copyBtn.querySelector('svg'), 'user copy button should render an SVG icon');
+    assert.equal(editBtn.textContent, '');
+    assert.equal(editBtn.getAttribute('aria-label'), '编辑并重发');
+    assert.equal(editBtn.getAttribute('title'), '编辑并重发');
+    assert.ok(editBtn.querySelector('svg'), 'user edit button should render an SVG icon');
 
     copyBtn.dispatchEvent(new FakeEvent('click'));
     await flushMicrotasks();
     assert.deepEqual(copied, ['原始问题']);
-    assert.equal(copyBtn.textContent, '已复制');
+    assert.equal(copyBtn.dataset.copied, 'true');
+    assert.equal(copyBtn.getAttribute('title'), '已复制');
 
     // Open inline editor
     editBtn.dispatchEvent(new FakeEvent('click'));
@@ -557,6 +576,50 @@ test('mountPiPanel wires regenerate_turn, edit_and_resend, fallback draft restor
     assert.equal(userArticles[1].dataset.editing, 'false');
     assert.equal(statusLog[statusLog.length - 1].text, '未找到对应的可分叉条目，已回填草稿框');
     assert.equal(statusLog[statusLog.length - 1].isError, true);
+  } finally {
+    env.restore();
+  }
+});
+
+test('intermediate assistant messages in the same userTurnIndex hide action bars while final assistant shows icon actions', async () => {
+  const doc = createFakeDoc();
+  const env = installGlobals(doc);
+  try {
+    const { ThreadViewport, formatToolLabel } = await import(`../dist/pi-panel/thread.js?t=${Date.now()}-interm`);
+    const { root, viewport } = createThreadRoot(doc);
+    const thread = new ThreadViewport(root, { onCopy: async () => true });
+
+    // Scroll-to-bottom button renders circular SVG icon with tooltip
+    const scrollBtn = root.querySelector('.aui-thread-scroll-to-bottom');
+    assert.equal(scrollBtn.getAttribute('title'), '回到最新');
+    assert.equal(scrollBtn.getAttribute('aria-label'), '回到最新');
+    assert.ok(scrollBtn.querySelector('svg'), 'scroll-to-bottom button should contain an SVG icon');
+
+    // New Chinese labels for update_steps and ask_question
+    assert.equal(formatToolLabel('update_steps'), '更新步骤进度');
+    assert.equal(formatToolLabel('ask_question'), '发起澄清提问');
+
+    // Turn 0 has two intermediate tool steps and one final reply
+    thread.ensureAssistantMessage('t0-step1', { userTurnIndex: 0 });
+    thread.finishAssistantMessage('t0-step1', { text: '先读取画布', stopReason: 'toolUse' });
+    const a1 = viewport.querySelectorAll('.aui-assistant-message')[0];
+    assert.equal(a1.querySelector('.aui-assistant-actions').hidden, false);
+
+    thread.ensureAssistantMessage('t0-step2', { userTurnIndex: 0 });
+    assert.equal(a1.dataset.intermediate, 'true');
+    assert.equal(a1.querySelector('.aui-assistant-actions').hidden, true, 'earlier step in same turn hides actions bar');
+    thread.finishAssistantMessage('t0-step2', { text: '修改完成', stopReason: 'stop' });
+
+    const a2 = viewport.querySelectorAll('.aui-assistant-message')[1];
+    assert.equal(a2.dataset.intermediate, 'false');
+    assert.equal(a2.querySelector('.aui-assistant-actions').hidden, false, 'final assistant message shows actions bar');
+    assert.equal(a1.dataset.lastAssistant, 'false');
+    assert.equal(a2.dataset.lastAssistant, 'true');
+
+    // Even after settleAll, intermediate message stays hidden
+    thread.settleAll({ aborted: false });
+    assert.equal(a1.querySelector('.aui-assistant-actions').hidden, true);
+    assert.equal(a2.querySelector('.aui-assistant-actions').hidden, false);
   } finally {
     env.restore();
   }

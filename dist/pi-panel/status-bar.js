@@ -486,7 +486,7 @@ export class StatusBar {
 
     this.detailsPopover.append(detailsHeader, detailsList, this.usageDetailsSlot);
 
-    // 3. Compact footer
+    // 3. Compact controls & context ring trigger
     this.footer = document.createElement('div');
     this.footer.className = 'pi-status-footer';
     this.footer.setAttribute('data-role', 'status-footer');
@@ -498,44 +498,29 @@ export class StatusBar {
     this.thinkingTrigger.setAttribute('title', `推理档位：${UNKNOWN}`);
     this.thinkingTrigger.addEventListener('click', () => this.togglePicker());
 
-    const bindDetailsToggle = el => {
-      el.setAttribute('role', 'button');
-      el.setAttribute('tabindex', '0');
-      el.addEventListener('click', () => this.toggleDetails());
-      el.addEventListener('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault?.();
-          this.toggleDetails();
-        }
-      });
-    };
-
-    this.contextSummaryEl = document.createElement('span');
-    this.contextSummaryEl.className = 'pi-status-meta pi-status-context';
-    this.contextSummaryEl.setAttribute('data-role', 'context-summary');
-    bindDetailsToggle(this.contextSummaryEl);
-
-    // #100 subscription usage compact summary
-    this.usageSummarySlot = document.createElement('span');
-    this.usageSummarySlot.className = 'pi-status-meta pi-status-usage';
-    this.usageSummarySlot.setAttribute('data-role', 'usage-summary');
-    bindDetailsToggle(this.usageSummarySlot);
-
-    this.detailsToggle = makeButton('pi-status-btn pi-status-details', 'details-toggle', '详情', '');
-    this.detailsToggle.setAttribute('title', '会话与额度详情');
-    this.detailsToggle.setAttribute('aria-expanded', 'false');
-    this.detailsToggle.replaceChildren(createInfoIcon());
-    this.detailsToggle.addEventListener('click', () => this.toggleDetails());
+    this.contextSummaryEl = makeButton('pi-status-btn pi-context-ring-btn', 'context-summary', '会话与额度详情', '');
+    this.contextSummaryEl.setAttribute('aria-expanded', 'false');
+    this.contextSummaryEl.setAttribute('title', `上下文 ${UNKNOWN}`);
+    this.contextSummaryEl.addEventListener('click', () => this.toggleDetails());
 
     const workspaceBtn = this.callbacks.workspaceButton || null;
     const workspacePopover = this.callbacks.workspacePopover || null;
+    const statusSlot = this.callbacks.statusSlot || null;
     if (this.callbacks.controlsSlot) {
-      this.callbacks.controlsSlot.replaceChildren(this.modelTrigger, this.thinkingTrigger);
-      this.footer.append(
+      this.callbacks.controlsSlot.replaceChildren(
+        this.modelTrigger,
+        this.thinkingTrigger,
         ...(workspaceBtn ? [workspaceBtn] : []),
-        this.contextSummaryEl,
-        this.usageSummarySlot,
-        this.detailsToggle,
+      );
+      if (statusSlot) {
+        statusSlot.replaceChildren(this.contextSummaryEl);
+      } else {
+        this.callbacks.controlsSlot.append(this.contextSummaryEl);
+      }
+      this.root.replaceChildren(
+        this.pickerPopover,
+        this.detailsPopover,
+        ...(workspacePopover ? [workspacePopover] : []),
       );
     } else {
       this.footer.append(
@@ -543,17 +528,14 @@ export class StatusBar {
         this.modelTrigger,
         this.thinkingTrigger,
         this.contextSummaryEl,
-        this.usageSummarySlot,
-        this.detailsToggle,
+      );
+      this.root.replaceChildren(
+        this.pickerPopover,
+        this.detailsPopover,
+        ...(workspacePopover ? [workspacePopover] : []),
+        this.footer,
       );
     }
-
-    this.root.replaceChildren(
-      this.pickerPopover,
-      this.detailsPopover,
-      ...(workspacePopover ? [workspacePopover] : []),
-      this.footer,
-    );
   }
 
   isLocked() {
@@ -671,67 +653,29 @@ export class StatusBar {
     this.thinkingTrigger.textContent = thinkingLabel;
     this.thinkingTrigger.setAttribute('title', `推理档位：${thinkingLabel}`);
     this._renderContextSummary();
-    this._renderUsageSummary();
-    this.detailsToggle.setAttribute('aria-expanded', this.detailsOpen ? 'true' : 'false');
-    this.detailsToggle.setAttribute('data-open', this.detailsOpen ? 'true' : 'false');
+    this.contextSummaryEl.setAttribute('aria-expanded', this.detailsOpen ? 'true' : 'false');
+    this.contextSummaryEl.setAttribute('data-open', this.detailsOpen ? 'true' : 'false');
   }
 
   _renderContextSummary() {
     const ctx = this.status.stats?.contextUsage;
     const hasCtx = Boolean(ctx && isFiniteNumber(ctx.percent) && isFiniteNumber(ctx.contextWindow) && ctx.contextWindow > 0);
-    const pctText = hasCtx ? `${formatPercent(ctx.percent)}%` : UNKNOWN;
-    const winText = hasCtx ? formatContextWindow(ctx.contextWindow) : null;
-    const valEl = document.createElement('span');
-    valEl.className = 'pi-status-val';
-    valEl.textContent = pctText;
-    this.contextSummaryEl.replaceChildren(
-      createContextRingIcon(hasCtx ? ctx.percent : null),
-      valEl,
-    );
-    this.contextSummaryEl.setAttribute('title', hasCtx ? `上下文：${pctText} / ${winText}` : `上下文：${UNKNOWN}`);
-    this.contextSummaryEl.setAttribute('aria-label', hasCtx ? `上下文 ${pctText} / ${winText}` : `上下文 ${UNKNOWN}`);
-  }
-
-  _renderUsageSummary() {
+    const ctxText = hasCtx
+      ? `上下文 ${formatPercent(ctx.percent)}% / ${formatContextWindow(ctx.contextWindow)}`
+      : `上下文 ${UNKNOWN}`;
     const chosen = pickSummaryWindows(
       this.status.usage,
       this.status.modelChangedAtMs,
       this.status.model,
     );
-    if (chosen.length === 0) {
-      const valEl = document.createElement('span');
-      valEl.className = 'pi-status-val';
-      valEl.textContent = UNKNOWN;
-      this.usageSummarySlot.replaceChildren(createQuotaUnavailableIcon(), valEl);
-      this.usageSummarySlot.setAttribute('title', USAGE_UNAVAILABLE);
-      this.usageSummarySlot.setAttribute('aria-label', USAGE_UNAVAILABLE);
-      this.usageSummarySlot.setAttribute('data-state', 'unavailable');
-      return;
-    }
-    const chips = chosen.map(w => {
-      const chip = document.createElement('span');
-      chip.className = 'pi-usage-chip';
-      chip.setAttribute('data-window-kind', String(w.kind || 'quota'));
-      const isCalendar = w.kind === 'weekly' || w.kind === 'monthly';
-      const icon = isCalendar ? createCalendarIcon() : createClockIcon();
-      const val = document.createElement('span');
-      val.className = 'pi-status-val';
-      const pct = `${formatUsagePercent(w.remainingPercent)}%`;
-      val.textContent = pct;
-      const tip = `${formatUsageWindowLabel(w)}剩 ${pct}${formatUsageReset(w.resetsAt)}`;
-      chip.setAttribute('title', tip);
-      chip.append(icon, val);
-      return chip;
-    });
-    const summaryLabel = formatUsageSummary(
-      this.status.usage,
-      this.status.modelChangedAtMs,
-      this.status.model,
-    );
-    this.usageSummarySlot.replaceChildren(...chips);
-    this.usageSummarySlot.setAttribute('title', summaryLabel);
-    this.usageSummarySlot.setAttribute('aria-label', summaryLabel);
-    this.usageSummarySlot.setAttribute('data-state', 'ready');
+    const usageText = chosen.length > 0
+      ? chosen.map(w => `${formatUsageWindowLabel(w)}剩 ${formatUsagePercent(w.remainingPercent)}%`).join(' · ')
+      : '';
+    const tooltip = usageText ? `${ctxText} · ${usageText}` : ctxText;
+    this.contextSummaryEl.replaceChildren(createContextRingIcon(hasCtx ? ctx.percent : null));
+    this.contextSummaryEl.setAttribute('title', tooltip);
+    this.contextSummaryEl.setAttribute('aria-label', tooltip);
+    this.contextSummaryEl.setAttribute('data-high', hasCtx && ctx.percent >= 80 ? 'true' : 'false');
   }
 
   _renderDetails() {

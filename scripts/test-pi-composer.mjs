@@ -880,3 +880,115 @@ test('welcome state displays workspace name and 3 fill-only cards, hiding once m
     restore();
   }
 });
+
+test('pi-draft.js image thumbnail invokes previewer on click and uses compact corner SVG remove button', () => {
+  const { attachmentList, draftApi } = loadDraftScript();
+  const previews = [];
+  draftApi._setImagePreviewer(info => previews.push(info));
+
+  const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64');
+  const added = draftApi.addExternalAttachments([
+    { kind: 'image', mimeType: 'image/png', data: pngBase64 },
+  ]);
+  assert.equal(added, 1);
+
+  const thumb = attachmentList.querySelector('li.pi-image-thumb');
+  assert.ok(thumb, 'image attachment should render .pi-image-thumb');
+  const img = thumb.querySelector('img');
+  const removeBtn = thumb.querySelector('button.pi-image-thumb-remove');
+  assert.ok(img && removeBtn);
+  assert.equal(img.title, '点击查看大图');
+  assert.equal(removeBtn.textContent, '');
+  assert.equal(removeBtn.getAttribute('aria-label'), '移除参考图');
+  assert.equal(removeBtn.getAttribute('title'), '移除参考图');
+  assert.ok(removeBtn.querySelector('svg'), 'corner remove button should render SVG icon');
+
+  img.dispatchEvent(new FakeEvent('click'));
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].mimeType, 'image/png');
+  assert.equal(previews[0].base64, pngBase64);
+  assert.match(previews[0].url, /^blob:fake-/);
+
+  removeBtn.dispatchEvent(new FakeEvent('click'));
+  assert.equal(attachmentList.children.length, 0);
+  assert.equal(previews.length, 1, 'clicking remove must not trigger image preview');
+});
+
+test('streamlined composer bar mounts context ring inside composer toolbar with no separate bottom footer strip', async () => {
+  const env = setupPanelDom();
+  const composerStatus = env.doc.createElement('div');
+  composerStatus.className = 'pi-composer-status';
+  composerStatus.setAttribute('data-role', 'composer-status');
+  env.doc.body.append(composerStatus);
+
+  const restore = installGlobalShim(env.doc);
+  try {
+    const { mountPiPanel } = await import('../dist/pi-panel/app.js');
+    mountPiPanel({
+      headerRoot: env.header,
+      threadRoot: env.threadRoot,
+      welcomeRoot: env.welcomeRoot,
+      sendButton: env.sendBtn,
+      stopButton: env.stopBtn,
+      newSessionButton: env.newSessionBtn,
+      attachButton: env.attachBtn,
+      draftInput: env.draftInput,
+      statusRoot: env.statusRoot,
+      composerControls: env.composerControls,
+      composerStatus,
+      slashRoot: env.slashRoot,
+      queueRoot: env.queueRoot,
+      draftApi: env.draftApi,
+      host: env.host,
+      doc: env.doc,
+    });
+
+    // No separate bottom status footer inside statusRoot
+    assert.equal(env.statusRoot.querySelector('[data-role="status-footer"]'), null);
+    // Model, thinking, and workspace triggers live in composerControls
+    assert.ok(env.composerControls.querySelector('[data-role="model-trigger"]'));
+    assert.ok(env.composerControls.querySelector('[data-role="thinking-trigger"]'));
+    assert.ok(env.composerControls.querySelector('[data-role="workspace-btn"]'));
+
+    // Context ring sits inside composerStatus (toolbar right side) with SVG icon and no text clutter
+    const ringBtn = composerStatus.querySelector('[data-role="context-summary"]');
+    assert.ok(ringBtn, 'context ring button should mount inside composerStatus');
+    assert.ok(ringBtn.querySelector('svg.pi-context-ring'), 'context ring should render SVG');
+    assert.equal(ringBtn.textContent, '');
+
+    env.host.emit({
+      channel: 'pi-chat',
+      event: 'session_status',
+      status: {
+        model: { provider: 'openai', id: 'gpt-5', contextWindow: 200000 },
+        thinkingLevel: 'medium',
+        stats: { contextUsage: { percent: 13.8, contextWindow: 200000 } },
+        usage: {
+          available: true,
+          providerId: 'openai',
+          windows: [
+            { kind: 'hourly', windowMinutes: 300, remainingPercent: 92, usedPercent: 8 },
+            { kind: 'weekly', remainingPercent: 90, usedPercent: 10 },
+          ],
+        },
+      },
+    });
+
+    assert.equal(
+      ringBtn.getAttribute('title'),
+      '上下文 13.8% / 200k · 5 小时剩 92% · 7 天剩 90%',
+    );
+
+    const detailsPopover = env.statusRoot.querySelector('[data-role="details-popover"]');
+    assert.equal(detailsPopover.hidden, true);
+    ringBtn.dispatchEvent(new FakeEvent('click'));
+    assert.equal(detailsPopover.hidden, false);
+
+    // Verify dist/pi-draft.html places .pi-status-bar inside .pi-composer with no separate footer after .pi-composer
+    const html = fs.readFileSync(path.join(repoRoot, 'dist', 'pi-draft.html'), 'utf8');
+    assert.match(html, /<section class="pi-composer"[\s\S]*?<section class="pi-status-bar"[\s\S]*?<div class="pi-composer-box"[\s\S]*?<div class="pi-composer-status" data-role="composer-status">/);
+    assert.doesNotMatch(html, /<\/section>\s*<section class="pi-status-bar"/);
+  } finally {
+    restore();
+  }
+});

@@ -306,14 +306,79 @@ function normalizeSteps(rawSteps) {
   return out;
 }
 
-function stepSymbol(status) {
-  switch (status) {
-    case 'done': return '✓';
-    case 'in_progress': return '◉';
-    case 'skipped': return '–';
-    case 'failed': return '✕';
-    default: return '○';
+function createStepChevronIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-steps-chevron-svg',
+    width: 12,
+    height: 12,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl(doc, 'path', {
+    d: 'M4.25 2.75L7.5 6 4.25 9.25',
+    stroke: 'currentColor',
+    'stroke-width': '1.45',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createStepStatusIcon(doc, status) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-step-svg',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  if (status === 'done') {
+    svg.append(
+      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl(doc, 'path', {
+        d: 'M5.6 8.1L7.3 9.8L10.6 6.4',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }),
+    );
+  } else if (status === 'in_progress') {
+    svg.append(
+      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-opacity': '0.25', 'stroke-width': '1.6' }),
+      svgEl(doc, 'path', {
+        d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8',
+        stroke: 'currentColor',
+        'stroke-width': '1.6',
+        'stroke-linecap': 'round',
+      }),
+    );
+  } else if (status === 'failed') {
+    svg.append(
+      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl(doc, 'path', {
+        d: 'M6 6l4 4M10 6l-4 4',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round',
+      }),
+    );
+  } else if (status === 'skipped') {
+    svg.append(
+      svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl(doc, 'path', {
+        d: 'M5.6 8h4.8',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round',
+      }),
+    );
+  } else {
+    svg.append(svgEl(doc, 'circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }));
   }
+  return svg;
 }
 
 export function mountPiPanel({
@@ -333,6 +398,7 @@ export function mountPiPanel({
   draftInput,
   statusRoot = null,
   composerControls = null,
+  composerStatus = null,
   slashRoot = null,
   mentionRoot = null,
   quoteChipsRoot = null,
@@ -365,6 +431,9 @@ export function mountPiPanel({
   const resolvedThreadSearch = threadSearchRoot
     || doc?.querySelector?.('[data-role="thread-search"]')
     || null;
+  const resolvedComposerStatus = composerStatus
+    || draftInput.closest?.('.pi-composer')?.querySelector?.('[data-role="composer-status"]')
+    || null;
 
   let busy = false;
   let sending = false;
@@ -389,7 +458,7 @@ export function mountPiPanel({
   let dismissedSelectionSig = null;
   let pendingSelectionSnapshot = null;
   let currentSteps = [];
-  let stepsExpanded = false;
+  let stepsExpanded = true;
   let lastContextPercent = 0;
   let contextWarningDismissedSession = null;
   let quoteChips = [];
@@ -648,6 +717,15 @@ export function mountPiPanel({
 
   thread.viewport?.addEventListener('scroll', () => contextMenu.close());
 
+  draftApi._setImagePreviewer?.(info => {
+    if (!info?.url) return;
+    thread.openImagePreview(
+      info.url,
+      '参考图预览',
+      info.base64 ? { base64: info.base64 } : null,
+    );
+  });
+
   const ensureThreadChip = () => {
     if (threadChip || !doc) return threadChip;
     const composerBox = draftInput.closest?.('.pi-composer-box') || null;
@@ -780,25 +858,43 @@ export function mountPiPanel({
     const doneCount = currentSteps.filter(s => s.status === 'done').length;
     const total = currentSteps.length;
     const activeStep = currentSteps.find(s => s.status === 'in_progress');
-    const summaryText = activeStep
-      ? `步骤进度 ${doneCount}/${total} · ${activeStep.title}`
-      : `步骤进度 ${doneCount}/${total}`;
+    const progressPct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
 
     const headerBtn = doc.createElement('button');
     headerBtn.type = 'button';
     headerBtn.className = 'pi-steps-header';
     headerBtn.setAttribute('aria-expanded', String(stepsExpanded));
 
-    const labelEl = doc.createElement('span');
-    labelEl.className = 'pi-steps-header-text';
-    labelEl.textContent = summaryText;
-
     const chevronEl = doc.createElement('span');
     chevronEl.className = 'pi-steps-chevron';
     chevronEl.setAttribute('aria-hidden', 'true');
-    chevronEl.textContent = stepsExpanded ? '▾' : '▸';
+    chevronEl.replaceChildren(createStepChevronIcon(doc));
 
-    headerBtn.append(labelEl, chevronEl);
+    const labelEl = doc.createElement('span');
+    labelEl.className = 'pi-steps-header-text';
+    const titlePart = doc.createElement('span');
+    titlePart.className = 'pi-steps-title-label';
+    titlePart.textContent = '步骤进度 ';
+    const countPart = doc.createElement('span');
+    countPart.className = 'pi-steps-counter';
+    countPart.textContent = `${doneCount}/${total}`;
+    labelEl.append(titlePart, countPart);
+    if (activeStep) {
+      const activePart = doc.createElement('span');
+      activePart.className = 'pi-steps-active-label';
+      activePart.textContent = ` · ${activeStep.title}`;
+      labelEl.append(activePart);
+    }
+
+    headerBtn.append(chevronEl, labelEl);
+
+    const progressTrack = doc.createElement('div');
+    progressTrack.className = 'pi-steps-progress-track';
+    progressTrack.setAttribute('aria-hidden', 'true');
+    const progressFill = doc.createElement('div');
+    progressFill.className = 'pi-steps-progress-fill';
+    progressFill.style.width = `${progressPct}%`;
+    progressTrack.append(progressFill);
 
     const listEl = doc.createElement('ul');
     listEl.className = 'pi-steps-list';
@@ -810,7 +906,7 @@ export function mountPiPanel({
       const icon = doc.createElement('span');
       icon.className = 'pi-step-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = stepSymbol(step.status);
+      icon.replaceChildren(createStepStatusIcon(doc, step.status));
       const title = doc.createElement('span');
       title.className = 'pi-step-title';
       title.textContent = step.title;
@@ -821,17 +917,16 @@ export function mountPiPanel({
     headerBtn.addEventListener('click', () => {
       stepsExpanded = !stepsExpanded;
       headerBtn.setAttribute('aria-expanded', String(stepsExpanded));
-      chevronEl.textContent = stepsExpanded ? '▾' : '▸';
       listEl.hidden = !stepsExpanded;
     });
 
-    resolvedStepsBar.replaceChildren(headerBtn, listEl);
+    resolvedStepsBar.replaceChildren(headerBtn, progressTrack, listEl);
     resolvedStepsBar.hidden = false;
   };
 
   const clearStepsBar = () => {
     currentSteps = [];
-    stepsExpanded = false;
+    stepsExpanded = true;
     renderStepsBar();
   };
 
@@ -1445,6 +1540,7 @@ export function mountPiPanel({
   if (statusRoot) {
     statusBar = new StatusBar(statusRoot, {
       controlsSlot: composerControls,
+      statusSlot: resolvedComposerStatus,
       workspaceButton: workspaceHost === statusRoot ? workspaceButton : null,
       workspacePopover: workspaceHost === statusRoot ? workspacePopover : null,
       onBeforeOpen: () => {
@@ -2950,6 +3046,7 @@ function init() {
     draftInput: document.querySelector('textarea[aria-label="Pi 草稿"]'),
     statusRoot: document.querySelector('.pi-status-bar'),
     composerControls: document.querySelector('[data-role="composer-controls"]'),
+    composerStatus: document.querySelector('[data-role="composer-status"]'),
     slashRoot: document.querySelector('[data-role="slash-menu"]'),
     mentionRoot: document.querySelector('[data-role="mention-menu"]'),
     quoteChipsRoot: document.querySelector('[data-role="quote-chips"]'),

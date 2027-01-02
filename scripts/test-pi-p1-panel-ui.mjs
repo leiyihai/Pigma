@@ -395,20 +395,28 @@ test('Steps Bar renders collapsible checklist on steps_updated and settles into 
     assert.equal(env.stepsBarRoot.hidden, false);
     const header = env.stepsBarRoot.querySelector('.pi-steps-header');
     const list = env.stepsBarRoot.querySelector('.pi-steps-list');
-    assert.ok(header && list);
-    assert.equal(header.getAttribute('aria-expanded'), 'false');
-    assert.equal(list.hidden, true);
+    const progressFill = env.stepsBarRoot.querySelector('.pi-steps-progress-fill');
+    assert.ok(header && list && progressFill);
+    assert.equal(header.getAttribute('aria-expanded'), 'true', 'Steps Bar should start expanded by default');
+    assert.equal(list.hidden, false);
+    assert.ok(header.querySelector('.pi-steps-chevron svg'), 'Steps Bar header should render chevron SVG');
+    assert.equal(progressFill.style.width, '33%');
     assert.match(collectText(header), /步骤进度 1\/3 · 调整按钮圆角与间距/);
 
-    // Expand checklist and inspect status attributes
-    header.dispatchEvent(new FakeEvent('click'));
-    assert.equal(header.getAttribute('aria-expanded'), 'true');
-    assert.equal(list.hidden, false);
     const items = env.stepsBarRoot.querySelectorAll('.pi-step-item');
     assert.equal(items.length, 3);
     assert.equal(items[0].dataset.status, 'done');
     assert.equal(items[1].dataset.status, 'in_progress');
     assert.equal(items[2].dataset.status, 'pending');
+    assert.ok(items[0].querySelector('.pi-step-icon svg'), 'step row should render SVG status icon');
+
+    // Clicking header collapses and re-expands cleanly
+    header.dispatchEvent(new FakeEvent('click'));
+    assert.equal(header.getAttribute('aria-expanded'), 'false');
+    assert.equal(list.hidden, true);
+    header.dispatchEvent(new FakeEvent('click'));
+    assert.equal(header.getAttribute('aria-expanded'), 'true');
+    assert.equal(list.hidden, false);
 
     // Update steps with skipped and failed states, then settle turn
     env.emitHost({
@@ -687,10 +695,14 @@ test('Session Tree branch pager dispatches switch_branch and secondary fork butt
     assert.equal(userArticles[0].querySelector('.aui-branch-pager'), null, 'total=1 should not render branch pager');
     const pager = userArticles[1].querySelector('.aui-branch-pager');
     assert.ok(pager, 'total>1 should render .aui-branch-pager');
-    assert.equal(pager.querySelector('.aui-branch-indicator').textContent, '2/3');
+    assert.equal(pager.closest('.aui-user-actions'), null, '.aui-branch-pager must stay outside hover-only .aui-user-actions');
+    assert.ok(pager.closest('.aui-user-footer'), '.aui-branch-pager should live in always-visible .aui-user-footer');
+    assert.equal(pager.querySelector('.aui-branch-indicator').textContent, '2 / 3');
 
     const prevBtn = pager.querySelector('[data-action="branch-prev"]');
     const nextBtn = pager.querySelector('[data-action="branch-next"]');
+    assert.ok(prevBtn.querySelector('svg'), 'branch-prev should render SVG chevron');
+    assert.ok(nextBtn.querySelector('svg'), 'branch-next should render SVG chevron');
     assert.equal(prevBtn.disabled, false);
     assert.equal(nextBtn.disabled, false);
 
@@ -724,7 +736,7 @@ test('Session Tree branch pager dispatches switch_branch and secondary fork butt
       ],
     });
     const pagerFirst = env.viewport.querySelector('.aui-user-message .aui-branch-pager');
-    assert.equal(pagerFirst.querySelector('.aui-branch-indicator').textContent, '1/2');
+    assert.equal(pagerFirst.querySelector('.aui-branch-indicator').textContent, '1 / 2');
     const prevFirst = pagerFirst.querySelector('[data-action="branch-prev"]');
     const nextFirst = pagerFirst.querySelector('[data-action="branch-next"]');
     assert.equal(prevFirst.disabled, true);
@@ -747,7 +759,7 @@ test('Session Tree branch pager dispatches switch_branch and secondary fork butt
       ],
     });
     const pagerSecond = env.viewport.querySelector('.aui-user-message .aui-branch-pager');
-    assert.equal(pagerSecond.querySelector('.aui-branch-indicator').textContent, '2/2');
+    assert.equal(pagerSecond.querySelector('.aui-branch-indicator').textContent, '2 / 2');
     const prevSecond = pagerSecond.querySelector('[data-action="branch-prev"]');
     const nextSecond = pagerSecond.querySelector('[data-action="branch-next"]');
     assert.equal(prevSecond.disabled, false);
@@ -760,7 +772,10 @@ test('Session Tree branch pager dispatches switch_branch and secondary fork butt
     // Secondary fork button in assistant message actions
     const forkBtns = env.viewport.querySelectorAll('[data-action="fork-session"]');
     assert.equal(forkBtns.length, 1);
-    assert.equal(forkBtns[0].textContent, '另存为新会话');
+    assert.equal(forkBtns[0].textContent, '');
+    assert.equal(forkBtns[0].getAttribute('title'), '另存为新会话');
+    assert.equal(forkBtns[0].getAttribute('aria-label'), '另存为新会话');
+    assert.ok(forkBtns[0].querySelector('svg'), 'fork button should render SVG icon');
     forkBtns[0].dispatchEvent(new FakeEvent('click'));
     const forkCmd = env.posted.find(m => m.cmd === 'fork_to_new_session');
     assert.ok(forkCmd);

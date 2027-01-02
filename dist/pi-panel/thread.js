@@ -176,6 +176,8 @@ const TOOL_LABELS = new Map([
   ['nine_slice', '九宫格组件'],
   ['batch', '批量画布操作'],
   ['design_diff', '对比设计差异'],
+  ['update_steps', '更新步骤进度'],
+  ['ask_question', '发起澄清提问'],
 ]);
 
 const IMAGE_STAGE_LABELS = new Map([
@@ -212,6 +214,273 @@ export function classifyToolCategory(name) {
   if (key.startsWith('get_') || CANVAS_READ_TOOLS.has(key)) return { key: 'canvas_read', label: '画布读取' };
   if (TOOL_LABELS.has(key)) return { key: 'canvas_edit', label: '画布编辑' };
   return { key: 'other', label: '工具调用' };
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag, attrs = {}) {
+  const el = typeof document !== 'undefined' && typeof document.createElementNS === 'function'
+    ? document.createElementNS(SVG_NS, tag)
+    : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function createCopyIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('rect', {
+      x: 5.5,
+      y: 5.5,
+      width: 7.5,
+      height: 8,
+      rx: 1.5,
+      stroke: 'currentColor',
+      'stroke-width': '1.35',
+    }),
+    svgEl('path', {
+      d: 'M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4.5A1.5 1.5 0 0 0 3 4v6a1.5 1.5 0 0 0 1.5 1.5h1',
+      stroke: 'currentColor',
+      'stroke-width': '1.35',
+      'stroke-linecap': 'round',
+    }),
+  );
+  return svg;
+}
+
+function createCheckIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl('path', {
+    d: 'M3.5 8.4L6.6 11.4L12.6 4.8',
+    stroke: 'currentColor',
+    'stroke-width': '1.6',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createRegenerateIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('path', {
+      d: 'M12.5 8a4.5 4.5 0 1 1-1.32-3.18L12.8 6.4',
+      stroke: 'currentColor',
+      'stroke-width': '1.35',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    svgEl('path', {
+      d: 'M12.8 3.3v3.1H9.7',
+      stroke: 'currentColor',
+      'stroke-width': '1.35',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
+}
+
+function createForkSessionIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('circle', { cx: 5, cy: 3.75, r: 1.5, stroke: 'currentColor', 'stroke-width': '1.3' }),
+    svgEl('circle', { cx: 11, cy: 3.75, r: 1.5, stroke: 'currentColor', 'stroke-width': '1.3' }),
+    svgEl('circle', { cx: 8, cy: 12.25, r: 1.5, stroke: 'currentColor', 'stroke-width': '1.3' }),
+    svgEl('path', {
+      d: 'M5 5.25v1.6c0 1.1.9 2 2 2h2c1.1 0 2-.9 2-2v-1.6M8 8.85v1.9',
+      stroke: 'currentColor',
+      'stroke-width': '1.3',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
+}
+
+function createEditIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('path', {
+      d: 'M10.9 3.1a1.5 1.5 0 0 1 2.12 2.12l-6.6 6.6-2.92.78.78-2.92 6.62-6.58Z',
+      stroke: 'currentColor',
+      'stroke-width': '1.35',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
+}
+
+function createChevronLeftIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-branch-icon',
+    width: 12,
+    height: 12,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl('path', {
+    d: 'M7.5 2.75L4.25 6l3.25 3.25',
+    stroke: 'currentColor',
+    'stroke-width': '1.5',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createChevronRightIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-branch-icon',
+    width: 12,
+    height: 12,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl('path', {
+    d: 'M4.5 2.75L7.75 6 4.5 9.25',
+    stroke: 'currentColor',
+    'stroke-width': '1.5',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createScrollDownIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-scroll-down-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(svgEl('path', {
+    d: 'M8 3.5v9M4.4 9.1L8 12.7l3.6-3.6',
+    stroke: 'currentColor',
+    'stroke-width': '1.65',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function createStepStatusIcon(status) {
+  const svg = svgEl('svg', {
+    class: 'pi-step-svg',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  if (status === 'done') {
+    svg.append(
+      svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl('path', {
+        d: 'M5.6 8.1L7.3 9.8L10.6 6.4',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }),
+    );
+  } else if (status === 'in_progress') {
+    svg.append(
+      svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-opacity': '0.25', 'stroke-width': '1.6' }),
+      svgEl('path', {
+        d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8',
+        stroke: 'currentColor',
+        'stroke-width': '1.6',
+        'stroke-linecap': 'round',
+      }),
+    );
+  } else if (status === 'failed') {
+    svg.append(
+      svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl('path', {
+        d: 'M6 6l4 4M10 6l-4 4',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round',
+      }),
+    );
+  } else if (status === 'skipped') {
+    svg.append(
+      svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl('path', {
+        d: 'M5.6 8h4.8',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round',
+      }),
+    );
+  } else {
+    svg.append(svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.35' }));
+  }
+  return svg;
+}
+
+function createStepsBadgeIcon() {
+  const svg = svgEl('svg', {
+    class: 'aui-steps-badge-icon',
+    width: 12,
+    height: 12,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('circle', { cx: 8, cy: 8, r: 5.5, stroke: 'currentColor', 'stroke-width': '1.4' }),
+    svgEl('path', {
+      d: 'M5.6 8.1L7.3 9.8L10.6 6.4',
+      stroke: 'currentColor',
+      'stroke-width': '1.45',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
+  return svg;
 }
 
 function formatCompactTokens(tokens) {
@@ -446,6 +715,7 @@ export class ThreadViewport {
     this.disclosurePaused = false;
     this.actionsDisabled = false;
     this.assistantEntries = new Map();
+    this.turnAssistants = new Map();
     this.userEntries = new Set();
     this.questionCards = new Map();
     this.feedbackTimers = new Set();
@@ -500,9 +770,14 @@ export class ThreadViewport {
       this.updateScrollButton();
     }, true);
 
-    this.scrollButton?.addEventListener('click', () => {
-      this.scrollToBottom(true);
-    });
+    if (this.scrollButton) {
+      this.scrollButton.setAttribute('aria-label', '回到最新');
+      this.scrollButton.setAttribute('title', '回到最新');
+      this.scrollButton.replaceChildren(createScrollDownIcon());
+      this.scrollButton.addEventListener('click', () => {
+        this.scrollToBottom(true);
+      });
+    }
 
     const keyTarget = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
       ? window
@@ -1122,18 +1397,20 @@ export class ThreadViewport {
     entry.suppressToolToggle = false;
   }
 
-  createActionButton(label, action, ariaLabel) {
+  createActionButton(action, { title, ariaLabel, icon }) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'aui-message-action-btn';
     btn.setAttribute('data-action', action);
-    btn.setAttribute('aria-label', ariaLabel || label);
-    btn.textContent = label;
+    btn.setAttribute('aria-label', ariaLabel || title);
+    btn.setAttribute('title', title);
+    if (icon) btn.replaceChildren(icon);
     return btn;
   }
 
-  bindCopyFeedback(btn, getText, idleLabel) {
+  bindCopyFeedback(btn, getText, idleSpec) {
     let timer = null;
+    const isIconMode = typeof idleSpec === 'object' && idleSpec !== null;
     btn.addEventListener('click', () => {
       if (!this.onCopy) return;
       const text = String(getText() ?? '');
@@ -1145,18 +1422,62 @@ export class ThreadViewport {
             clearTimeout(timer);
             this.feedbackTimers.delete(timer);
           }
-          btn.textContent = '已复制';
+          if (isIconMode) {
+            btn.replaceChildren(idleSpec.createCopiedIcon());
+            btn.setAttribute('title', idleSpec.copiedTitle || '已复制');
+          } else {
+            btn.textContent = '已复制';
+          }
           btn.dataset.copied = 'true';
           timer = setTimeout(() => {
             this.feedbackTimers.delete(timer);
             timer = null;
-            btn.textContent = idleLabel;
+            if (isIconMode) {
+              btn.replaceChildren(idleSpec.createIdleIcon());
+              btn.setAttribute('title', idleSpec.idleTitle);
+            } else {
+              btn.textContent = idleSpec;
+            }
             btn.dataset.copied = 'false';
           }, COPY_FEEDBACK_MS);
           this.feedbackTimers.add(timer);
         })
         .catch(() => {});
     });
+  }
+
+  registerAssistantForTurn(entry) {
+    if (!entry || !this.hasForkTarget(entry.userTurnIndex)) return;
+    let list = this.turnAssistants.get(entry.userTurnIndex);
+    if (!list) {
+      list = [];
+      this.turnAssistants.set(entry.userTurnIndex, list);
+    }
+    if (!list.includes(entry)) {
+      list.push(entry);
+    }
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const intermediate = i < list.length - 1;
+      item.isIntermediate = intermediate;
+      item.article.dataset.intermediate = intermediate ? 'true' : 'false';
+      if (intermediate) {
+        item.actionsBar.hidden = true;
+      } else if (item.article.dataset.streaming === 'false') {
+        item.actionsBar.hidden = false;
+      }
+    }
+  }
+
+  syncLastAssistantFlag() {
+    let last = null;
+    for (const entry of this.assistantEntries.values()) {
+      entry.article.dataset.lastAssistant = 'false';
+      last = entry;
+    }
+    if (last) {
+      last.article.dataset.lastAssistant = 'true';
+    }
   }
 
   hasForkTarget(userTurnIndex) {
@@ -1192,6 +1513,7 @@ export class ThreadViewport {
     if (this.actionsDisabled || !this.hasForkTarget(record.userTurnIndex) || record.editor) return;
     record.article.dataset.editing = 'true';
     if (record.bubble) record.bubble.hidden = true;
+    if (record.footerRow) record.footerRow.hidden = true;
     record.actionsBar.hidden = true;
 
     const box = document.createElement('div');
@@ -1228,6 +1550,7 @@ export class ThreadViewport {
       box.remove();
       record.article.dataset.editing = 'false';
       if (record.bubble) record.bubble.hidden = false;
+      if (record.footerRow) record.footerRow.hidden = false;
       record.actionsBar.hidden = false;
     };
     const setSubmitting = active => {
@@ -1333,9 +1656,8 @@ export class ThreadViewport {
       article.append(bubble);
     }
 
-    const actionsBar = document.createElement('div');
-    actionsBar.className = 'aui-message-actions aui-user-actions';
-    actionsBar.setAttribute('aria-label', '用户消息操作');
+    const footerRow = document.createElement('div');
+    footerRow.className = 'aui-user-footer';
 
     let branchPager = null;
     if (branch && typeof branch.total === 'number' && branch.total > 1 && Array.isArray(branch.siblingLeafIds)) {
@@ -1351,18 +1673,20 @@ export class ThreadViewport {
       prevBtn.className = 'aui-branch-btn aui-branch-prev';
       prevBtn.setAttribute('data-action', 'branch-prev');
       prevBtn.setAttribute('aria-label', '上一分支');
-      prevBtn.textContent = '<';
+      prevBtn.setAttribute('title', '上一分支');
+      prevBtn.replaceChildren(createChevronLeftIcon());
 
       const labelEl = document.createElement('span');
       labelEl.className = 'aui-branch-indicator';
-      labelEl.textContent = `${zeroIdx + 1}/${total}`;
+      labelEl.textContent = `${zeroIdx + 1} / ${total}`;
 
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
       nextBtn.className = 'aui-branch-btn aui-branch-next';
       nextBtn.setAttribute('data-action', 'branch-next');
       nextBtn.setAttribute('aria-label', '下一分支');
-      nextBtn.textContent = '>';
+      nextBtn.setAttribute('title', '下一分支');
+      nextBtn.replaceChildren(createChevronRightIcon());
 
       const syncDisabled = () => {
         prevBtn.disabled = this.actionsDisabled || zeroIdx <= 0 || !siblingLeafIds[zeroIdx - 1];
@@ -1384,21 +1708,35 @@ export class ThreadViewport {
       });
 
       pagerEl.append(prevBtn, labelEl, nextBtn);
-      actionsBar.append(pagerEl);
+      footerRow.append(pagerEl);
       article.dataset.hasBranches = 'true';
       branchPager = { el: pagerEl, prevBtn, nextBtn, labelEl, syncDisabled };
     }
 
-    const copyBtn = this.createActionButton('复制', 'copy-user', '复制这条消息');
+    const actionsBar = document.createElement('div');
+    actionsBar.className = 'aui-message-actions aui-user-actions';
+    actionsBar.setAttribute('aria-label', '用户消息操作');
+
+    const copyBtn = this.createActionButton('copy-user', {
+      title: '复制',
+      ariaLabel: '复制',
+      icon: createCopyIcon(),
+    });
     copyBtn.disabled = !rawText;
-    const editBtn = this.createActionButton('编辑并重发', 'edit-user', '编辑并重新发送');
+    const editBtn = this.createActionButton('edit-user', {
+      title: '编辑并重发',
+      ariaLabel: '编辑并重发',
+      icon: createEditIcon(),
+    });
     editBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
     actionsBar.append(copyBtn, editBtn);
-    article.append(actionsBar);
+    footerRow.append(actionsBar);
+    article.append(footerRow);
 
     const record = {
       article,
       bubble,
+      footerRow,
       actionsBar,
       branchPager,
       copyBtn,
@@ -1407,7 +1745,12 @@ export class ThreadViewport {
       userTurnIndex,
       editor: null,
     };
-    this.bindCopyFeedback(copyBtn, () => record.text, '复制');
+    this.bindCopyFeedback(copyBtn, () => record.text, {
+      createIdleIcon: createCopyIcon,
+      createCopiedIcon: createCheckIcon,
+      idleTitle: '复制',
+      copiedTitle: '已复制',
+    });
     editBtn.addEventListener('click', () => this.openUserEditor(record));
     this.userEntries.add(record);
 
@@ -1428,6 +1771,7 @@ export class ThreadViewport {
         if (existing.forkSessionBtn) {
           existing.forkSessionBtn.disabled = this.actionsDisabled;
         }
+        this.registerAssistantForTurn(existing);
       }
       return existing;
     }
@@ -1516,9 +1860,21 @@ export class ThreadViewport {
     actionsBar.className = 'aui-message-actions aui-assistant-actions';
     actionsBar.setAttribute('aria-label', '回复操作');
     actionsBar.hidden = true;
-    const copyFullBtn = this.createActionButton('复制全文', 'copy-assistant', '复制回复全文');
-    const regenBtn = this.createActionButton('重新生成', 'regenerate', '从该轮分叉并重新生成');
-    const forkSessionBtn = this.createActionButton('另存为新会话', 'fork-session', '从该轮另存为新会话');
+    const copyFullBtn = this.createActionButton('copy-assistant', {
+      title: '复制全文',
+      ariaLabel: '复制全文',
+      icon: createCopyIcon(),
+    });
+    const regenBtn = this.createActionButton('regenerate', {
+      title: '重新生成',
+      ariaLabel: '重新生成',
+      icon: createRegenerateIcon(),
+    });
+    const forkSessionBtn = this.createActionButton('fork-session', {
+      title: '另存为新会话',
+      ariaLabel: '另存为新会话',
+      icon: createForkSessionIcon(),
+    });
     const userTurnIndex = this.hasForkTarget(options.userTurnIndex) ? options.userTurnIndex : null;
     regenBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
     forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(userTurnIndex);
@@ -1557,11 +1913,17 @@ export class ThreadViewport {
       regenBtn,
       forkSessionBtn,
       userTurnIndex,
+      isIntermediate: false,
       text: '',
       thinking: '',
       tools: new Map(),
     };
-    this.bindCopyFeedback(copyFullBtn, () => entry.text, '复制全文');
+    this.bindCopyFeedback(copyFullBtn, () => entry.text, {
+      createIdleIcon: createCopyIcon,
+      createCopiedIcon: createCheckIcon,
+      idleTitle: '复制全文',
+      copiedTitle: '已复制',
+    });
     regenBtn.addEventListener('click', () => {
       if (this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex)) return;
       this.onRegenerateMessage?.({
@@ -1585,6 +1947,8 @@ export class ThreadViewport {
     });
     this.startFocusTimer(entry);
     this.assistantEntries.set(key, entry);
+    this.registerAssistantForTurn(entry);
+    this.syncLastAssistantFlag();
     this.scrollToBottom();
     return entry;
   }
@@ -1801,7 +2165,10 @@ export class ThreadViewport {
 
     const summary = document.createElement('summary');
     summary.className = 'aui-steps-summary-toggle';
-    summary.textContent = `已完成 ${doneCount}/${steps.length} 步`;
+    const summaryText = document.createElement('span');
+    summaryText.className = 'aui-steps-summary-text';
+    summaryText.textContent = `已完成 ${doneCount}/${steps.length} 步`;
+    summary.append(createStepsBadgeIcon(), summaryText);
 
     const list = document.createElement('ul');
     list.className = 'pi-steps-list';
@@ -1812,7 +2179,7 @@ export class ThreadViewport {
       const icon = document.createElement('span');
       icon.className = 'pi-step-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = stepStatusSymbol(step.status);
+      icon.replaceChildren(createStepStatusIcon(step.status));
       const text = document.createElement('span');
       text.className = 'pi-step-title';
       text.textContent = String(step.title || '');
@@ -2287,7 +2654,7 @@ export class ThreadViewport {
     if (entry.forkSessionBtn) {
       entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
     }
-    entry.actionsBar.hidden = false;
+    entry.actionsBar.hidden = Boolean(entry.isIntermediate);
     this.scrollToBottom();
   }
 
@@ -2305,7 +2672,7 @@ export class ThreadViewport {
       if (entry.forkSessionBtn) {
         entry.forkSessionBtn.disabled = this.actionsDisabled || !this.hasForkTarget(entry.userTurnIndex);
       }
-      entry.actionsBar.hidden = false;
+      entry.actionsBar.hidden = Boolean(entry.isIntermediate);
       if (aborted && wasStreaming) {
         entry.article.dataset.aborted = 'true';
         entry.abortedNote.hidden = false;
@@ -2357,6 +2724,7 @@ export class ThreadViewport {
     }
     this.blobUrls.clear();
     this.assistantEntries.clear();
+    this.turnAssistants.clear();
     this.userEntries.clear();
     this.viewport.replaceChildren();
     this.pinnedToBottom = true;

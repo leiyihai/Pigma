@@ -60,6 +60,34 @@ const imageEntries = [];
 const fileEntries = [];
 const listeners = new Set();
 let clipboardFilesRequester = null;
+let imagePreviewer = null;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const createRemoveIcon = () => {
+  const make = (tag, attrs) => {
+    const el = typeof document.createElementNS === 'function'
+      ? document.createElementNS(SVG_NS, tag)
+      : document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+  const svg = make('svg', {
+    class: 'pi-thumb-remove-icon',
+    width: 10,
+    height: 10,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(make('path', {
+    d: 'M3 3L9 9M9 3L3 9',
+    stroke: 'currentColor',
+    'stroke-width': '1.6',
+    'stroke-linecap': 'round',
+  }));
+  return svg;
+};
 
 const notifyChange = () => {
   for (const listener of listeners) listener();
@@ -119,6 +147,8 @@ const addImageEntry = ({ file, mimeType, dataBase64 = null, continueEditId = nul
     return false;
   }
   const item = document.createElement('li');
+  item.className = 'pi-image-thumb';
+  item.dataset.attachmentKind = 'image';
   const preview = document.createElement('img');
   const remove = document.createElement('button');
   const url = URL.createObjectURL(file);
@@ -126,9 +156,13 @@ const addImageEntry = ({ file, mimeType, dataBase64 = null, continueEditId = nul
   imageEntries.push(entry);
   preview.alt = '参考图预览';
   preview.src = url;
+  preview.className = 'pi-image-thumb-preview';
+  preview.title = '点击查看大图';
   remove.type = 'button';
-  remove.textContent = '移除';
+  remove.className = 'pi-image-thumb-remove';
   remove.setAttribute('aria-label', '移除参考图');
+  remove.setAttribute('title', '移除参考图');
+  remove.append(createRemoveIcon());
   const discard = () => {
     const idx = imageEntries.indexOf(entry);
     if (idx >= 0) imageEntries.splice(idx, 1);
@@ -140,7 +174,15 @@ const addImageEntry = ({ file, mimeType, dataBase64 = null, continueEditId = nul
     discard();
     setStatus('无法预览这张图片', true);
   }, { once: true });
-  remove.addEventListener('click', () => {
+  preview.addEventListener('click', () => {
+    imagePreviewer?.({
+      url: entry.url,
+      mimeType: entry.mimeType,
+      base64: entry.dataBase64,
+    });
+  });
+  remove.addEventListener('click', event => {
+    event?.stopPropagation?.();
     discard();
     setStatus(hint, false);
     draft.focus();
@@ -344,6 +386,9 @@ window.MyFigmaPiDraft = {
   addExternalAttachments,
   _setClipboardFilesRequester: fn => {
     clipboardFilesRequester = typeof fn === 'function' ? fn : null;
+  },
+  _setImagePreviewer: fn => {
+    imagePreviewer = typeof fn === 'function' ? fn : null;
   },
   clearDraft: () => {
     draft.value = '';
