@@ -2067,13 +2067,6 @@ export function mountPiPanel({
   if (resolvedMentionRoot && doc) {
     mentionMenu = new MentionMenu(draftInput, resolvedMentionRoot, {
       doc,
-      getSelectionSummary: () => {
-        const selection = getActiveSelectionContext();
-        if (!selection) return '';
-        return selection.selectionCount === 1 && selection.selection[0]?.name
-          ? selection.selection[0].name
-          : formatSelectedLayerCount(selection.selectionCount);
-      },
       onLoad: query => {
         if (!host) return null;
         const requestId = nextId('mention');
@@ -2085,7 +2078,7 @@ export function mountPiPanel({
         }));
         return requestId;
       },
-      onSelect: (_item, range) => {
+      onSelect: range => {
         if (!canComposeSlash()) return;
         const value = draftApi.getDraftText();
         const start = typeof range?.start === 'number' ? range.start : 0;

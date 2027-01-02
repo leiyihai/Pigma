@@ -3994,7 +3994,7 @@ button {
   cursor: default;
 }
 
-/* @ Context Mention Menu */
+/* @ Workspace File Menu */
 .pi-mention-menu {
   position: absolute;
   inset: auto 0 calc(100% + 4px);
@@ -4042,45 +4042,9 @@ button {
   background: var(--hover);
 }
 
-.pi-mention-type-icon {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  margin-right: 5px;
-}
-
 .pi-mention-main {
   min-width: 0;
   flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pi-mention-tail {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.pi-mention-badge {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
-  color: var(--brand);
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.pi-mention-id,
-.pi-mention-meta {
-  flex: none;
-  color: var(--text-secondary);
-  font-size: 10px;
-  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
