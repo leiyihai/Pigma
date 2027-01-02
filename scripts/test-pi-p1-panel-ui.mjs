@@ -672,8 +672,8 @@ test('Session Tree branch pager dispatches switch_branch and secondary fork butt
       event: 'session_hydrated',
       sessionId: 'sess-tree-1',
       branches: {
-        0: { index: 0, total: 1, siblingLeafIds: ['leaf-root'] },
-        1: { index: 1, total: 3, siblingLeafIds: ['leaf-a', 'leaf-b', 'leaf-c'], entryId: 'e2', parentId: 'e1' },
+        0: { index: 1, total: 1, siblingLeafIds: ['leaf-root'] },
+        1: { index: 2, total: 3, siblingLeafIds: ['leaf-a', 'leaf-b', 'leaf-c'], entryId: 'e2', parentId: 'e1' },
       },
       messages: [
         { role: 'user', turnId: 1, userTurnIndex: 0, text: '第一轮', images: [] },
@@ -711,15 +711,61 @@ test('Session Tree branch pager dispatches switch_branch and secondary fork butt
     assert.equal(switchCmd2.targetLeafId, 'leaf-c');
     env.emitHost({ event: 'switch_branch_result', requestId: switchCmd2.requestId, ok: true });
 
+    // Verify 2-branch 1-based boundary behavior: index 1 -> 1/2 (> dispatches siblingLeafIds[1])
+    env.emitHost({
+      event: 'session_hydrated',
+      sessionId: 'sess-tree-2',
+      branches: {
+        0: { index: 1, total: 2, siblingLeafIds: ['leaf-first', 'leaf-second'], entryId: 'e1', parentId: 'e0' },
+      },
+      messages: [
+        { role: 'user', turnId: 1, userTurnIndex: 0, text: '分支一', images: [] },
+        { role: 'assistant', turnId: 1, userTurnIndex: 0, messageId: 1, text: '回复分支一', stopReason: 'stop', tools: [], generatedImages: [] },
+      ],
+    });
+    const pagerFirst = env.viewport.querySelector('.aui-user-message .aui-branch-pager');
+    assert.equal(pagerFirst.querySelector('.aui-branch-indicator').textContent, '1/2');
+    const prevFirst = pagerFirst.querySelector('[data-action="branch-prev"]');
+    const nextFirst = pagerFirst.querySelector('[data-action="branch-next"]');
+    assert.equal(prevFirst.disabled, true);
+    assert.equal(nextFirst.disabled, false);
+    nextFirst.dispatchEvent(new FakeEvent('click'));
+    const switchToSecond = env.posted.filter(m => m.cmd === 'switch_branch')[2];
+    assert.equal(switchToSecond.targetLeafId, 'leaf-second');
+    env.emitHost({ event: 'switch_branch_result', requestId: switchToSecond.requestId, ok: true });
+
+    // Verify 2-branch 1-based boundary behavior: index 2 -> 2/2 (< dispatches siblingLeafIds[0])
+    env.emitHost({
+      event: 'session_hydrated',
+      sessionId: 'sess-tree-2',
+      branches: {
+        0: { index: 2, total: 2, siblingLeafIds: ['leaf-first', 'leaf-second'], entryId: 'e2', parentId: 'e0' },
+      },
+      messages: [
+        { role: 'user', turnId: 1, userTurnIndex: 0, text: '分支二', images: [] },
+        { role: 'assistant', turnId: 1, userTurnIndex: 0, messageId: 1, text: '回复分支二', stopReason: 'stop', tools: [], generatedImages: [] },
+      ],
+    });
+    const pagerSecond = env.viewport.querySelector('.aui-user-message .aui-branch-pager');
+    assert.equal(pagerSecond.querySelector('.aui-branch-indicator').textContent, '2/2');
+    const prevSecond = pagerSecond.querySelector('[data-action="branch-prev"]');
+    const nextSecond = pagerSecond.querySelector('[data-action="branch-next"]');
+    assert.equal(prevSecond.disabled, false);
+    assert.equal(nextSecond.disabled, true);
+    prevSecond.dispatchEvent(new FakeEvent('click'));
+    const switchToFirst = env.posted.filter(m => m.cmd === 'switch_branch')[3];
+    assert.equal(switchToFirst.targetLeafId, 'leaf-first');
+    env.emitHost({ event: 'switch_branch_result', requestId: switchToFirst.requestId, ok: true });
+
     // Secondary fork button in assistant message actions
     const forkBtns = env.viewport.querySelectorAll('[data-action="fork-session"]');
-    assert.equal(forkBtns.length, 2);
-    assert.equal(forkBtns[1].textContent, '另存为新会话');
-    forkBtns[1].dispatchEvent(new FakeEvent('click'));
+    assert.equal(forkBtns.length, 1);
+    assert.equal(forkBtns[0].textContent, '另存为新会话');
+    forkBtns[0].dispatchEvent(new FakeEvent('click'));
     const forkCmd = env.posted.find(m => m.cmd === 'fork_to_new_session');
     assert.ok(forkCmd);
-    assert.equal(forkCmd.userTurnIndex, 1);
-    assert.equal(forkCmd.text, '第二轮方案 B');
+    assert.equal(forkCmd.userTurnIndex, 0);
+    assert.equal(forkCmd.text, '分支二');
 
     env.emitHost({
       event: 'fork_action_result',

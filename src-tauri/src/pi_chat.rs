@@ -2667,6 +2667,25 @@ impl PiChatSession {
             session.hydrate_switched_session(&client);
             session.post_session_status(&status);
 
+            if action == "fork_to_new_session" {
+                let state_ev = {
+                    let mut state = session.state.lock().unwrap();
+                    state.switching = false;
+                    state.state_event()
+                };
+                session.sync_indicator();
+                session.post_fork_action_result(
+                    &request_id,
+                    action,
+                    true,
+                    false,
+                    &display_text,
+                    None,
+                );
+                session.transport.post(state_ev);
+                return;
+            }
+
             let current_turn_id = {
                 let mut state = session.state.lock().unwrap();
                 state.switching = false;
@@ -11966,6 +11985,181 @@ rl.on('line', async line => {
         assert_eq!(auto_ev["estimatedTokensAfter"], 16000);
         assert_eq!(auto_ev["summary"], "自动压缩摘要");
         wait_event(&|e| e["event"] == "agent_settled");
+
+        session.shut_down();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fork_to_new_session_does_not_auto_resend() {
+        const FAKE_PI_FORK_ONLY: &str = r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\n');
+let forked = false;
+let promptCalls = 0;
+
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const rec = JSON.parse(line);
+  const id = String(rec.id ?? '');
+  if (rec.type === 'get_state') {
+    send({
+      id,
+      type: 'response',
+      command: 'get_state',
+      success: true,
+      data: { sessionId: forked ? 'sess-forked' : 'sess-origin', isStreaming: false },
+    });
+    return;
+  }
+  if (rec.type === 'get_available_models' || rec.type === 'get_available_thinking_levels' || rec.type === 'get_session_stats') {
+    send({ id, type: 'response', command: rec.type, success: true, data: {} });
+    return;
+  }
+  if (rec.type === 'get_fork_messages') {
+    send({
+      id,
+      type: 'response',
+      command: 'get_fork_messages',
+      success: true,
+      data: { messages: [{ entryId: 'e-u1', text: '保存为新会话的提示' }] },
+    });
+    return;
+  }
+  if (rec.type === 'fork') {
+    forked = true;
+    send({
+      id,
+      type: 'response',
+      command: 'fork',
+      success: true,
+      data: { cancelled: false, text: '保存为新会话的提示' },
+    });
+    return;
+  }
+  if (rec.type === 'get_messages') {
+    send({
+      id,
+      type: 'response',
+      command: 'get_messages',
+      success: true,
+      data: {
+        messages: [
+          { role: 'user', content: '保存为新会话的提示' },
+          { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '已有回复' }] },
+        ],
+      },
+    });
+    return;
+  }
+  if (rec.type === 'get_tree') {
+    send({ id, type: 'response', command: 'get_tree', success: true, data: { tree: [], leafId: null } });
+    return;
+  }
+  if (rec.type === 'prompt') {
+    promptCalls += 1;
+    send({ id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started', promptCalls } });
+    send({ type: 'message_start', message: { role: 'assistant' } });
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'unexpected-resend' }] } });
+    send({ type: 'agent_settled', aborted: false });
+    return;
+  }
+  send({ id, type: 'response', command: rec.type, success: true, data: {} });
+});
+"#;
+
+        struct ForkOnlyTransport {
+            launch: PiLaunch,
+            events: Mutex<Vec<Value>>,
+        }
+        impl PanelTransport for ForkOnlyTransport {
+            fn post(&self, payload: Value) {
+                self.events.lock().unwrap().push(payload);
+            }
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Ok(self.launch.clone())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-fork-only-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-pi-fork-only.mjs");
+        std::fs::write(&script, FAKE_PI_FORK_ONLY).unwrap();
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let transport = Arc::new(ForkOnlyTransport {
+            launch,
+            events: Mutex::new(Vec::new()),
+        });
+        let session = PiChatSession::new(transport.clone());
+
+        let wait_event = |pred: &dyn Fn(&Value) -> bool| -> Value {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Some(found) = transport.events.lock().unwrap().iter().find(|e| pred(e)) {
+                    return found.clone();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for event; seen={:?}",
+                transport.events.lock().unwrap()
+            );
+        };
+
+        session.dispatch_command(Envelope {
+            channel: Some(CHANNEL.into()),
+            cmd: Some("fork_to_new_session".into()),
+            request_id: Some("fork-new-1".into()),
+            user_turn_index: Some(0),
+            text: Some("保存为新会话的提示".into()),
+            ..Envelope::default()
+        });
+
+        let fork_res = wait_event(&|e| {
+            e["event"] == "fork_action_result"
+                && e["requestId"] == "fork-new-1"
+                && e["action"] == "fork_to_new_session"
+        });
+        assert_eq!(fork_res["ok"], true);
+        assert_eq!(fork_res["fallback"], false);
+
+        // Wait for the trailing idle state event posted right after fork_action_result
+        let idle_state = wait_event(&|e| {
+            e["event"] == "state" && e["switching"] == false && e["sending"] == false
+        });
+        assert_eq!(idle_state["switching"], false);
+        assert_eq!(idle_state["sending"], false);
+
+        // Brief settle window to confirm no background prompt dispatch occurs
+        std::thread::sleep(Duration::from_millis(150));
+
+        let events = transport.events.lock().unwrap().clone();
+        assert!(
+            events.iter().any(|e| e["event"] == "session_hydrated"),
+            "fork_to_new_session should hydrate the new session"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e["event"] == "send_result" || e["event"] == "assistant_start"),
+            "fork_to_new_session must not auto-resend prompt; events={events:?}"
+        );
+        {
+            let state = session.state.lock().unwrap();
+            assert!(!state.switching);
+            assert!(!state.sending);
+            assert!(!state.prompt_dispatched);
+        }
 
         session.shut_down();
         let _ = std::fs::remove_dir_all(&dir);

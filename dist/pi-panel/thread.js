@@ -977,7 +977,7 @@ export class ThreadViewport {
     let branchPager = null;
     if (branch && typeof branch.total === 'number' && branch.total > 1 && Array.isArray(branch.siblingLeafIds)) {
       const total = Math.max(2, Math.floor(branch.total));
-      const safeIndex = Math.max(0, Math.min(total - 1, Number(branch.index) || 0));
+      const zeroIdx = Math.max(0, Math.min(total - 1, (Number(branch.index) || 1) - 1));
       const siblingLeafIds = branch.siblingLeafIds;
       const pagerEl = document.createElement('div');
       pagerEl.className = 'aui-branch-pager';
@@ -992,7 +992,7 @@ export class ThreadViewport {
 
       const labelEl = document.createElement('span');
       labelEl.className = 'aui-branch-indicator';
-      labelEl.textContent = `${safeIndex + 1}/${total}`;
+      labelEl.textContent = `${zeroIdx + 1}/${total}`;
 
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
@@ -1002,22 +1002,22 @@ export class ThreadViewport {
       nextBtn.textContent = '>';
 
       const syncDisabled = () => {
-        prevBtn.disabled = this.actionsDisabled || safeIndex <= 0 || !siblingLeafIds[safeIndex - 1];
-        nextBtn.disabled = this.actionsDisabled || safeIndex >= total - 1 || !siblingLeafIds[safeIndex + 1];
+        prevBtn.disabled = this.actionsDisabled || zeroIdx <= 0 || !siblingLeafIds[zeroIdx - 1];
+        nextBtn.disabled = this.actionsDisabled || zeroIdx >= total - 1 || !siblingLeafIds[zeroIdx + 1];
       };
       syncDisabled();
 
       prevBtn.addEventListener('click', () => {
-        const targetIdx = safeIndex - 1;
+        const targetIdx = zeroIdx - 1;
         const targetLeafId = siblingLeafIds[targetIdx];
         if (this.actionsDisabled || targetIdx < 0 || !targetLeafId) return;
-        this.onSwitchBranch?.({ userTurnIndex, targetLeafId, nextIndex: targetIdx, direction: 'prev' });
+        this.onSwitchBranch?.({ userTurnIndex, targetLeafId, nextIndex: targetIdx + 1, direction: 'prev' });
       });
       nextBtn.addEventListener('click', () => {
-        const targetIdx = safeIndex + 1;
+        const targetIdx = zeroIdx + 1;
         const targetLeafId = siblingLeafIds[targetIdx];
         if (this.actionsDisabled || targetIdx >= total || !targetLeafId) return;
-        this.onSwitchBranch?.({ userTurnIndex, targetLeafId, nextIndex: targetIdx, direction: 'next' });
+        this.onSwitchBranch?.({ userTurnIndex, targetLeafId, nextIndex: targetIdx + 1, direction: 'next' });
       });
 
       pagerEl.append(prevBtn, labelEl, nextBtn);
