@@ -12,6 +12,76 @@ import { applyTheme } from './theme.js';
 
 const CHANNEL = 'pi-chat';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const DRAFT_STORAGE_PREFIX = 'myfigma-pi-draft:';
+const NEW_SESSION_DRAFT_KEY = '__new__';
+
+function createDraftStore() {
+  const memory = new Map();
+  const storageKey = sessionKey => `${DRAFT_STORAGE_PREFIX}${sessionKey}`;
+  return {
+    get(sessionKey) {
+      const k = storageKey(sessionKey);
+      try {
+        if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+          const val = globalThis.localStorage.getItem(k);
+          return typeof val === 'string' ? val : '';
+        }
+      } catch {
+        // Fall back to in-memory map when localStorage is unavailable
+      }
+      return memory.get(k) || '';
+    },
+    set(sessionKey, value) {
+      const k = storageKey(sessionKey);
+      const text = typeof value === 'string' ? value : '';
+      if (!text) {
+        this.delete(sessionKey);
+        return;
+      }
+      memory.set(k, text);
+      try {
+        if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+          globalThis.localStorage.setItem(k, text);
+        }
+      } catch {
+        // Ignore storage quota or security errors
+      }
+    },
+    delete(sessionKey) {
+      const k = storageKey(sessionKey);
+      memory.delete(k);
+      try {
+        if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+          globalThis.localStorage.removeItem(k);
+        }
+      } catch {
+        // Ignore storage access errors
+      }
+    },
+  };
+}
+
+function normalizeSessionKey(sessionId) {
+  return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : NEW_SESSION_DRAFT_KEY;
+}
+
+function isCaretOnFirstLine(input) {
+  const val = String(input?.value ?? '');
+  if (val.length === 0) return true;
+  const start = typeof input?.selectionStart === 'number' ? input.selectionStart : val.length;
+  const end = typeof input?.selectionEnd === 'number' ? input.selectionEnd : start;
+  if (start !== end) return false;
+  return !val.slice(0, start).includes('\n');
+}
+
+function isCaretOnLastLine(input) {
+  const val = String(input?.value ?? '');
+  if (val.length === 0) return true;
+  const start = typeof input?.selectionStart === 'number' ? input.selectionStart : val.length;
+  const end = typeof input?.selectionEnd === 'number' ? input.selectionEnd : start;
+  if (start !== end) return false;
+  return !val.slice(start).includes('\n');
+}
 
 function svgEl(doc, tag, attrs = {}) {
   const globalDoc = typeof document !== 'undefined' ? document : null;
@@ -62,6 +132,34 @@ function createStopIcon(doc) {
     rx: 1.5,
     fill: 'currentColor',
   }));
+  return svg;
+}
+
+function createSteerIcon(doc) {
+  const svg = svgEl(doc, 'svg', {
+    class: 'pi-action-icon',
+    width: 14,
+    height: 14,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl(doc, 'path', {
+      d: 'M3.5 12V8.2C3.5 6.8 4.6 5.7 6 5.7H12.5',
+      stroke: 'currentColor',
+      'stroke-width': '1.7',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    svgEl(doc, 'path', {
+      d: 'M9.5 2.8L12.6 5.7L9.5 8.6',
+      stroke: 'currentColor',
+      'stroke-width': '1.7',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+  );
   return svg;
 }
 
@@ -127,6 +225,7 @@ export function mountPiPanel({
   welcomeRoot = null,
   sendButton,
   stopButton = null,
+  steerButton = null,
   newSessionButton = null,
   collapseButton = null,
   attachButton = null,
@@ -143,6 +242,7 @@ export function mountPiPanel({
 
   let busy = false;
   let sending = false;
+  let steering = false;
   let switching = false;
   let pendingSwitch = null;
   let pendingWorkspace = null;
@@ -153,6 +253,7 @@ export function mountPiPanel({
   let resetting = false;
   let nextRequestId = 0;
   let pendingSend = null;
+  let pendingSteer = null;
   let pendingForkEditor = null;
   let pendingContinueEdit = null;
   let pendingImageThread = null;
@@ -161,6 +262,12 @@ export function mountPiPanel({
   let queueing = false;
   let nextUserTurnIndex = 0;
   let currentUserTurnIndex = null;
+  const draftStore = createDraftStore();
+  let currentSessionKey = NEW_SESSION_DRAFT_KEY;
+  let restoringDraft = false;
+  let historyIndex = -1;
+  let historyDraftStash = '';
+  let navigatingHistory = false;
   const userTurnTexts = new Map();
   const messageQueue = [];
   const sentPrompts = [];
@@ -542,7 +649,22 @@ export function mountPiPanel({
 
   const isLocked = () => busy || sending || stopping || resetting || switching || Boolean(pendingWorkspace || pendingSlash);
   const canComposeSlash = () => !(resetting || switching || Boolean(pendingWorkspace || pendingSlash));
-  const canQueueWhileBusy = () => Boolean(host && !stopping && !resetting && !switching && !pendingWorkspace && !pendingSlash && !queueing);
+  const canQueueWhileBusy = () => Boolean(host && !stopping && !resetting && !switching && !pendingWorkspace && !pendingSlash && !queueing && !steering);
+  const canSteerWhileBusy = () => Boolean(host && (busy || sending) && !stopping && !resetting && !switching && !pendingWorkspace && !pendingSlash && !queueing && !steering);
+
+  const resetHistoryNav = () => {
+    historyIndex = -1;
+    historyDraftStash = '';
+  };
+
+  const saveCurrentDraft = () => {
+    if (restoringDraft) return;
+    draftStore.set(currentSessionKey, draftApi.getDraftText());
+  };
+
+  const clearSavedDraft = (key = currentSessionKey) => {
+    draftStore.delete(key);
+  };
 
   const summarizeQueueItem = item => {
     const text = String(item.text || '').replace(/\s+/g, ' ').trim();
@@ -705,6 +827,17 @@ export function mountPiPanel({
       if (lastActionMode !== 'send') {
         sendButton.replaceChildren(createSendIcon(doc));
         lastActionMode = 'send';
+      }
+    }
+
+    if (steerButton) {
+      const showSteer = Boolean((busy || sending) && !stopping && hasContent);
+      steerButton.hidden = !showSteer;
+      steerButton.disabled = !showSteer || !canSteerWhileBusy();
+      steerButton.setAttribute('aria-label', '立即转向');
+      steerButton.setAttribute('title', '立即转向（Alt+Enter）');
+      if (steerButton.children.length === 0 && !steerButton.textContent?.trim()) {
+        steerButton.replaceChildren(createSteerIcon(doc));
       }
     }
 
@@ -902,7 +1035,35 @@ export function mountPiPanel({
     });
   }
 
-  draftApi.onChange(() => {
+  const replaceDraftText = (text, caretPos = null, { suppressPersist = false, fromHistory = false } = {}) => {
+    const prevRestoring = restoringDraft;
+    const prevNavigating = navigatingHistory;
+    if (suppressPersist) restoringDraft = true;
+    if (fromHistory) navigatingHistory = true;
+    try {
+      draftInput.value = text;
+      if (typeof caretPos === 'number' && typeof draftInput.setSelectionRange === 'function') {
+        draftInput.setSelectionRange(caretPos, caretPos);
+      }
+      draftInput.dispatchEvent?.(new Event('input', { bubbles: true }));
+      draftApi.syncHeight?.();
+      updateControls();
+    } finally {
+      restoringDraft = prevRestoring;
+      navigatingHistory = prevNavigating;
+    }
+  };
+
+  const restoreDraftForSession = sessionKey => {
+    const saved = draftStore.get(sessionKey);
+    resetHistoryNav();
+    replaceDraftText(saved, saved.length, { suppressPersist: true });
+  };
+
+  const handleDraftChanged = () => {
+    if (!navigatingHistory) {
+      resetHistoryNav();
+    }
     if (pendingImageThread) {
       const stillAttached = draftApi.getAttachments()
         .some(att => att?.continueEditId === pendingImageThread.attachmentToken);
@@ -910,19 +1071,19 @@ export function mountPiPanel({
         clearPendingImageThread();
       }
     }
-    updateControls();
-  });
-  updateControls();
-
-  const replaceDraftText = (text, caretPos = null) => {
-    draftInput.value = text;
-    if (typeof caretPos === 'number' && typeof draftInput.setSelectionRange === 'function') {
-      draftInput.setSelectionRange(caretPos, caretPos);
-    }
-    draftInput.dispatchEvent?.(new Event('input', { bubbles: true }));
-    draftApi.syncHeight?.();
+    saveCurrentDraft();
     updateControls();
   };
+
+  draftApi.onChange(handleDraftChanged);
+  draftInput.addEventListener('input', handleDraftChanged);
+  if (draftApi.getDraftText() === '') {
+    const initialSaved = draftStore.get(currentSessionKey);
+    if (initialSaved) {
+      replaceDraftText(initialSaved, initialSaved.length, { suppressPersist: true });
+    }
+  }
+  updateControls();
 
   const finishSlash = data => {
     if (pendingSlash?.requestId !== data.requestId) return;
@@ -1066,6 +1227,8 @@ export function mountPiPanel({
         ...encoded,
       });
       draftApi.clearDraft();
+      clearSavedDraft(currentSessionKey);
+      resetHistoryNav();
       clearPendingImageThread();
       renderQueue();
       draftApi.setStatus(`已加入排队（共 ${messageQueue.length} 条）`, false);
@@ -1093,6 +1256,58 @@ export function mountPiPanel({
     }
 
     dispatchPayload({ text, imageThread, ...encoded });
+  };
+
+  const submitSteer = async () => {
+    if (!canSteerWhileBusy()) return;
+    const text = draftApi.getDraftText();
+    const attachments = draftApi.getAttachments();
+    const fileAttachments = typeof draftApi.getFileAttachments === 'function' ? draftApi.getFileAttachments() : [];
+    if (!text.trim() && attachments.length === 0 && fileAttachments.length === 0) return;
+    if (!host) {
+      draftApi.setStatus('Pi 会话仅在 Pigma 本地面板中可用', true);
+      return;
+    }
+    const builtin = readBuiltin(text);
+    if (builtin) {
+      draftApi.setStatus('任务运行中不支持通过转向执行斜杠指令', true);
+      return;
+    }
+    const imageThread = snapshotImageThread();
+    steering = true;
+    updateControls();
+    draftApi.setStatus('正在发送转向指令…', false);
+
+    let encoded;
+    try {
+      encoded = await encodeDraftAttachments(attachments, fileAttachments);
+    } catch (error) {
+      steering = false;
+      updateControls();
+      draftApi.setStatus(error?.message || '读取附件失败，草稿已保留', true);
+      return;
+    }
+
+    const requestId = nextId('steer');
+    pendingSteer = {
+      requestId,
+      text,
+      images: encoded.encodedImages,
+      files: encoded.displayFiles,
+    };
+    host.postMessage(JSON.stringify({
+      channel: CHANNEL,
+      cmd: 'steer',
+      requestId,
+      text,
+      images: encoded.encodedImages,
+      ...(encoded.encodedFiles.length > 0 ? { files: encoded.encodedFiles.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
+      ...(imageThread?.threadId ? {
+        imageThreadId: imageThread.threadId,
+        ...(imageThread.sourcePath ? { imageThreadPath: imageThread.sourcePath } : {}),
+        ...(typeof imageThread.threadTurn === 'number' ? { imageThreadTurn: imageThread.threadTurn } : {}),
+      } : {}),
+    }));
   };
 
   const requestAbort = () => {
@@ -1138,6 +1353,9 @@ export function mountPiPanel({
   if (stopButton && stopButton !== sendButton) {
     stopButton.addEventListener('click', requestAbort);
   }
+  steerButton?.addEventListener('click', () => {
+    void submitSteer();
+  });
   newSessionButton?.addEventListener('click', () => requestNewSession());
   if (collapseButton) {
     if (collapseButton.children.length === 0 && !collapseButton.textContent?.trim()) {
@@ -1193,14 +1411,46 @@ export function mountPiPanel({
     if (event.isComposing || event.keyCode === 229) return;
     if (slashMenu?.isOpen?.()) return;
     if (event.key === 'ArrowUp' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      if (draftApi.getDraftText() === '' && sentPrompts.length > 0) {
+      if (sentPrompts.length === 0 || !isCaretOnFirstLine(draftInput)) return;
+      if (historyIndex === -1) {
+        historyDraftStash = draftApi.getDraftText();
+        historyIndex = sentPrompts.length - 1;
+      } else if (historyIndex > 0) {
+        historyIndex -= 1;
+      } else {
         event.preventDefault();
-        const prev = sentPrompts[sentPrompts.length - 1];
-        replaceDraftText(prev, prev.length);
+        return;
+      }
+      event.preventDefault();
+      const prev = sentPrompts[historyIndex];
+      const caret = prev.includes('\n') ? 0 : prev.length;
+      replaceDraftText(prev, caret, { fromHistory: true });
+      return;
+    }
+    if (event.key === 'ArrowDown' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (historyIndex === -1 || !isCaretOnLastLine(draftInput)) return;
+      event.preventDefault();
+      if (historyIndex < sentPrompts.length - 1) {
+        historyIndex += 1;
+        const next = sentPrompts[historyIndex];
+        replaceDraftText(next, next.length, { fromHistory: true });
+      } else {
+        const stashed = historyDraftStash;
+        resetHistoryNav();
+        replaceDraftText(stashed, stashed.length, { fromHistory: true });
       }
       return;
     }
     if (event.key !== 'Enter') return;
+    if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (busy || sending) {
+        void submitSteer();
+      } else {
+        void submit();
+      }
+      return;
+    }
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
       void submit();
@@ -1274,6 +1524,7 @@ export function mountPiPanel({
           if (data.ok && !data.cancelled) {
             slashMenu?.invalidate();
             sentPrompts.length = 0;
+            resetHistoryNav();
             pendingContinueEdit = null;
             clearPendingImageThread();
           }
@@ -1292,14 +1543,35 @@ export function mountPiPanel({
         case 'terminal_dialog_cancelled':
           draftApi.setStatus('此扩展指令需要在终端中使用', true);
           break;
-        case 'session_status':
+        case 'session_status': {
           statusBar?.updateStatus(data.status);
           sessionBar?.updateCurrentSession({
             sessionId: data.status?.sessionId,
             sessionName: data.status?.sessionName,
           });
           if (data.status?.workspace) welcomeView?.setWorkspaceName(data.status.workspace);
+          if (typeof data.status?.sessionId === 'string' && data.status.sessionId.trim()) {
+            const nextKey = normalizeSessionKey(data.status.sessionId);
+            if (nextKey !== currentSessionKey) {
+              const currentText = draftApi.getDraftText();
+              if (currentSessionKey === NEW_SESSION_DRAFT_KEY) {
+                currentSessionKey = nextKey;
+                if (currentText.length > 0) {
+                  draftStore.set(nextKey, currentText);
+                  clearSavedDraft(NEW_SESSION_DRAFT_KEY);
+                } else {
+                  const saved = draftStore.get(nextKey);
+                  if (saved) restoreDraftForSession(nextKey);
+                }
+              } else {
+                saveCurrentDraft();
+                currentSessionKey = nextKey;
+                restoreDraftForSession(nextKey);
+              }
+            }
+          }
           break;
+        }
         case 'sessions_list':
           if (data.ok) {
             sessionBar?.updateSessions(data.sessions || []);
@@ -1326,8 +1598,18 @@ export function mountPiPanel({
           updateControls();
           break;
         case 'session_hydrated': {
+          const nextSessionKey = normalizeSessionKey(data.sessionId);
+          if (nextSessionKey !== currentSessionKey) {
+            saveCurrentDraft();
+            currentSessionKey = nextSessionKey;
+            restoreDraftForSession(nextSessionKey);
+          } else if (draftApi.getDraftText() === '') {
+            const saved = draftStore.get(nextSessionKey);
+            if (saved) restoreDraftForSession(nextSessionKey);
+          }
           messageQueue.length = 0;
           sentPrompts.length = 0;
+          resetHistoryNav();
           pendingContinueEdit = null;
           clearPendingImageThread();
           renderQueue();
@@ -1509,6 +1791,8 @@ export function mountPiPanel({
             }
             if (!current?.fromQueue && !current?.preserveDraft) {
               draftApi.clearDraft();
+              clearSavedDraft(currentSessionKey);
+              resetHistoryNav();
               clearPendingImageThread();
             }
             busy = data.disposition !== 'handled';
@@ -1529,6 +1813,39 @@ export function mountPiPanel({
           }
           break;
         }
+        case 'steer_result': {
+          steering = false;
+          const current = pendingSteer && pendingSteer.requestId === data.requestId ? pendingSteer : null;
+          pendingSteer = null;
+          if (data.ok) {
+            if (current) {
+              setHasMessages(true);
+              const turnIdx = nextUserTurnIndex++;
+              currentUserTurnIndex = turnIdx;
+              userTurnTexts.set(turnIdx, current.text || '');
+              if (current.text?.trim()) sentPrompts.push(current.text);
+              thread.appendUserMessage({
+                text: current.text,
+                images: current.images,
+                files: current.files || [],
+                userTurnIndex: turnIdx,
+              });
+              const fallback = current.text?.trim()
+                || (current.files?.length ? `[文件] ${current.files[0].name}` : '')
+                || (current.images?.length ? '[参考图]' : '');
+              sessionBar?.setFallbackPreviewIfEmpty(fallback);
+            }
+            draftApi.clearDraft();
+            clearSavedDraft(currentSessionKey);
+            resetHistoryNav();
+            clearPendingImageThread();
+            draftApi.setStatus('已发送转向指令，将在当前步骤后生效', false);
+          } else {
+            draftApi.setStatus(data.error || '转向失败，草稿和附件已保留', true);
+          }
+          updateControls();
+          break;
+        }
         case 'abort_result':
           stopping = false;
           if (!data.ok && data.error) {
@@ -1544,8 +1861,14 @@ export function mountPiPanel({
           resetting = false;
           finishSlash(data);
           if (data.ok && !data.cancelled) {
+            if (currentSessionKey !== NEW_SESSION_DRAFT_KEY) {
+              saveCurrentDraft();
+              currentSessionKey = NEW_SESSION_DRAFT_KEY;
+              restoreDraftForSession(NEW_SESSION_DRAFT_KEY);
+            }
             messageQueue.length = 0;
             sentPrompts.length = 0;
+            resetHistoryNav();
             pendingContinueEdit = null;
             clearPendingImageThread();
             renderQueue();
@@ -1797,6 +2120,7 @@ export function mountPiPanel({
         case 'process_exited':
           busy = false;
           sending = false;
+          steering = false;
           switching = false;
           pendingSwitch = null;
           pendingSlash = null;
@@ -1804,6 +2128,7 @@ export function mountPiPanel({
           stopping = false;
           resetting = false;
           pendingSend = null;
+          pendingSteer = null;
           pendingForkEditor = null;
           pendingContinueEdit = null;
           imageCards.resetInteractionState();
@@ -1835,6 +2160,7 @@ function init() {
     welcomeRoot: document.querySelector('[data-role="welcome"]'),
     sendButton: document.querySelector('.pi-send') || document.querySelector('button[aria-label="发送"]'),
     stopButton: document.querySelector('.pi-stop'),
+    steerButton: document.querySelector('.pi-steer'),
     newSessionButton: document.querySelector('button[aria-label="新建会话"]'),
     collapseButton: document.querySelector('[data-role="collapse-panel"]') || document.querySelector('button[aria-label="收起 Pi 面板"]'),
     attachButton: document.querySelector('[data-role="attach-btn"]'),

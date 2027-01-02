@@ -1171,6 +1171,18 @@ impl PiChatSession {
                 );
                 self.handle_send_command(request_id, text, images, files, image_thread);
             }
+            Some("steer") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let text = env.text.unwrap_or_default();
+                let images = env.images.unwrap_or_default();
+                let files = env.files.unwrap_or_default();
+                let image_thread = ImageThreadContext::from_envelope(
+                    env.image_thread_id.as_deref(),
+                    env.image_thread_path.as_deref(),
+                    env.image_thread_turn,
+                );
+                self.handle_steer_command(request_id, text, images, files, image_thread);
+            }
             Some("read_clipboard_files") => {
                 let request_id = env.request_id.unwrap_or_default();
                 self.handle_read_clipboard_files_command(request_id);
@@ -2595,6 +2607,159 @@ impl PiChatSession {
                 current_turn_id,
             );
         });
+    }
+
+    fn handle_steer_command(
+        self: &Arc<Self>,
+        request_id: String,
+        text: String,
+        images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
+        image_thread: Option<ImageThreadContext>,
+    ) {
+        if text.trim().is_empty() && images.is_empty() && files.is_empty() {
+            self.post_steer_result(
+                &request_id,
+                false,
+                None,
+                Some("请输入内容或粘贴附件后再转向"),
+            );
+            return;
+        }
+
+        let client = {
+            let state = self.state.lock().unwrap();
+            if state.stopping {
+                self.post_steer_result(&request_id, false, None, Some("正在停止当前任务，无法转向"));
+                return;
+            }
+            if state.resetting || state.switching || state.workspace_switching {
+                self.post_steer_result(&request_id, false, None, Some("正在切换会话，无法转向"));
+                return;
+            }
+            if !state.busy && !state.sending {
+                self.post_steer_result(
+                    &request_id,
+                    false,
+                    None,
+                    Some("当前没有运行中的任务，无法转向"),
+                );
+                return;
+            }
+            match state.client.clone().filter(|c| c.is_running()) {
+                Some(client) => client,
+                None => {
+                    self.post_steer_result(
+                        &request_id,
+                        false,
+                        None,
+                        Some("当前没有运行中的 Pi 任务，无法转向"),
+                    );
+                    return;
+                }
+            }
+        };
+
+        let decoded_images = match decode_validated_images(&images) {
+            Ok(decoded) => decoded,
+            Err(err) => {
+                self.post_steer_result(&request_id, false, None, Some(&err));
+                return;
+            }
+        };
+        let input_hashes: Vec<[u8; 32]> = decoded_images.iter().map(|img| img.hash).collect();
+        let (staged_images, staged_files) = if decoded_images.is_empty() && files.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let support_dir = match self.active_support_dir() {
+                Ok(dir) => dir,
+                Err(err) => {
+                    self.post_steer_result(
+                        &request_id,
+                        false,
+                        None,
+                        Some(&format!("无法访问会话附件目录：{err}")),
+                    );
+                    return;
+                }
+            };
+            let staged_images = if decoded_images.is_empty() {
+                Vec::new()
+            } else {
+                match stage_reference_images(&support_dir, &decoded_images) {
+                    Ok(staged) => staged,
+                    Err(err) => {
+                        self.post_steer_result(&request_id, false, None, Some(&err));
+                        return;
+                    }
+                }
+            };
+            let staged_files = if files.is_empty() {
+                Vec::new()
+            } else {
+                match validate_and_stage_files(&support_dir, &files) {
+                    Ok(staged) => staged,
+                    Err(err) => {
+                        self.post_steer_result(&request_id, false, None, Some(&err));
+                        return;
+                    }
+                }
+            };
+            (staged_images, staged_files)
+        };
+        let base_prompt = format_prompt_with_attachments(&text, &staged_images, &staged_files);
+        let prompt_text = format_prompt_with_image_thread(&base_prompt, image_thread.as_ref());
+
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state.busy && !state.sending {
+                self.post_steer_result(
+                    &request_id,
+                    false,
+                    None,
+                    Some("当前任务已结束，无法转向"),
+                );
+                return;
+            }
+            state.turn_input_image_hashes.extend(input_hashes);
+        }
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || match client.steer(&prompt_text, &images, PROMPT_TIMEOUT) {
+            Ok(disposition) => {
+                let disp_str = match disposition {
+                    PromptDisposition::Started => "started",
+                    PromptDisposition::Queued => "queued",
+                    PromptDisposition::Handled => "handled",
+                };
+                session.post_steer_result(&request_id, true, Some(disp_str), None);
+            }
+            Err(err) => {
+                session.post_steer_result(
+                    &request_id,
+                    false,
+                    None,
+                    Some(&format!("转向失败：{err}")),
+                );
+            }
+        });
+    }
+
+    fn post_steer_result(
+        &self,
+        request_id: &str,
+        ok: bool,
+        disposition: Option<&str>,
+        error: Option<&str>,
+    ) {
+        self.transport.post(json!({
+            "channel": CHANNEL,
+            "event": "steer_result",
+            "requestId": request_id,
+            "ok": ok,
+            "disposition": disposition,
+            "error": error,
+        }));
     }
 
     fn handle_abort_command(self: &Arc<Self>, request_id: String) {

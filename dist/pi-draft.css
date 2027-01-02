@@ -1577,6 +1577,34 @@ main {
   flex-shrink: 0;
 }
 
+.pi-steer {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--brand) 55%, var(--border));
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--brand) 14%, var(--bg-secondary));
+  color: var(--brand);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pi-steer:hover:not(:disabled) {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+.pi-steer:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.pi-steer:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .pi-stop {
   width: 28px;
   height: 28px;

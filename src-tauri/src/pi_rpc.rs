@@ -1530,6 +1530,47 @@ impl PiRpcClient {
         })
     }
 
+    pub fn steer(
+        &self,
+        message: &str,
+        images: &[PromptImage],
+        timeout: Duration,
+    ) -> Result<PromptDisposition, String> {
+        let mut payload = Map::new();
+        payload.insert("message".to_string(), Value::String(message.to_string()));
+        if !images.is_empty() {
+            let arr = images
+                .iter()
+                .map(|img| {
+                    json!({
+                        "type": "image",
+                        "data": img.data,
+                        "mimeType": img.mime_type,
+                    })
+                })
+                .collect();
+            payload.insert("images".to_string(), Value::Array(arr));
+        }
+
+        let result = self.request("steer", payload, timeout)?;
+        if !result.success {
+            return Err(result
+                .error
+                .unwrap_or_else(|| "Pi 拒绝了本次转向请求".to_string()));
+        }
+        let disposition = result
+            .data
+            .as_ref()
+            .and_then(|d| d.get("disposition"))
+            .and_then(Value::as_str)
+            .unwrap_or("started");
+        Ok(match disposition {
+            "queued" => PromptDisposition::Queued,
+            "handled" => PromptDisposition::Handled,
+            _ => PromptDisposition::Started,
+        })
+    }
+
     pub fn get_state(&self, timeout: Duration) -> Result<SessionStateSnapshot, String> {
         let result = self.request("get_state", Map::new(), timeout)?;
         if !result.success {
@@ -2031,6 +2072,23 @@ async function handle(rec) {
     send({ id, type: 'response', command: 'get_messages', success: true, data: { messages } });
     return;
   }
+  if (rec.type === 'steer') {
+    const msg = String(rec.message ?? '');
+    const imgs = Array.isArray(rec.images) ? rec.images : [];
+    if (msg.includes('[reject]')) {
+      send({ id, type: 'response', command: 'steer', success: false, error: '模拟转向拒绝' });
+      return;
+    }
+    const disposition = msg.includes('[handled]')
+      ? 'handled'
+      : msg.includes('[started]')
+        ? 'started'
+        : 'queued';
+    const imgInfo = imgs.length ? `图片 ${imgs.length} 张 (${imgs[0].type}, ${imgs[0].mimeType}, ${imgs[0].data.length} b64)` : '无图片';
+    send({ id, type: 'response', command: 'steer', success: true, data: { disposition } });
+    send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: `转向回执：${msg} | ${imgInfo}` } });
+    return;
+  }
   if (rec.type === 'prompt') {
     const msg = String(rec.message ?? '');
     const imgs = Array.isArray(rec.images) ? rec.images : [];
@@ -2330,6 +2388,60 @@ async function handle(rec) {
             .send_prompt("please fail [reject]", &[], Duration::from_secs(10))
             .unwrap_err();
         assert!(err.contains("模拟拒绝：当前无法接收该请求"), "err={err}");
+
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rpc_client_steer_sends_framing_images_and_parses_disposition() {
+        let dir = temp_dir("steer");
+        let script = write_fake_pi(&dir);
+        let launch = PiLaunch::resolve(
+            dir.clone(),
+            Some(script.to_string_lossy().into_owned()),
+            Some(dir.clone()),
+        )
+        .unwrap();
+
+        let (handler, _settled_rx, _exit_rx) = RecordingHandler::new();
+        let client = PiRpcClient::start(&launch, handler.clone()).unwrap();
+
+        let images = vec![PromptImage {
+            data: PNG_16X16_B64.to_string(),
+            mime_type: "image/png".to_string(),
+        }];
+        let disp_queued = client
+            .steer("改用蓝色主题", &images, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(disp_queued, PromptDisposition::Queued);
+
+        let disp_handled = client
+            .steer("立即处理 [handled]", &[], Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(disp_handled, PromptDisposition::Handled);
+
+        let disp_started = client
+            .steer("立即开始 [started]", &[], Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(disp_started, PromptDisposition::Started);
+
+        let err = client
+            .steer("拒绝测试 [reject]", &[], Duration::from_secs(10))
+            .unwrap_err();
+        assert!(err.contains("模拟转向拒绝"), "err={err}");
+
+        let events = handler.events.lock().unwrap();
+        let deltas: String = events
+            .iter()
+            .filter(|e| e.get("type").and_then(Value::as_str) == Some("message_update"))
+            .filter_map(|e| e.get("assistantMessageEvent"))
+            .filter(|u| u.get("type").and_then(Value::as_str) == Some("text_delta"))
+            .filter_map(|u| u.get("delta").and_then(Value::as_str))
+            .collect();
+        assert!(deltas.contains("转向回执：改用蓝色主题"), "deltas={deltas}");
+        assert!(deltas.contains("图片 1 张 (image, image/png,"), "deltas={deltas}");
+        drop(events);
 
         client.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
