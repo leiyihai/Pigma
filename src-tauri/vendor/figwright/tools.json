@@ -1,11 +1,11 @@
 {
-  "version": "0.8.1",
+  "version": "0.9.0",
   "protocolVersion": "0.1.0",
   "tools": [
     {
       "name": "ping",
       "kind": "read",
-      "description": "Health check. Returns server info plus, when a plugin is connected, end-to-end info from the Figma sandbox. On a follower it also reports the leader’s version and build, and warns (versionSkew / buildSkew) when a stale older server still owns the plugin. sessions.all names each connected file as of its last activity, so a file whose tab has not been in front since it connected shows fileName: null — use list_files, which asks each plugin directly, when you need the names (and use_file to claim one).",
+      "description": "Health check. Returns server info plus, when a plugin is connected, end-to-end info from the Figma sandbox. On a follower it also reports the leader’s version and build, and warns (versionSkew / buildSkew) when a stale older server still owns the plugin. sessions.all names each connected file as of its last activity, so a file whose tab has not been in front since it connected shows fileName: null — use list_files, which asks each plugin directly, when you need the names (and use_file to claim one). plugin.runningWrites lists the writes still running in the file this ping reached (plugin.fileName), as { tool, runningMs }: a write of yours that timed out is not cancelled, so wait until it is gone from there before reading what it left or doing it again.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -303,19 +303,20 @@
     {
       "name": "get_reactions",
       "kind": "read",
-      "description": "Return the prototype reactions on a node as { nodeId, reactions: [{ trigger, actions }] }. Each reaction pairs an interaction trigger (click, hover, key press, timeout…) with its actions — navigate to a node, open an overlay, open a URL, back/close, set a variable or variable mode, control media, or a conditional block. Every field Figma holds is returned, including each action's transition and easing, so the output can be handed back to set_reactions unchanged to reproduce the reactions exactly.",
+      "description": "Return the prototype reactions on a node as { nodeId, reactions: [{ trigger, actions }] }. Each reaction pairs an interaction trigger (click, hover, key press, timeout…) with its actions — navigate to a node, open an overlay, open a URL, back/close, set a variable or variable mode, control media, or a conditional block. Every field Figma holds is returned, including each action's transition and easing, so the output can be handed back to set_reactions unchanged to reproduce the reactions exactly. Without nodeId, returns every node in a subtree that has reactions, as { nodes: [{ nodeId, name, reactions }] } — one call to check how a whole prototype is wired. Scope it with root (a node id); defaults to the current page.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "nodeId": {
             "type": "string",
-            "description": "Figma node id to read reactions from"
+            "description": "Figma node id to read reactions from; omit to scan a subtree instead"
+          },
+          "root": {
+            "type": "string",
+            "description": "Node id to scope the scan; omit for the current page. Not with nodeId"
           }
         },
-        "required": [
-          "nodeId"
-        ],
         "additionalProperties": false
       }
     },
@@ -382,7 +383,7 @@
     {
       "name": "use_file",
       "kind": "local",
-      "description": "Claim one open Figma file for this agent, so its tool calls stop following whichever file the user last touched. Call this when list_files or ping shows more than one file connected — without it two agents working on two files both track the foreground tab, and the one that is not in front silently reads and writes the wrong file. Pass fileName (refused when two open files share it) or sessionId (always unambiguous; take it from list_files). release: true drops the claim and goes back to following the foreground file. The claim lasts for this server process only, so it never affects another agent, and it survives the user closing and reopening the plugin panel (the file is re-found by name). Returns the claim plus the same file list as list_files.",
+      "description": "Claim one open Figma file for this agent, so its tool calls stop following whichever file the user last touched. Call this when list_files or ping shows more than one file connected — without it two agents working on two files both track the foreground tab, and the one that is not in front silently reads and writes the wrong file. Pass fileName (refused when two open files share it) or sessionId (always unambiguous; take it from list_files). release: true drops the claim and goes back to following the foreground file. The claim lasts for this server process only — or, where one process serves several conversations (Antigravity), for this conversation, its subagents included — so it never affects another agent, and it survives the user closing and reopening the plugin panel (the file is re-found by name). Returns the claim plus the same file list as list_files.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -896,7 +897,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -1325,7 +1326,8 @@
                   "description": "Font: { family, style?, variationSettings? }"
                 },
                 "fontSize": {
-                  "type": "number"
+                  "type": "number",
+                  "minimum": 1
                 },
                 "fills": {
                   "description": "Run colour (SOLID or gradient), like set_fills",
@@ -1369,7 +1371,7 @@
                           "g",
                           "b"
                         ],
-                        "description": "SOLID color (r/g/b in 0–1)"
+                        "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                       },
                       "gradientStops": {
                         "type": "array",
@@ -1623,13 +1625,13 @@
     {
       "name": "create_frame",
       "kind": "write",
-      "description": "Create a frame — the primary container for UI and the only node that hosts auto-layout — optionally sized/positioned and appended to a parent (default: current page). Pass fills, strokes, cornerRadius, autoLayout and layoutSizing* to style and lay it out in this same call (each means what it does on its set_* tool) instead of a chain of follow-ups. With autoLayout, a width or height you pass stays FIXED on its axis unless the layoutSizing* of that axis says otherwise (Figma would otherwise hug it) — a width alone fixes the width and lets the height hug; omit a side, or pass HUG, to hug the content. For a canvas-level grouping container use create_section instead. Returns { ok, nodeId, name, type }.",
+      "description": "Create a frame — the primary container for UI and the only node that hosts auto-layout — optionally sized/positioned and appended to a parent (default: current page). Pass fills, strokes, cornerRadius, autoLayout and layoutSizing* to style and lay it out in this same call (each means what it does on its set_* tool) instead of a chain of follow-ups. With autoLayout, a side you leave out is sized the way Figma sizes a new auto-layout frame: the axis that HORIZONTAL / VERTICAL lays children along hugs them, while the other axis — and both axes of a GRID — stays FIXED at 100. So a HORIZONTAL row given no height stays 100 tall whatever its children: pass layoutSizingVertical HUG to fit it to them (layoutSizingHorizontal HUG for the width of a VERTICAL stack). A width or height you pass stays FIXED on its axis unless that axis’s layoutSizing* says otherwise. For a canvas-level grouping container use create_section instead. Returns { ok, nodeId, name, type, page?, adjusted? } — adjusted names what Figma changed beyond the call (a GRID made to hug turns its FLEX tracks into HUG).",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "parentId": {
-            "description": "Container node id to append into; omit for current page",
+            "description": "Container node id to append into; omit for current page (named in the result)",
             "type": "string"
           },
           "name": {
@@ -1643,12 +1645,12 @@
             "type": "number"
           },
           "width": {
-            "description": "Frame width in px; alone, the height stays at 100",
+            "description": "Frame width in px; alone, the height stays at 100 (a VERTICAL autoLayout hugs it instead)",
             "type": "number",
             "minimum": 0
           },
           "height": {
-            "description": "Frame height in px; alone, the width stays at 100",
+            "description": "Frame height in px; alone, the width stays at 100 (a HORIZONTAL autoLayout hugs it instead)",
             "type": "number",
             "minimum": 0
           },
@@ -1695,7 +1697,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -1882,7 +1884,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -2077,16 +2079,20 @@
                 ]
               },
               "paddingTop": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0
               },
               "paddingRight": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0
               },
               "paddingBottom": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0
               },
               "paddingLeft": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0
               },
               "itemSpacing": {
                 "type": "number"
@@ -2151,10 +2157,12 @@
                 "maximum": 9007199254740991
               },
               "gridRowGap": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0
               },
               "gridColumnGap": {
-                "type": "number"
+                "type": "number",
+                "minimum": 0
               },
               "gridItemsPositioning": {
                 "description": "How children take cells: MANUAL (the default) pins each child to its own cell; ROW_AUTO_FLOW places them by layer order, left to right then top to bottom (CSS grid-auto-flow: row) — a list rendered from data. GRID only",
@@ -2284,7 +2292,7 @@
     {
       "name": "create_text",
       "kind": "write",
-      "description": "Create a new TEXT node with the given characters (default font loaded automatically), optionally sized/positioned and appended to a parent (default: current page). To change the text of an existing node use set_text. Typography (fontName, fontSize, lineHeight, textAlignHorizontal, …) takes the same fields as set_text_properties, and fills the text colour (as set_fills), all in this call — set the real font here, a new node is Inter. A new text is auto width: pass width to wrap it at a set width with its height following the text (a paragraph, a line centred across a column), and width + height for a fixed box — in this call rather than resize_nodes afterwards, which leaves a fixed box its wrapped lines can overflow. width / height cannot be combined with a layoutSizing* HUG / FILL on the same axis, which sizes it instead. textAutoResize / textTruncation / maxLines go on after the layoutSizing*, so where they disagree the mode wins — as it would set afterwards. Returns { ok, nodeId, name, type, width, height, adjusted? } — the size the text came out at, and what did not land as asked (as set_text_properties reports it).",
+      "description": "Create a new TEXT node with the given characters (default font loaded automatically), optionally sized/positioned and appended to a parent (default: current page). To change the text of an existing node use set_text. Typography (fontName, fontSize, lineHeight, textAlignHorizontal, …) takes the same fields as set_text_properties, and fills the text colour (as set_fills), all in this call — set the real font here, a new node is Inter. A new text is auto width: pass width to wrap it at a set width with its height following the text (a paragraph, a line centred across a column), and width + height for a fixed box — in this call rather than resize_nodes afterwards, which leaves a fixed box its wrapped lines can overflow. width / height cannot be combined with a layoutSizing* HUG / FILL on the same axis, which sizes it instead. textAutoResize / textTruncation / maxLines go on after the layoutSizing*, so where they disagree the mode wins — as it would set afterwards. Returns { ok, nodeId, name, type, width, height, page?, adjusted? } — the size the text came out at, and what did not land as asked (as set_text_properties reports it).",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2294,7 +2302,7 @@
             "description": "Text content"
           },
           "parentId": {
-            "description": "Container node id; omit for current page",
+            "description": "Container node id; omit for current page (named in the result)",
             "type": "string"
           },
           "x": {
@@ -2528,7 +2536,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -2700,13 +2708,13 @@
     {
       "name": "create_rectangle",
       "kind": "write",
-      "description": "Create a rectangle, optionally sized/positioned and appended to a parent (default: current page). Useful for solid shapes, dividers, and color blocks; for a container that holds other layers use create_frame; for a bitmap, import_image places one, or set_image_fill puts it into this rectangle (a rounded thumbnail, an avatar). fills, strokes, cornerRadius and layoutSizing* style it in the same call. Returns { ok, nodeId, name, type }.",
+      "description": "Create a rectangle, optionally sized/positioned and appended to a parent (default: current page). Useful for solid shapes, dividers, and color blocks; for a container that holds other layers use create_frame; for a bitmap, import_image places one, or set_image_fill puts it into this rectangle (a rounded thumbnail, an avatar). fills, strokes, cornerRadius and layoutSizing* style it in the same call. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "parentId": {
-            "description": "Container node id; omit for current page",
+            "description": "Container node id; omit for current page (named in the result)",
             "type": "string"
           },
           "name": {
@@ -2774,7 +2782,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -2961,7 +2969,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -3250,7 +3258,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -3564,7 +3572,7 @@
     {
       "name": "create_shape",
       "kind": "write",
-      "description": "Create a LINE, POLYGON or STAR, optionally sized/positioned and appended to a parent (default: current page). A LINE is a length: `width` is its length (default 100, with the black 1px stroke Figma gives it) and it has no height — pass strokes / strokeWeight here to style it (caps via set_strokes) and tilt it with rotate_nodes. A POLYGON takes `pointCount` (sides, 3–60, default 3) and a STAR takes `pointCount` (points, 3–60, default 5) and `innerRadius` (the inner ring as a share of the outer, above 0 and up to 1 — 1 is a regular polygon of twice the points; default 0.38). For rectangles and ellipses use create_rectangle / create_ellipse; to cut or merge shapes use boolean_nodes; for arbitrary vector artwork import_svg. fills, strokes and layoutSizing* style it in the same call. Returns { ok, nodeId, name, type }.",
+      "description": "Create a LINE, POLYGON or STAR, optionally sized/positioned and appended to a parent (default: current page). A LINE is a length: `width` is its length (default 100, with the black 1px stroke Figma gives it) and it has no height — pass strokes / strokeWeight here to style it (caps via set_strokes) and tilt it with rotate_nodes. A POLYGON takes `pointCount` (sides, 3–60, default 3) and a STAR takes `pointCount` (points, 3–60, default 5) and `innerRadius` (the inner ring as a share of the outer, above 0 and up to 1 — 1 is a regular polygon of twice the points; default 0.38). For rectangles and ellipses use create_rectangle / create_ellipse; to cut or merge shapes use boolean_nodes; for arbitrary vector artwork import_svg. fills, strokes and layoutSizing* style it in the same call. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3579,7 +3587,7 @@
             "description": "Which shape to create"
           },
           "parentId": {
-            "description": "Container node id; omit for current page",
+            "description": "Container node id; omit for current page (named in the result)",
             "type": "string"
           },
           "name": {
@@ -3659,7 +3667,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -3846,7 +3854,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -4352,7 +4360,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -4856,13 +4864,13 @@
     {
       "name": "create_vector",
       "kind": "write",
-      "description": "Draw a vector — one editable VECTOR layer, no wrapper frame — from its geometry: vectorPaths (SVG path data in any syntax — an icon’s d attribute as is, arcs and relative commands included) or vectorNetwork (Figma’s own form, which can branch and carries per-vertex arrowheads and corner radii). Give exactly one. x / y place the drawing’s origin in the parent, so a point at (10, 4) lands at (x + 10, y + 4); Figma then fits the layer’s box to the drawing, which is where get_vector measures from afterwards. An open path needs strokes to be seen (pass strokes / strokeWeight here); a closed one takes fills. Then shape its stroke with set_complex_stroke (a brush, a hand-drawn wobble, a taper) or set text along it with create_text_path. For a whole SVG file use import_svg. Returns { ok, nodeId, name, type }.",
+      "description": "Draw a vector — one editable VECTOR layer, no wrapper frame — from its geometry: vectorPaths (SVG path data in any syntax — an icon’s d attribute as is, arcs and relative commands included) or vectorNetwork (Figma’s own form, which can branch and carries per-vertex arrowheads and corner radii). Give exactly one. x / y place the drawing’s origin in the parent, so a point at (10, 4) lands at (x + 10, y + 4); Figma then fits the layer’s box to the drawing, which is where get_vector measures from afterwards. An open path needs strokes to be seen (pass strokes / strokeWeight here); a closed one takes fills. Then shape its stroke with set_complex_stroke (a brush, a hand-drawn wobble, a taper) or set text along it with create_text_path. For a whole SVG file use import_svg. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "parentId": {
-            "description": "Container node id; omit for current page",
+            "description": "Container node id; omit for current page (named in the result)",
             "type": "string"
           },
           "name": {
@@ -5083,7 +5091,7 @@
                               "g",
                               "b"
                             ],
-                            "description": "SOLID color (r/g/b in 0–1)"
+                            "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                           },
                           "gradientStops": {
                             "type": "array",
@@ -5234,7 +5242,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -5421,7 +5429,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -5819,7 +5827,7 @@
                               "g",
                               "b"
                             ],
-                            "description": "SOLID color (r/g/b in 0–1)"
+                            "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                           },
                           "gradientStops": {
                             "type": "array",
@@ -6038,16 +6046,20 @@
             ]
           },
           "paddingTop": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "paddingRight": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "paddingBottom": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "paddingLeft": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "itemSpacing": {
             "type": "number"
@@ -6112,10 +6124,12 @@
             "maximum": 9007199254740991
           },
           "gridRowGap": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "gridColumnGap": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "gridItemsPositioning": {
             "description": "How children take cells: MANUAL (the default) pins each child to its own cell; ROW_AUTO_FLOW places them by layer order, left to right then top to bottom (CSS grid-auto-flow: row) — a list rendered from data. GRID only",
@@ -6144,7 +6158,7 @@
     {
       "name": "set_layout_props",
       "kind": "write",
-      "description": "Set a node's sizing, child properties and content clipping. clipsContent controls whether a frame-like container clips its children; it also works without auto-layout. layoutSizingHorizontal / layoutSizingVertical (HUG = shrink to fit children, FILL = stretch to fill the auto-layout parent, FIXED = keep the current size) are the preferred way to size a frame to its content (HUG) or make a child fill its container (FILL) — reach for these instead of guessing pixel sizes with resize_nodes. layoutAlign (STRETCH = fill the counter axis, INHERIT = default) and layoutGrow (1 = fill the primary axis, 0 = hug) are the older per-axis equivalents. Figma has no per-child alignment: every child of an auto-layout frame shares the frame’s counterAxisAlignItems, so to centre one child alone wrap it in its own auto-layout frame, or make it ABSOLUTE and use align_nodes. layoutPositioning (ABSOLUTE = ignore the flow and position freely, AUTO = participate in layout). minWidth / maxWidth / minHeight / maxHeight set responsive size bounds (→ min-w / max-w); pass null to clear a bound. Bounds apply to auto-layout frames and their direct children. HUG needs an auto-layout frame (or text); FILL needs an auto-layout parent. On a text, Figma keeps one truncation limit — a maxLines line clamp or a maxHeight — so maxHeight replaces a line clamp, and a FIXED or FILL height makes a fixed box, which truncates at its edge and shows no line count; the write still lands, and a maxLines it cleared is named in adjusted. Any field may be omitted to leave it unchanged. Returns { ok, nodeId, adjusted? }.",
+      "description": "Set a node's sizing, child properties and content clipping. clipsContent controls whether a frame-like container clips its children; it also works without auto-layout. layoutSizingHorizontal / layoutSizingVertical (HUG = shrink to fit children, FILL = stretch to fill the auto-layout parent, FIXED = keep the current size) are the preferred way to size a frame to its content (HUG) or make a child fill its container (FILL) — reach for these instead of guessing pixel sizes with resize_nodes. layoutAlign (STRETCH = fill the counter axis, INHERIT = default) and layoutGrow (1 = fill the primary axis, 0 = hug) are the older per-axis equivalents. Figma has no per-child alignment: every child of an auto-layout frame shares the frame’s counterAxisAlignItems, so to centre one child alone wrap it in its own auto-layout frame, or make it ABSOLUTE and use align_nodes. layoutPositioning (ABSOLUTE = ignore the flow and position freely, AUTO = participate in layout). minWidth / maxWidth / minHeight / maxHeight set responsive size bounds (→ min-w / max-w); pass null to clear a bound. Bounds apply to auto-layout frames and their direct children. HUG needs an auto-layout frame (or text); FILL needs an auto-layout parent. On a text, Figma keeps one truncation limit — a maxLines line clamp or a maxHeight — so maxHeight replaces a line clamp, and a FIXED or FILL height makes a fixed box, which truncates at its edge and shows no line count; the write still lands, and a maxLines it cleared is named in adjusted. A grid set to HUG on an axis has its FLEX tracks there (fr) turned into HUG (auto) by Figma, which FIXED or FILL does not undo; adjusted names them. Any field may be omitted to leave it unchanged. Returns { ok, nodeId, adjusted? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6389,7 +6403,7 @@
     {
       "name": "set_mask",
       "kind": "write",
-      "description": "Set whether a node is a mask — a mask clips its later siblings to its own shape. Pass isMask true/false, and optionally maskType (ALPHA / LUMINANCE / GEOMETRY) when enabling. Returns { ok, nodeId }.",
+      "description": "Set whether a node is a mask — a mask clips its later siblings to its own shape. Pass isMask true/false, and optionally maskType (ALPHA / VECTOR / LUMINANCE) when enabling. Returns { ok, nodeId }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6407,8 +6421,8 @@
             "type": "string",
             "enum": [
               "ALPHA",
-              "LUMINANCE",
-              "GEOMETRY"
+              "VECTOR",
+              "LUMINANCE"
             ]
           }
         },
@@ -6601,7 +6615,7 @@
     {
       "name": "clone_node",
       "kind": "write",
-      "description": "Duplicate a node — including its full subtree — and place the copy as a sibling right after the original under the same parent. Cloning a component instance keeps it an instance; to make a fresh instance of a component use create_instance instead. Cloning a prototype flow's starting frame also clones the flow, under the same name, right after the original (rename or remove it with update_flows). Returns { ok, nodeId, name, type } for the copy.",
+      "description": "Duplicate a node — including its full subtree — and place the copy as a sibling right after the original under the same parent; cloning the same node again puts the next copy after the previous one, so repeated copies come out in the order you make them. Cloning a component instance keeps it an instance; to make a fresh instance of a component use create_instance instead. Cloning a prototype flow's starting frame also clones the flow, under the same name, right after the original (rename or remove it with update_flows). Returns { ok, nodeId, name, type } for the copy.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6789,7 +6803,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -7365,7 +7379,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -9167,7 +9181,7 @@
     {
       "name": "find_replace_text",
       "kind": "write",
-      "description": "Replace a substring across all TEXT nodes under a scope (text set along a path is not searched — scan_text_nodes lists those, and set_text edits one). Without root the whole current page is searched; matching is case-insensitive unless caseSensitive is true. Only the matched text changes: every other run keeps its styling, and each replacement takes the style of the text it replaces. Fonts are loaded before each edit. Returns { ok, affected } — the text node ids changed.",
+      "description": "Replace a substring across all TEXT nodes under a scope (text set along a path is not searched — scan_text_nodes lists those, and set_text edits one). Without root the whole current page is searched; matching is case-insensitive unless caseSensitive is true. Only the matched text changes: every other run keeps its styling, and each replacement takes the style of the text it replaces. Fonts are loaded before each edit. Returns { ok, affected, page? } — the text node ids changed and, without root, the page searched.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9181,7 +9195,7 @@
             "description": "Replacement string"
           },
           "root": {
-            "description": "Optional node id to scope the search (default: page)",
+            "description": "Optional node id to scope the search (default: current page, named in the result)",
             "type": "string"
           },
           "caseSensitive": {
@@ -9982,7 +9996,7 @@
     {
       "name": "import_image",
       "kind": "write",
-      "description": "Import a raster image (PNG / JPG / GIF) and place it as a rectangle with an IMAGE fill. Provide exactly one of path (a local file the server reads), data (base64-encoded image bytes) or url. Prefer path for a file on this machine: the bytes never pass through the conversation, and a large base64 data argument can exceed the transport message limit. url is fetched by Figma, not by this machine, so it must be publicly reachable. Figma accepts at most 4096px in width and height whichever source is used, so downscale a camera-resolution photo before importing it. The rectangle defaults to the image size unless width/height are given. scaleMode is FILL / FIT / CROP / TILE (default FILL). For vector SVG (logos / icons) use import_svg instead. Returns { ok, nodeId, name, type }.",
+      "description": "Import a raster image (PNG / JPG / GIF) and place it as a rectangle with an IMAGE fill. Provide exactly one of path (a local file the server reads), data (base64-encoded image bytes) or url. Prefer path for a file on this machine: the bytes never pass through the conversation, and a large base64 data argument can exceed the transport message limit. url is fetched by Figma, not by this machine, so it must be publicly reachable. Figma accepts at most 4096px in width and height whichever source is used, so downscale a camera-resolution photo before importing it. The rectangle defaults to the image size unless width/height are given. scaleMode is FILL / FIT / CROP / TILE (default FILL). For vector SVG (logos / icons) use import_svg instead. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10005,7 +10019,7 @@
             "type": "string"
           },
           "parentId": {
-            "description": "Parent node id (default: current page)",
+            "description": "Parent node id (default: current page, named in the result)",
             "type": "string"
           },
           "x": {
@@ -10087,7 +10101,7 @@
     {
       "name": "import_svg",
       "kind": "write",
-      "description": "Import an SVG and place it as editable vector nodes (a FRAME of VECTOR paths) via createNodeFromSvg — use this for vector logos, brand marks, and icons. Provide the SVG's raw markup string (read it from the project asset, or inline it). The frame defaults to the SVG intrinsic size unless width/height are given. For raster photos (PNG / JPG) use import_image, or set_image_fill to fill an existing layer, instead; when a matching icon component already exists, create_instance it rather than re-pasting the SVG. Returns { ok, nodeId, name, type }.",
+      "description": "Import an SVG and place it as editable vector nodes (a FRAME of VECTOR paths) via createNodeFromSvg — use this for vector logos, brand marks, and icons. Provide the SVG's raw markup string (read it from the project asset, or inline it). The frame defaults to the SVG intrinsic size unless width/height are given. For raster photos (PNG / JPG) use import_image, or set_image_fill to fill an existing layer, instead; when a matching icon component already exists, create_instance it rather than re-pasting the SVG. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10101,7 +10115,7 @@
             "type": "string"
           },
           "parentId": {
-            "description": "Parent node id (default: current page)",
+            "description": "Parent node id (default: current page, named in the result)",
             "type": "string"
           },
           "x": {
@@ -10130,13 +10144,13 @@
     {
       "name": "create_ellipse",
       "kind": "write",
-      "description": "Create an ellipse (a circle when width equals height), optionally sized/named/positioned under a parent (default: current page). To turn it into a pie, arc, or ring afterwards use set_arc. fills, strokes and layoutSizing* style it in the same call. Returns { ok, nodeId, name, type }.",
+      "description": "Create an ellipse (a circle when width equals height), optionally sized/named/positioned under a parent (default: current page). To turn it into a pie, arc, or ring afterwards use set_arc. fills, strokes and layoutSizing* style it in the same call. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "parentId": {
-            "description": "Parent node id (default: current page)",
+            "description": "Parent node id (default: current page, named in the result)",
             "type": "string"
           },
           "name": {
@@ -10204,7 +10218,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -10391,7 +10405,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -10574,7 +10588,7 @@
     {
       "name": "create_component",
       "kind": "write",
-      "description": "Create a reusable main component. Pass fromNodeId to convert an existing node into a component (e.g. a frame of vectors from import_svg, or a built layout) — it keeps the node's position and parent unless parentId is given; omit fromNodeId to create an empty component to build into. Then create_instance the result to reuse it. Optionally sized / named / positioned and placed under a parent (default: current page). Returns { ok, nodeId, name, type }.",
+      "description": "Create a reusable main component. Pass fromNodeId to convert an existing node into a component (e.g. a frame of vectors from import_svg, or a built layout) — it keeps the node's position and parent unless parentId is given; omit fromNodeId to create an empty component to build into. Then create_instance the result to reuse it. Optionally sized / named / positioned and placed under a parent (default: current page). With fromNodeId and parentId, a parent the component cannot move into (the node itself or a layer inside it, an instance or a layer inside one, a component or a layer inside one — a component set is fine) is refused before the node is converted. fromNodeId is refused inside a batch, which could not undo the conversion: convert outside it and use the returned nodeId, or, for a new component, create it empty in the batch and build into it with \"$N\". Returns { ok, nodeId, name, type, page?, adjusted? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10584,7 +10598,7 @@
             "type": "string"
           },
           "parentId": {
-            "description": "Parent node id (default: current page)",
+            "description": "Parent node id (default: current page, named in the result)",
             "type": "string"
           },
           "name": {
@@ -10613,13 +10627,13 @@
     {
       "name": "create_section",
       "kind": "write",
-      "description": "Create a section: a canvas-level container for grouping and labelling regions of a page (e.g. flows or screen sets). Sections sit on a page or nest inside another section, but not inside a frame; for a UI container or auto-layout use create_frame instead. Returns { ok, nodeId, name, type }.",
+      "description": "Create a section: a canvas-level container for grouping and labelling regions of a page (e.g. flows or screen sets). Sections sit on a page or nest inside another section, but not inside a frame; for a UI container or auto-layout use create_frame instead. Returns { ok, nodeId, name, type, page? }.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "parentId": {
-            "description": "Parent page or section id (default: current page)",
+            "description": "Parent page or section id (default: current page, named in the result)",
             "type": "string"
           },
           "name": {
@@ -10651,7 +10665,7 @@
     {
       "name": "create_connector",
       "kind": "write",
-      "description": "Join two FigJam nodes with a connector (the arrow or line of a flowchart), or draw one between free points. connectorStart / connectorEnd each take { endpointNodeId, magnet? } to attach to a side of a node (magnet TOP / BOTTOM / LEFT / RIGHT / CENTER, default 'AUTO': the nearest), { endpointNodeId, position } to attach at a point on it — px from its top-left, so its right-middle is { x: width, y: height / 2 } — or { position } to float, in px in the parent's coordinates. An attached end follows its node when it moves, and removing the node removes the connector with it. Without parentId it goes where FigJam puts one — the section or frame its two nodes share, else the page — so it reads and diffs with them. Defaults as in FigJam: ELBOWED, no start cap, an ARROW_LINES end, weight 4. text labels it in FigJam’s caption face (Inter Medium) and names the layer after it; set_text rewrites it later. FigJam only: Figma Design and Dev Mode have no connectors. Returns { ok, nodeId, name, type }.",
+      "description": "Join two FigJam nodes with a connector (the arrow or line of a flowchart), or draw one between free points. connectorStart / connectorEnd each take { endpointNodeId, magnet? } to attach to a side of a node (magnet TOP / BOTTOM / LEFT / RIGHT / CENTER, default 'AUTO': the nearest), { endpointNodeId, position } to attach at a point on it — px from its top-left, so its right-middle is { x: width, y: height / 2 } — or { position } to float, in px in the parent's coordinates. An attached end follows its node when it moves, and removing the node removes the connector with it. Without parentId it goes where FigJam puts one — the section or frame its two nodes share, else the page — so it reads and diffs with them. Defaults as in FigJam: ELBOWED, no start cap, an ARROW_LINES end, weight 4. text labels it in FigJam’s caption face (Inter Medium) and names the layer after it; set_text rewrites it later. FigJam only: Figma Design and Dev Mode have no connectors. Returns { ok, nodeId, name, type, page? } — page when it went on the page.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10829,7 +10843,7 @@
                     "g",
                     "b"
                   ],
-                  "description": "SOLID color (r/g/b in 0–1)"
+                  "description": "SOLID color (r/g/b in 0–1); may be left out when boundVariables binds it"
                 },
                 "gradientStops": {
                   "type": "array",
@@ -10941,7 +10955,7 @@
     {
       "name": "create_instance",
       "kind": "write",
-      "description": "Instantiate a component. Provide componentId (a local COMPONENT node) or componentKey (a published component imported via the API). Optionally name / position / parent the instance. Returns { ok, nodeId, name, type } for the new instance.",
+      "description": "Instantiate a component. Provide componentId (a local COMPONENT node) or componentKey (a published component imported via the API). Optionally name / position / parent the instance. Returns { ok, nodeId, name, type, page? } for the new instance.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10955,7 +10969,7 @@
             "type": "string"
           },
           "parentId": {
-            "description": "Container node id; omit for current page",
+            "description": "Container node id; omit for current page (named in the result)",
             "type": "string"
           },
           "name": {
@@ -12217,7 +12231,7 @@
     {
       "name": "batch",
       "kind": "write",
-      "description": "Apply multiple write ops atomically (all-or-nothing with rollback). ops is an ordered list of { tool, params } where tool is any write that can be undone exactly — property, text, layout, style, variable, component, structure and create writes (e.g. set_fills, set_text, set_auto_layout, reparent_nodes, create_frame). Ops that delete something (delete_*, ungroup_nodes, detach_instance, remove_animation_style) are refused, since what they delete cannot come back under its id. An op can use what an earlier op in the same batch created: in an id argument, \"$N\" is op N's id (0-based) — so a whole tree (frame → row → text, a collection → variable → binding) goes in one batch and one undo step. \"$N\" reads the id the argument asks for (nodeId for parentId / nodeIds, variableId for variableId or an alias id, modeId else defaultModeId for modeId, …); \"$N.key\" names a result key instead (e.g. \"$0.defaultModeId\"). It works in id arguments only, at any depth (boundVariables values, reaction destinationId, set_instance_properties keys, an INSTANCE_SWAP value or defaultValue), never in text. Returns { ok, results } with one result per op in order; on failure the error says what was rolled back.",
+      "description": "Apply multiple write ops atomically (all-or-nothing with rollback). ops is an ordered list of { tool, params } where tool is any write that can be undone exactly — property, text, layout, style, variable, component, structure and create writes (e.g. set_fills, set_text, set_auto_layout, reparent_nodes, create_frame). Ops that delete something (delete_*, ungroup_nodes, detach_instance, remove_animation_style, remove_manual_keyframe_track) are refused, since what they delete cannot come back under its id. So are the writes that convert existing nodes (create_component with fromNodeId, boolean_nodes, flatten_nodes, create_text_path) and library imports (import_variable, import_style): run those outside the batch and pass it the id they return. An op can use what an earlier op in the same batch created: in an id argument, \"$N\" is op N's id (0-based) — so a whole tree (frame → row → text, a collection → variable → binding) goes in one batch and one undo step. \"$N\" reads the id the argument asks for (nodeId for parentId / nodeIds, variableId for variableId or an alias id, modeId else defaultModeId for modeId, …); \"$N.key\" names a result key instead (e.g. \"$0.defaultModeId\"). After a clone_node, \"$N[id]\" is the copy of the layer `id` inside the original (id may be \"$M\", for one an earlier op made), so a cloned row can be edited in the same batch. It works in id arguments only, at any depth (boundVariables values, reaction destinationId, set_instance_properties keys, an INSTANCE_SWAP value or defaultValue), never in text. Returns { ok, results } with one result per op in order; on failure the error says what was rolled back.",
       "parameters": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
