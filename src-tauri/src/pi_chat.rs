@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Webview};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_opener::OpenerExt;
 use webview2_com::{take_pwstr, CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
@@ -36,6 +37,13 @@ const CHANNEL: &str = "pi-chat";
 const MAX_WEB_MESSAGE_BYTES: usize = 192 * 1024 * 1024;
 const MAX_FIGWRIGHT_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COPY_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EXPORT_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EXTERNAL_URL_BYTES: usize = 2048;
+const MAX_MENTION_WALK_DEPTH: usize = 4;
+const MAX_MENTION_FILES: usize = 120;
+const MAX_MENTION_SCAN_ENTRIES: usize = 2000;
+const MAX_AUTO_TITLE_CHARS: usize = 14;
+const SESSIONS_META_FILE: &str = "sessions-meta.json";
 const MAX_TOOL_ARGS_CHARS: usize = 1000;
 const MAX_TOOL_TEXT_CHARS: usize = 3000;
 const MAX_IMAGES: usize = 4;
@@ -182,6 +190,12 @@ struct Envelope {
     cancelled: Option<bool>,
     #[serde(rename = "targetLeafId")]
     target_leaf_id: Option<String>,
+    query: Option<String>,
+    url: Option<String>,
+    #[serde(rename = "defaultName")]
+    default_name: Option<String>,
+    content: Option<String>,
+    pinned: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -287,6 +301,12 @@ trait PanelTransport: Send + Sync + 'static {
     }
     fn save_image(&self, _name: &str, _bytes: &[u8]) -> Result<bool, String> {
         Ok(false)
+    }
+    fn open_external_url(&self, _url: &str) -> bool {
+        false
+    }
+    fn save_text_file(&self, _default_name: &str, _content: &str) -> Result<Option<PathBuf>, String> {
+        Ok(None)
     }
     fn cleanup_drag(&self) {}
 }
@@ -442,6 +462,25 @@ impl PanelTransport for TauriPanelTransport {
         };
         std::fs::write(path, bytes).map_err(|err| format!("未能保存图片：{err}"))?;
         Ok(true)
+    }
+
+    fn open_external_url(&self, url: &str) -> bool {
+        self.app.opener().open_url(url, None::<&str>).is_ok()
+    }
+
+    fn save_text_file(&self, default_name: &str, content: &str) -> Result<Option<PathBuf>, String> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("导出文件")
+            .set_file_name(default_name);
+        let window = self.app.get_webview(LABEL).map(|panel| panel.window());
+        if let Some(window) = &window {
+            dialog = dialog.set_parent(window);
+        }
+        let Some(path) = dialog.save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path, content.as_bytes()).map_err(|err| format!("未能保存文件：{err}"))?;
+        Ok(Some(path))
     }
 
     fn cleanup_drag(&self) {
@@ -743,9 +782,21 @@ struct ChatState {
     generated_images: GeneratedImageStore,
     next_drag_seq: u64,
     pending_dialog_id: Option<String>,
+    turn_user_text: String,
+    turn_assistant_text: String,
+    successful_turns_in_session: usize,
+    manual_session_name: bool,
+    auto_title_attempted: bool,
 }
 
 impl ChatState {
+    fn reset_session_title_state(&mut self) {
+        self.turn_user_text.clear();
+        self.turn_assistant_text.clear();
+        self.successful_turns_in_session = 0;
+        self.manual_session_name = false;
+        self.auto_title_attempted = false;
+    }
     fn indicator(&self) -> PiIndicatorState {
         PiIndicatorState {
             running: self.sending || self.busy,
@@ -1326,6 +1377,33 @@ impl PiChatSession {
                 let name = env.name.unwrap_or_default();
                 self.handle_rename_session_command(request_id, name);
             }
+            Some("pin_session") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let key = env.key.unwrap_or_default();
+                let pinned = env.pinned.unwrap_or(false);
+                self.handle_pin_session_command(request_id, key, pinned);
+            }
+            Some("delete_session") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let key = env.key.unwrap_or_default();
+                self.handle_delete_session_command(request_id, key);
+            }
+            Some("list_mention_targets") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let query = env.query.unwrap_or_default();
+                self.handle_list_mention_targets_command(request_id, query);
+            }
+            Some("open_external_url") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let url = env.url.unwrap_or_default();
+                self.handle_open_external_url_command(request_id, url);
+            }
+            Some("export_text_file") => {
+                let request_id = env.request_id.unwrap_or_default();
+                let default_name = env.default_name.unwrap_or_default();
+                let content = env.content.unwrap_or_default();
+                self.handle_export_text_file_command(request_id, default_name, content);
+            }
             Some("switch_session") => {
                 let request_id = env.request_id.unwrap_or_default();
                 let key = env.key.unwrap_or_default();
@@ -1523,6 +1601,9 @@ impl PiChatSession {
                             !messages.is_empty() && state.turn_id == 0 && !state.is_busy()
                         })
                         .map(|messages| {
+                            state.successful_turns_in_session =
+                                state.successful_turns_in_session.max(1);
+                            state.auto_title_attempted = true;
                             build_hydrated_event_with_tree(
                                 &mut state,
                                 &messages,
@@ -1726,6 +1807,11 @@ impl PiChatSession {
                 state.last_assistant_id = None;
                 state.terminal_dialog_cancelled = false;
                 state.reset_turn_image_state();
+                state.reset_session_title_state();
+                if !messages.is_empty() {
+                    state.successful_turns_in_session = 1;
+                    state.auto_title_attempted = true;
+                }
                 state.generated_images.clear();
                 let old_revision = state.status.usage_revision;
                 state.status = status;
@@ -1884,6 +1970,13 @@ impl PiChatSession {
             return;
         };
         let items = list_sessions_in_dir(&session_dir);
+        let pinned_set: HashSet<String> = self
+            .active_support_dir()
+            .ok()
+            .map(|dir| load_sessions_meta(&dir).pinned.into_iter().collect())
+            .unwrap_or_default();
+        let mut items = items;
+        sort_sessions_with_pins(&mut items, &pinned_set);
         let _events = self.rpc_events.lock().unwrap();
         let (current_file_name, current_session_id) = {
             let mut state = self.state.lock().unwrap();
@@ -1913,6 +2006,7 @@ impl PiChatSession {
                     (None, Some(cur_id)) => cur_id == &item.id,
                     (None, None) => false,
                 };
+                let is_pinned = pinned_set.contains(&item.file_name);
                 json!({
                     "key": item.file_name,
                     "id": item.id,
@@ -1921,6 +2015,7 @@ impl PiChatSession {
                     "messageCount": item.message_count,
                     "updatedAtMs": item.updated_at_ms,
                     "isCurrent": is_current,
+                    "pinned": is_pinned,
                 })
             })
             .collect();
@@ -1985,6 +2080,8 @@ impl PiChatSession {
                     let status = {
                         let mut state = session.state.lock().unwrap();
                         state.status.session_name = Some(cleaned.clone());
+                        state.manual_session_name = true;
+                        state.auto_title_attempted = true;
                         state.status.clone()
                     };
                     session.persist_current_session_file(status.session_file.as_deref());
@@ -1994,6 +2091,402 @@ impl PiChatSession {
                 Err(err) => Err(format!("重命名会话失败：{err}")),
             };
             session.finish_maintenance("rename_session_result", &request_id, result);
+        });
+    }
+
+    fn handle_pin_session_command(self: &Arc<Self>, request_id: String, key: String, pinned: bool) {
+        let key = key.trim().to_string();
+        if !is_safe_session_file_name(&key) {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "pin_session_result",
+                "requestId": request_id,
+                "ok": false,
+                "key": key,
+                "pinned": pinned,
+                "error": "无效的历史会话标识",
+            }));
+            return;
+        }
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let support_dir = match session.active_support_dir() {
+                Ok(dir) => dir,
+                Err(err) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "pin_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "key": key,
+                        "pinned": pinned,
+                        "error": format!("无法访问会话配置目录：{err}"),
+                    }));
+                    return;
+                }
+            };
+            match set_session_pinned(&support_dir, &key, pinned) {
+                Ok(_) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "pin_session_result",
+                        "requestId": request_id,
+                        "ok": true,
+                        "key": key,
+                        "pinned": pinned,
+                    }));
+                    session.post_sessions_list(None);
+                }
+                Err(err) => {
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "pin_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "key": key,
+                        "pinned": pinned,
+                        "error": err,
+                    }));
+                }
+            }
+        });
+    }
+
+    fn handle_delete_session_command(self: &Arc<Self>, request_id: String, key: String) {
+        let key = key.trim().to_string();
+        if !is_safe_session_file_name(&key) {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "delete_session_result",
+                "requestId": request_id,
+                "ok": false,
+                "key": key,
+                "wasCurrent": false,
+                "error": "无效的历史会话标识",
+            }));
+            return;
+        }
+        let (was_current, client) = {
+            let mut state = self.state.lock().unwrap();
+            let current_file = state
+                .status
+                .session_file
+                .as_deref()
+                .and_then(|p| Path::new(p).file_name())
+                .and_then(|n| n.to_str());
+            let is_current = current_file.is_some_and(|cur| cur.eq_ignore_ascii_case(&key));
+            if is_current {
+                if state.is_busy() {
+                    self.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "delete_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "key": key,
+                        "wasCurrent": true,
+                        "error": "当前有任务正在运行，请先停止后再删除当前会话",
+                    }));
+                    return;
+                }
+                state.resetting = true;
+            }
+            (is_current, state.client.clone())
+        };
+        if was_current {
+            self.post_state();
+        }
+
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            let session_dir = match session.active_session_dir() {
+                Ok(dir) => dir,
+                Err(err) => {
+                    if was_current {
+                        let state_ev = {
+                            let mut state = session.state.lock().unwrap();
+                            state.resetting = false;
+                            state.state_event()
+                        };
+                        session.transport.post(state_ev);
+                    }
+                    session.transport.post(json!({
+                        "channel": CHANNEL,
+                        "event": "delete_session_result",
+                        "requestId": request_id,
+                        "ok": false,
+                        "key": key,
+                        "wasCurrent": was_current,
+                        "error": format!("无法访问会话目录：{err}"),
+                    }));
+                    return;
+                }
+            };
+            let support_dir = session.active_support_dir().ok();
+            let target_path = session_dir.join(&key);
+
+            if was_current {
+                if let Some(client) = client.filter(|c| c.is_running()) {
+                    session.cancel_pending_dialog(Some(&client));
+                    match client.new_session(NEW_SESSION_TIMEOUT) {
+                        Ok(NewSessionOutcome::Reset) => {}
+                        Ok(NewSessionOutcome::Cancelled) => {
+                            let state_ev = {
+                                let mut state = session.state.lock().unwrap();
+                                state.resetting = false;
+                                state.state_event()
+                            };
+                            session.transport.post(json!({
+                                "channel": CHANNEL,
+                                "event": "delete_session_result",
+                                "requestId": request_id,
+                                "ok": false,
+                                "key": key,
+                                "wasCurrent": true,
+                                "error": "重置当前会话已取消，未能删除会话",
+                            }));
+                            session.transport.post(state_ev);
+                            return;
+                        }
+                        Err(err) => {
+                            let state_ev = {
+                                let mut state = session.state.lock().unwrap();
+                                state.resetting = false;
+                                state.state_event()
+                            };
+                            session.transport.post(json!({
+                                "channel": CHANNEL,
+                                "event": "delete_session_result",
+                                "requestId": request_id,
+                                "ok": false,
+                                "key": key,
+                                "wasCurrent": true,
+                                "error": format!("重置当前会话失败：{err}"),
+                            }));
+                            session.transport.post(state_ev);
+                            return;
+                        }
+                    }
+                }
+                if target_path.exists() {
+                    if let Err(err) = std::fs::remove_file(&target_path) {
+                        let state_ev = {
+                            let mut state = session.state.lock().unwrap();
+                            state.resetting = false;
+                            state.state_event()
+                        };
+                        session.transport.post(json!({
+                            "channel": CHANNEL,
+                            "event": "delete_session_result",
+                            "requestId": request_id,
+                            "ok": false,
+                            "key": key,
+                            "wasCurrent": true,
+                            "error": format!("删除会话文件失败：{err}"),
+                        }));
+                        session.transport.post(state_ev);
+                        return;
+                    }
+                }
+                if let Some(dir) = support_dir.as_deref() {
+                    remove_session_from_meta(dir, &key);
+                }
+                session.figwright.reset();
+                let state_ev = {
+                    let mut state = session.state.lock().unwrap();
+                    state.resetting = false;
+                    state.current_assistant_id = None;
+                    state.last_assistant_id = None;
+                    state.buffering_turn = false;
+                    state.buffered_events.clear();
+                    state.pending_model_target = None;
+                    state.status.session_name = None;
+                    state.status.set_usage(SubscriptionUsage::unavailable());
+                    state.session_lookup.remove(&key);
+                    state.reset_turn_image_state();
+                    state.reset_session_title_state();
+                    state.generated_images.clear();
+                    state.state_event()
+                };
+                session.transport.invalidate_insert();
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "new_session_result",
+                    "requestId": "",
+                    "ok": true,
+                    "cancelled": false,
+                }));
+                session.transport.post(state_ev);
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "delete_session_result",
+                    "requestId": request_id,
+                    "ok": true,
+                    "key": key,
+                    "wasCurrent": true,
+                }));
+                session.spawn_status_refresh(false, None, true, false, false);
+                session.post_sessions_list(None);
+                return;
+            }
+
+            if !target_path.is_file() {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "delete_session_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "key": key,
+                    "wasCurrent": false,
+                    "error": "未找到目标历史会话",
+                }));
+                return;
+            }
+            if let Err(err) = std::fs::remove_file(&target_path) {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "delete_session_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "key": key,
+                    "wasCurrent": false,
+                    "error": format!("删除会话文件失败：{err}"),
+                }));
+                return;
+            }
+            if let Some(dir) = support_dir.as_deref() {
+                remove_session_from_meta(dir, &key);
+            }
+            session.state.lock().unwrap().session_lookup.remove(&key);
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "delete_session_result",
+                "requestId": request_id,
+                "ok": true,
+                "key": key,
+                "wasCurrent": false,
+            }));
+            session.post_sessions_list(None);
+        });
+    }
+
+    fn handle_list_mention_targets_command(
+        self: &Arc<Self>,
+        request_id: String,
+        query: String,
+    ) {
+        let session = Arc::clone(self);
+        std::thread::spawn(move || {
+            session.init_workspaces();
+            let workspace = session.state.lock().unwrap().workspace.clone();
+            let needle = query.trim().to_ascii_lowercase();
+            let mut layers = session
+                .transport
+                .figwright_host()
+                .map(|host| session.figwright.list_foreground_top_layers(&host))
+                .unwrap_or_default();
+            if !needle.is_empty() {
+                layers.retain(|layer| {
+                    layer.name.to_ascii_lowercase().contains(&needle)
+                        || layer.id.to_ascii_lowercase().contains(&needle)
+                        || layer.node_type.to_ascii_lowercase().contains(&needle)
+                });
+            }
+            let files = workspace
+                .as_deref()
+                .map(|root| collect_workspace_mention_files(root, &needle))
+                .unwrap_or_default();
+            session.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "mention_targets_result",
+                "requestId": request_id,
+                "ok": true,
+                "layers": layers,
+                "files": files,
+            }));
+        });
+    }
+
+    fn handle_open_external_url_command(&self, request_id: String, url: String) {
+        let validated = match validate_external_https_url(&url) {
+            Ok(valid) => valid,
+            Err(err) => {
+                self.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "open_external_url_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "error": err,
+                }));
+                return;
+            }
+        };
+        if self.transport.open_external_url(&validated) {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "open_external_url_result",
+                "requestId": request_id,
+                "ok": true,
+            }));
+        } else {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "open_external_url_result",
+                "requestId": request_id,
+                "ok": false,
+                "error": "无法打开外部链接",
+            }));
+        }
+    }
+
+    fn handle_export_text_file_command(
+        self: &Arc<Self>,
+        request_id: String,
+        default_name: String,
+        content: String,
+    ) {
+        if content.len() > MAX_EXPORT_TEXT_BYTES {
+            self.transport.post(json!({
+                "channel": CHANNEL,
+                "event": "export_text_result",
+                "requestId": request_id,
+                "ok": false,
+                "cancelled": false,
+                "error": "导出内容超过 4 MiB 限制",
+            }));
+            return;
+        }
+        let file_name = sanitize_export_file_name(&default_name);
+        let session = Arc::clone(self);
+        std::thread::spawn(move || match session.transport.save_text_file(&file_name, &content) {
+            Ok(Some(path)) => {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "export_text_result",
+                    "requestId": request_id,
+                    "ok": true,
+                    "cancelled": false,
+                    "path": path.to_string_lossy(),
+                }));
+            }
+            Ok(None) => {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "export_text_result",
+                    "requestId": request_id,
+                    "ok": true,
+                    "cancelled": true,
+                }));
+            }
+            Err(err) => {
+                session.transport.post(json!({
+                    "channel": CHANNEL,
+                    "event": "export_text_result",
+                    "requestId": request_id,
+                    "ok": false,
+                    "cancelled": false,
+                    "error": err,
+                }));
+            }
         });
     }
 
@@ -2104,6 +2597,7 @@ impl PiChatSession {
                         state.pending_model_target = None;
                         state.status.set_usage(SubscriptionUsage::unavailable());
                         state.reset_turn_image_state();
+                        state.reset_session_title_state();
                         state.generated_images.clear();
                         state.hydrated_once = true;
                     }
@@ -2173,11 +2667,14 @@ impl PiChatSession {
             return;
         };
         let tree_snapshot = client.get_tree(STATUS_TIMEOUT).ok();
-        let payload = build_hydrated_event_with_tree(
-            &mut self.state.lock().unwrap(),
-            &messages,
-            tree_snapshot.as_ref(),
-        );
+        let payload = {
+            let mut state = self.state.lock().unwrap();
+            if !messages.is_empty() {
+                state.successful_turns_in_session = state.successful_turns_in_session.max(1);
+                state.auto_title_attempted = true;
+            }
+            build_hydrated_event_with_tree(&mut state, &messages, tree_snapshot.as_ref())
+        };
         self.transport.post(payload);
     }
 
@@ -2375,6 +2872,7 @@ impl PiChatSession {
                 state.buffered_events.clear();
                 state.pending_model_target = None;
                 state.reset_turn_image_state();
+                state.reset_session_title_state();
                 state.generated_images.clear();
                 state.hydrated_once = true;
             }
@@ -2658,6 +3156,7 @@ impl PiChatSession {
                 state.buffered_events.clear();
                 state.pending_model_target = None;
                 state.reset_turn_image_state();
+                state.reset_session_title_state();
                 state.generated_images.clear();
                 state.hydrated_once = true;
             }
@@ -3057,6 +3556,8 @@ impl PiChatSession {
             state.buffering_turn = true;
             state.buffered_events.clear();
             state.reset_turn_image_state();
+            state.turn_user_text = text.clone();
+            state.turn_assistant_text.clear();
             state.turn_started_at = Some(SystemTime::now());
             state.turn_input_image_hashes.extend(input_hashes);
             state.turn_id
@@ -3424,6 +3925,7 @@ impl PiChatSession {
                     state.buffering_turn = false;
                     state.buffered_events.clear();
                     state.reset_turn_image_state();
+                    state.reset_session_title_state();
                     state.generated_images.clear();
                     state.state_event()
                 };
@@ -3454,6 +3956,7 @@ impl PiChatSession {
                         state.status.session_name = None;
                         state.status.set_usage(SubscriptionUsage::unavailable());
                         state.reset_turn_image_state();
+                        state.reset_session_title_state();
                         state.generated_images.clear();
                         state.state_event()
                     };
@@ -3791,6 +4294,12 @@ impl PiChatSession {
                         }
                         let (text, thinking, raw_images) =
                             extract_content_blocks(message.get("content"));
+                        if !text.trim().is_empty() {
+                            let mut state = self.state.lock().unwrap();
+                            if state.turn_assistant_text.is_empty() {
+                                state.turn_assistant_text = text.clone();
+                            }
+                        }
                         let stop_reason = message
                             .get("stopReason")
                             .and_then(Value::as_str)
@@ -3920,7 +4429,7 @@ impl PiChatSession {
                     .get("aborted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let (aborted, terminal_dialog_cancelled) = {
+                let (aborted, terminal_dialog_cancelled, auto_title_job) = {
                     let mut state = self.state.lock().unwrap();
                     let aborted = record_aborted || state.turn_user_aborted;
                     state.busy = false;
@@ -3934,7 +4443,31 @@ impl PiChatSession {
                     if !aborted && !state.panel_open && !state.shutting_down {
                         state.unread_result = true;
                     }
-                    (aborted, state.terminal_dialog_cancelled)
+                    let auto_title_job = if !aborted {
+                        state.successful_turns_in_session += 1;
+                        if state.successful_turns_in_session == 1
+                            && state.status.session_name.is_none()
+                            && !state.manual_session_name
+                            && !state.auto_title_attempted
+                            && !state.shutting_down
+                        {
+                            state.auto_title_attempted = true;
+                            derive_auto_session_title(
+                                &state.turn_user_text,
+                                &state.turn_assistant_text,
+                            )
+                            .and_then(|title| {
+                                state.client.clone().map(|client| {
+                                    (title, client, state.status.session_id.clone())
+                                })
+                            })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    (aborted, state.terminal_dialog_cancelled, auto_title_job)
                 };
                 self.sync_indicator();
                 self.settled_cv.notify_all();
@@ -3945,6 +4478,28 @@ impl PiChatSession {
                     "terminalDialogCancelled": terminal_dialog_cancelled,
                 }));
                 self.spawn_status_refresh(false, None, true, false, true);
+                if let Some((title, client, expected_session_id)) = auto_title_job {
+                    let session = Arc::clone(self);
+                    std::thread::spawn(move || {
+                        if client.set_session_name(&title, STATUS_TIMEOUT).is_ok() {
+                            let status = {
+                                let mut state = session.state.lock().unwrap();
+                                if state.shutting_down
+                                    || state.manual_session_name
+                                    || state.status.session_name.is_some()
+                                    || (expected_session_id.is_some()
+                                        && state.status.session_id != expected_session_id)
+                                {
+                                    return;
+                                }
+                                state.status.session_name = Some(title);
+                                state.status.clone()
+                            };
+                            session.persist_current_session_file(status.session_file.as_deref());
+                            session.post_session_status(&status);
+                        }
+                    });
+                }
             }
             "thinking_level_changed" => {
                 if let Some(level) = record.get("level").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -6906,6 +7461,382 @@ fn build_hydrated_event_with_tree(
         "messages": out_messages,
         "branches": branches,
     })
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct SessionsMeta {
+    #[serde(default)]
+    pinned: Vec<String>,
+}
+
+fn sessions_meta_path(support_dir: &Path) -> PathBuf {
+    support_dir.join(SESSIONS_META_FILE)
+}
+
+fn load_sessions_meta(support_dir: &Path) -> SessionsMeta {
+    let Ok(raw) = std::fs::read_to_string(sessions_meta_path(support_dir)) else {
+        return SessionsMeta::default();
+    };
+    let Ok(parsed) = serde_json::from_str::<SessionsMeta>(&raw) else {
+        return SessionsMeta::default();
+    };
+    let mut seen = HashSet::new();
+    let pinned = parsed
+        .pinned
+        .into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| is_safe_session_file_name(k) && seen.insert(k.clone()))
+        .collect();
+    SessionsMeta { pinned }
+}
+
+fn save_sessions_meta(support_dir: &Path, meta: &SessionsMeta) -> Result<(), String> {
+    std::fs::create_dir_all(support_dir)
+        .map_err(|err| format!("无法创建会话配置目录：{err}"))?;
+    let json = serde_json::to_string_pretty(meta)
+        .map_err(|err| format!("序列化会话配置失败：{err}"))?;
+    let target = sessions_meta_path(support_dir);
+    let tmp = support_dir.join(format!("{SESSIONS_META_FILE}.tmp"));
+    if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::write(&target, &json).map_err(|err| format!("写入会话配置失败：{err}"))
+}
+
+fn set_session_pinned(
+    support_dir: &Path,
+    key: &str,
+    pinned: bool,
+) -> Result<SessionsMeta, String> {
+    if !is_safe_session_file_name(key) {
+        return Err("无效的历史会话标识".to_string());
+    }
+    let mut meta = load_sessions_meta(support_dir);
+    meta.pinned.retain(|existing| existing != key);
+    if pinned {
+        meta.pinned.push(key.to_string());
+    }
+    save_sessions_meta(support_dir, &meta)?;
+    Ok(meta)
+}
+
+fn remove_session_from_meta(support_dir: &Path, key: &str) {
+    let mut meta = load_sessions_meta(support_dir);
+    let before = meta.pinned.len();
+    meta.pinned.retain(|existing| existing != key);
+    if meta.pinned.len() != before {
+        let _ = save_sessions_meta(support_dir, &meta);
+    }
+}
+
+fn sort_sessions_with_pins(
+    items: &mut [crate::pi_rpc::SessionListItem],
+    pinned: &HashSet<String>,
+) {
+    items.sort_by(|a, b| {
+        let pin_a = pinned.contains(&a.file_name);
+        let pin_b = pinned.contains(&b.file_name);
+        pin_b
+            .cmp(&pin_a)
+            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            .then_with(|| a.file_name.cmp(&b.file_name))
+    });
+}
+
+fn should_skip_mention_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".git" | "node_modules" | "target" | "dist" | ".next" | "build"
+    )
+}
+
+fn collect_workspace_mention_files(root: &Path, query_lower: &str) -> Vec<String> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut results = Vec::new();
+    let mut queue: VecDeque<(PathBuf, usize, String)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0, String::new()));
+    let mut scanned = 0usize;
+
+    while let Some((dir, depth, rel_prefix)) = queue.pop_front() {
+        if depth >= MAX_MENTION_WALK_DEPTH
+            || results.len() >= MAX_MENTION_FILES
+            || scanned >= MAX_MENTION_SCAN_ENTRIES
+        {
+            break;
+        }
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = read_dir.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+
+        for entry in entries {
+            if results.len() >= MAX_MENTION_FILES || scanned >= MAX_MENTION_SCAN_ENTRIES {
+                break;
+            }
+            scanned += 1;
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let raw_name = entry.file_name();
+            let Some(name) = raw_name.to_str() else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let rel = if rel_prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if ft.is_dir() {
+                if !should_skip_mention_dir(name) && depth + 1 < MAX_MENTION_WALK_DEPTH {
+                    queue.push_back((entry.path(), depth + 1, rel));
+                }
+            } else if ft.is_file() {
+                if query_lower.is_empty() || rel.to_ascii_lowercase().contains(query_lower) {
+                    results.push(rel);
+                }
+            }
+        }
+    }
+    results
+}
+
+fn validate_external_https_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("链接不能为空".to_string());
+    }
+    if trimmed.len() > MAX_EXTERNAL_URL_BYTES {
+        return Err("链接长度超过限制".to_string());
+    }
+    if raw.chars().any(char::is_control) || trimmed.chars().any(char::is_whitespace) {
+        return Err("链接包含非法字符".to_string());
+    }
+    if !trimmed.starts_with("https://") {
+        return Err("仅允许打开 https:// 安全链接".to_string());
+    }
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "链接格式无效".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err("仅允许打开 https:// 安全链接".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_export_file_name(raw: &str) -> String {
+    let base = raw
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "export.txt".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn strip_staged_prompt_prefixes(raw: &str) -> &str {
+    const STAGED_HEADERS: &[&str] = &[
+        "[当前 Figma 选区上下文]",
+        "[续改生图线程]",
+        "[用户参考图原件]",
+        "[用户附件文件]",
+    ];
+    let mut cur = raw.trim_start();
+    loop {
+        let Some(_) = STAGED_HEADERS.iter().find(|h| cur.starts_with(*h)) else {
+            break;
+        };
+        if let Some(idx) = cur.find("\n\n") {
+            cur = cur[idx + 2..].trim_start();
+        } else {
+            return "";
+        }
+    }
+    cur
+}
+
+fn strip_markdown_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find('[') {
+        let is_img = open > 0 && rest.as_bytes()[open - 1] == b'!';
+        let prefix_end = if is_img { open - 1 } else { open };
+        out.push_str(&rest[..prefix_end]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find("](") {
+            let label = &after_open[..close];
+            let after_mid = &after_open[close + 2..];
+            if let Some(end_paren) = after_mid.find(')') {
+                out.push_str(label);
+                rest = &after_mid[end_paren + 1..];
+                continue;
+            }
+        }
+        out.push_str(&rest[prefix_end..=open]);
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn clean_title_candidate(raw: &str) -> String {
+    let stripped = strip_staged_prompt_prefixes(raw);
+    if stripped.trim().is_empty() {
+        return String::new();
+    }
+    // Remove fenced code blocks first so prose takes priority over code snippets
+    let mut without_fences = String::with_capacity(stripped.len());
+    let mut in_fence = false;
+    for line in stripped.lines() {
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            without_fences.push_str(line);
+            without_fences.push('\n');
+        }
+    }
+    let fallback_inner: String;
+    let source = if without_fences.trim().is_empty() {
+        fallback_inner = stripped
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("```"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fallback_inner.as_str()
+    } else {
+        without_fences.as_str()
+    };
+    let unlinked = strip_markdown_links(source);
+    for line in unlinked.lines() {
+        let mut s = line.trim();
+        // Strip leading markdown heading, quote, and list markers
+        loop {
+            let before = s;
+            s = s.trim_start_matches(['#', '>', ' ', '\t']);
+            if let Some(rest) = s
+                .strip_prefix("- ")
+                .or_else(|| s.strip_prefix("* "))
+                .or_else(|| s.strip_prefix("+ "))
+            {
+                s = rest.trim_start();
+            } else {
+                let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if digits > 0 && s.as_bytes().get(digits) == Some(&b'.') {
+                    let after = &s[digits + 1..];
+                    if after.starts_with(' ') || after.starts_with('\t') {
+                        s = after.trim_start();
+                    }
+                }
+            }
+            if s == before {
+                break;
+            }
+        }
+        // Drop raw URLs and inline markdown formatting tokens
+        let mut tokens = Vec::new();
+        for tok in s.split_whitespace() {
+            let lower = tok.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                continue;
+            }
+            let cleaned_tok: String = tok
+                .chars()
+                .filter(|c| !matches!(c, '`' | '*' | '_' | '~'))
+                .collect();
+            if !cleaned_tok.is_empty() {
+                tokens.push(cleaned_tok);
+            }
+        }
+        let joined = tokens.join(" ");
+        let trimmed = joined.trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ':' | '：'
+                        | ','
+                        | '，'
+                        | '.'
+                        | '。'
+                        | '?'
+                        | '？'
+                        | '!'
+                        | '！'
+                        | '"'
+                        | '\''
+                        | '“'
+                        | '”'
+                        | '-'
+                        | '—'
+                )
+        });
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
+
+fn distill_title_to_limit(text: &str, max_chars: usize) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() || max_chars == 0 {
+        return None;
+    }
+    let slice = if chars.len() <= max_chars {
+        &chars[..]
+    } else {
+        let mut end = max_chars;
+        // Avoid splitting an ASCII word in half when a nearby space boundary exists
+        if chars[max_chars - 1].is_ascii_alphanumeric() && chars[max_chars].is_ascii_alphanumeric()
+        {
+            if let Some(space_idx) = chars[..max_chars].iter().rposition(|c| c.is_whitespace()) {
+                if space_idx >= 5 {
+                    end = space_idx;
+                }
+            }
+        }
+        &chars[..end]
+    };
+    let candidate: String = slice.iter().collect();
+    let trimmed = candidate.trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ':' | '：' | ',' | '，' | '.' | '。' | '-' | '—' | '/' | '\\'
+            )
+    });
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn derive_auto_session_title(user_text: &str, assistant_text: &str) -> Option<String> {
+    let user_clean = clean_title_candidate(user_text);
+    if let Some(title) = distill_title_to_limit(&user_clean, MAX_AUTO_TITLE_CHARS) {
+        return Some(title);
+    }
+    let assistant_clean = clean_title_candidate(assistant_text);
+    distill_title_to_limit(&assistant_clean, MAX_AUTO_TITLE_CHARS)
 }
 
 #[cfg(test)]
@@ -12163,5 +13094,149 @@ rl.on('line', line => {
 
         session.shut_down();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_meta_pin_sort_and_delete_preserves_order_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-sessions-meta-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let support_dir = dir.join("support");
+        let session_dir = dir.join("sessions");
+        std::fs::create_dir_all(&support_dir).unwrap();
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let write_sess = |name: &str, id: &str, text: &str| {
+            let content = format!(
+                "{{\"type\":\"session\",\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n{{\"type\":\"message\",\"id\":\"m1\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+            );
+            std::fs::write(session_dir.join(name), content).unwrap();
+        };
+        write_sess("older.jsonl", "s-old", "Old session");
+        write_sess("newer.jsonl", "s-new", "New session");
+
+        // Pin older.jsonl -> persists to support_dir/sessions-meta.json
+        let meta = set_session_pinned(&support_dir, "older.jsonl", true).unwrap();
+        assert_eq!(meta.pinned, vec!["older.jsonl".to_string()]);
+        assert!(support_dir.join(SESSIONS_META_FILE).is_file());
+        // Unsafe key is rejected
+        assert!(set_session_pinned(&support_dir, "../evil.jsonl", true).is_err());
+
+        // Sorting puts pinned session first regardless of updated_at_ms
+        let mut items = list_sessions_in_dir(&session_dir);
+        for item in &mut items {
+            item.updated_at_ms = if item.file_name == "newer.jsonl" { 2000 } else { 1000 };
+        }
+        let pinned_set: HashSet<String> = load_sessions_meta(&support_dir).pinned.into_iter().collect();
+        sort_sessions_with_pins(&mut items, &pinned_set);
+        assert_eq!(items[0].file_name, "older.jsonl");
+        assert_eq!(items[1].file_name, "newer.jsonl");
+
+        // Unpinning and removing cleans up sessions-meta.json
+        let meta = set_session_pinned(&support_dir, "older.jsonl", false).unwrap();
+        assert!(meta.pinned.is_empty());
+        set_session_pinned(&support_dir, "newer.jsonl", true).unwrap();
+        remove_session_from_meta(&support_dir, "newer.jsonl");
+        assert!(load_sessions_meta(&support_dir).pinned.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_external_url_strictly_allows_only_https() {
+        assert_eq!(
+            validate_external_https_url("https://www.figma.com/file/abc?node-id=1-2").unwrap(),
+            "https://www.figma.com/file/abc?node-id=1-2"
+        );
+        assert!(validate_external_https_url("http://example.com").is_err());
+        assert!(validate_external_https_url("javascript:alert(1)").is_err());
+        assert!(validate_external_https_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_https_url("https://example.com/\nfoo").is_err());
+        assert!(validate_external_https_url("https://example.com/\x00bar").is_err());
+        let too_long = format!("https://example.com/{}", "a".repeat(2040));
+        assert!(validate_external_https_url(&too_long).is_err());
+        assert!(validate_external_https_url("").is_err());
+    }
+
+    #[test]
+    fn list_mention_targets_bounded_workspace_walk_skips_ignored_dirs_and_respects_depth_and_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-mention-walk-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("src/components/deep/level4")).unwrap();
+        std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        std::fs::create_dir_all(dir.join(".next")).unwrap();
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+
+        std::fs::write(dir.join("README.md"), "hi").unwrap();
+        std::fs::write(dir.join("src/app.ts"), "hi").unwrap();
+        std::fs::write(dir.join("src/components/Button.tsx"), "hi").unwrap();
+        std::fs::write(dir.join("src/components/deep/level4/too_deep.ts"), "hi").unwrap();
+        std::fs::write(dir.join(".git/objects/x"), "hi").unwrap();
+        std::fs::write(dir.join("node_modules/pkg/index.js"), "hi").unwrap();
+        std::fs::write(dir.join("target/debug/bin"), "hi").unwrap();
+        std::fs::write(dir.join("dist/bundle.js"), "hi").unwrap();
+        std::fs::write(dir.join(".next/cache.json"), "hi").unwrap();
+        std::fs::write(dir.join("build/out.js"), "hi").unwrap();
+
+        let files = collect_workspace_mention_files(&dir, "");
+        assert!(files.contains(&"README.md".to_string()));
+        assert!(files.contains(&"src/app.ts".to_string()));
+        assert!(files.contains(&"src/components/Button.tsx".to_string()));
+        // Depth > 4 is excluded
+        assert!(!files.iter().any(|f| f.ends_with("too_deep.ts")));
+        // Ignored directories are excluded
+        for skipped in [".git", "node_modules", "target", "dist", ".next", "build"] {
+            assert!(
+                !files.iter().any(|f| f.starts_with(&format!("{skipped}/"))),
+                "must skip {skipped}, got {files:?}"
+            );
+        }
+        // Query filtering works case-insensitively with POSIX slashes
+        let filtered = collect_workspace_mention_files(&dir, "button");
+        assert_eq!(filtered, vec!["src/components/Button.tsx".to_string()]);
+
+        // Bound at 120 files
+        let many_dir = dir.join("many");
+        std::fs::create_dir_all(&many_dir).unwrap();
+        for i in 0..140 {
+            std::fs::write(many_dir.join(format!("f-{i:03}.txt")), "x").unwrap();
+        }
+        let capped = collect_workspace_mention_files(&dir, "");
+        assert_eq!(capped.len(), MAX_MENTION_FILES);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derive_auto_session_title_strips_prefixes_markdown_and_bounds_length() {
+        // Strips staged selection + attachment prefixes and markdown headings
+        let raw = "[当前 Figma 选区上下文]\n文件：App\n选中图层 (1)：\n- Card (FRAME, 1:2, 300x200)\n\n[用户附件文件]\n- spec.md（1 KB）：C:\\tmp\\spec.md\n请按需直接读取上述本地文件。\n\n## 请帮我优化按钮的 **圆角** 与配色";
+        let title = derive_auto_session_title(raw, "好的，我来优化").unwrap();
+        assert!(title.chars().count() <= MAX_AUTO_TITLE_CHARS);
+        assert_eq!(title, "请帮我优化按钮的 圆角 与配");
+
+        // Falls back to assistant text when user sent only staged attachments
+        let only_staged = "[用户附件文件]\n- doc.pdf（10 KB）：C:\\tmp\\doc.pdf";
+        let fallback = derive_auto_session_title(only_staged, "# 登录页表单重构方案\n详细步骤如下").unwrap();
+        assert_eq!(fallback, "登录页表单重构方案");
+        assert!(fallback.chars().count() <= MAX_AUTO_TITLE_CHARS);
+
+        // Preserves English word boundaries cleanly
+        let eng = derive_auto_session_title("Fix navigation sidebar alignment issue", "").unwrap();
+        assert!(eng.chars().count() <= MAX_AUTO_TITLE_CHARS);
+        assert_eq!(eng, "Fix navigation");
+
+        // Strips links and URLs
+        let linked = derive_auto_session_title("Check [Design Tokens](https://example.com/a) https://foo.bar", "").unwrap();
+        assert_eq!(linked, "Check Design");
+
+        // Empty / noise-only returns None
+        assert_eq!(derive_auto_session_title("   \n```js\n```\n", "   "), None);
     }
 }

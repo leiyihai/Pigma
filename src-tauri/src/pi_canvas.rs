@@ -169,6 +169,18 @@ pub(super) struct SelectionNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PageLayerSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SelectionSnapshot {
     pub file_key: String,
@@ -492,6 +504,33 @@ impl FigwrightSession {
         let mut guard = self.state.lock().unwrap();
         guard.bound = None;
         guard.last_shown_key = None;
+    }
+
+    pub(super) fn list_foreground_top_layers(
+        &self,
+        host: &Arc<dyn FigwrightHost>,
+    ) -> Vec<PageLayerSummary> {
+        let files = host.connected_files();
+        self.remember_shown(&files);
+        let Some(target) = files
+            .iter()
+            .find(|f| f.shown)
+            .cloned()
+            .or_else(|| (files.len() == 1).then(|| files[0].clone()))
+        else {
+            return Vec::new();
+        };
+        let raw = match host.run_tool(
+            target.tab,
+            &target.file_key,
+            "get_document",
+            json!({ "depth": 2 }),
+            LIST_PROBE_TIMEOUT,
+        ) {
+            Ok(Ok(value)) => value,
+            _ => return Vec::new(),
+        };
+        extract_top_page_layers(&raw, 60)
     }
 
     pub(super) fn call(&self, host: &Arc<dyn FigwrightHost>, input: &Value) -> Value {
@@ -961,6 +1000,98 @@ pub(super) fn failure(code: &str, error: &str) -> Value {
     json!({ "ok": false, "code": code, "error": error })
 }
 
+fn json_dim(value: Option<&Value>) -> Option<i64> {
+    let val = value?;
+    val.as_i64()
+        .or_else(|| val.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
+}
+
+fn extract_node_dims(node: &Value) -> (Option<i64>, Option<i64>) {
+    let direct_w = json_dim(node.get("width"));
+    let direct_h = json_dim(node.get("height"));
+    if direct_w.is_some() || direct_h.is_some() {
+        return (direct_w, direct_h);
+    }
+    for container in ["absoluteBoundingBox", "bounds", "size"] {
+        if let Some(obj) = node.get(container) {
+            let w = json_dim(obj.get("width").or_else(|| obj.get("x")));
+            let h = json_dim(obj.get("height").or_else(|| obj.get("y")));
+            if w.is_some() || h.is_some() {
+                return (w, h);
+            }
+        }
+    }
+    (None, None)
+}
+
+fn extract_top_page_layers(raw: &Value, limit: usize) -> Vec<PageLayerSummary> {
+    let direct_children = raw.get("children").and_then(Value::as_array);
+    let doc_children = raw
+        .get("document")
+        .and_then(|d| d.get("children"))
+        .and_then(Value::as_array);
+    let candidates = match direct_children.or(doc_children) {
+        Some(list) => {
+            // If get_document returned a DOCUMENT root whose children are PAGE/CANVAS nodes,
+            // descend into the first page's children
+            if list.iter().all(|item| {
+                matches!(
+                    item.get("type").and_then(Value::as_str),
+                    Some("PAGE" | "CANVAS")
+                )
+            }) {
+                list.first()
+                    .and_then(|page| page.get("children"))
+                    .and_then(Value::as_array)
+            } else {
+                Some(list)
+            }
+        }
+        None => None,
+    };
+    let Some(nodes) = candidates else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for node in nodes {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(node_type) = node.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if !matches!(
+            node_type,
+            "FRAME" | "COMPONENT" | "COMPONENT_SET" | "SECTION"
+        ) {
+            continue;
+        }
+        let Some(id) = node
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let name = node
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let (width, height) = extract_node_dims(node);
+        out.push(PageLayerSummary {
+            id: id.to_string(),
+            name,
+            node_type: node_type.to_string(),
+            width,
+            height,
+        });
+    }
+    out
+}
+
 /// Validates that the vendored tool catalog matches the vendored Figwright plugin version
 #[cfg(test)]
 fn vendored_tools_catalog() -> Value {
@@ -1373,5 +1504,50 @@ mod tests {
             *host.revealed_calls.lock().unwrap(),
             vec![(2, "fileB".to_string(), vec!["123:456".to_string()])]
         );
+    }
+
+    #[test]
+    fn list_foreground_top_layers_filters_top_level_types_and_bounds_count() {
+        let host = FakeHost::new(vec![
+            ConnectedFile { tab: 1, file_key: "fileA".into(), name: "Draft".into(), shown: true },
+            ConnectedFile { tab: 2, file_key: "fileB".into(), name: "Other".into(), shown: false },
+        ]);
+        *host.on_call.lock().unwrap() = Some(Box::new(|_tab, _key, method, params| {
+            assert_eq!(method, "get_document");
+            assert_eq!(params["depth"], 2);
+            let mut children = vec![
+                json!({ "id": "1:1", "name": "Hero Frame", "type": "FRAME", "width": 1440, "height": 900 }),
+                json!({ "id": "1:2", "name": "Loose Text", "type": "TEXT", "width": 100, "height": 20 }),
+                json!({ "id": "1:3", "name": "Primary Button", "type": "COMPONENT", "absoluteBoundingBox": { "width": 120.4, "height": 44.6 } }),
+                json!({ "id": "1:4", "name": "Button Set", "type": "COMPONENT_SET" }),
+                json!({ "id": "1:5", "name": "Checkout Flow", "type": "SECTION", "width": 2000, "height": 1200 }),
+            ];
+            for i in 0..70 {
+                children.push(json!({ "id": format!("2:{i}"), "name": format!("Frame {i}"), "type": "FRAME" }));
+            }
+            Ok(Ok(json!({ "pageId": "0:1", "pageName": "Page 1", "children": children })))
+        }));
+
+        let host_dyn: Arc<dyn FigwrightHost> = host.clone();
+        let session = FigwrightSession::new();
+        let layers = session.list_foreground_top_layers(&host_dyn);
+        assert_eq!(layers.len(), 60);
+        assert_eq!(layers[0], PageLayerSummary {
+            id: "1:1".into(),
+            name: "Hero Frame".into(),
+            node_type: "FRAME".into(),
+            width: Some(1440),
+            height: Some(900),
+        });
+        assert_eq!(layers[1], PageLayerSummary {
+            id: "1:3".into(),
+            name: "Primary Button".into(),
+            node_type: "COMPONENT".into(),
+            width: Some(120),
+            height: Some(45),
+        });
+        assert_eq!(layers[2].node_type, "COMPONENT_SET");
+        assert_eq!(layers[2].width, None);
+        assert_eq!(layers[3].node_type, "SECTION");
     }
 }
