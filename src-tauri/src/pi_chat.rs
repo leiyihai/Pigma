@@ -2372,28 +2372,13 @@ impl PiChatSession {
         });
     }
 
-    fn handle_list_mention_targets_command(
-        self: &Arc<Self>,
-        request_id: String,
-        query: String,
-    ) {
+    fn handle_list_mention_targets_command(self: &Arc<Self>, request_id: String, query: String) {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
             session.init_workspaces();
             let workspace = session.state.lock().unwrap().workspace.clone();
+            let workspace = workspace.filter(|path| path.is_dir());
             let needle = query.trim().to_ascii_lowercase();
-            let mut layers = session
-                .transport
-                .figwright_host()
-                .map(|host| session.figwright.list_foreground_top_layers(&host))
-                .unwrap_or_default();
-            if !needle.is_empty() {
-                layers.retain(|layer| {
-                    layer.name.to_ascii_lowercase().contains(&needle)
-                        || layer.id.to_ascii_lowercase().contains(&needle)
-                        || layer.node_type.to_ascii_lowercase().contains(&needle)
-                });
-            }
             let files = workspace
                 .as_deref()
                 .map(|root| collect_workspace_mention_files(root, &needle))
@@ -2403,7 +2388,7 @@ impl PiChatSession {
                 "event": "mention_targets_result",
                 "requestId": request_id,
                 "ok": true,
-                "layers": layers,
+                "workspaceSelected": workspace.is_some(),
                 "files": files,
             }));
         });
@@ -13241,6 +13226,87 @@ rl.on('line', line => {
         let too_long = format!("https://example.com/{}", "a".repeat(2040));
         assert!(validate_external_https_url(&too_long).is_err());
         assert!(validate_external_https_url("").is_err());
+    }
+
+    #[test]
+    fn list_mention_targets_searches_workspace_without_accessing_canvas() {
+        struct MentionTransport {
+            events: mpsc::Sender<Value>,
+            workspace_root: Option<PathBuf>,
+            canvas_requests: AtomicU64,
+        }
+
+        impl PanelTransport for MentionTransport {
+            fn post(&self, payload: Value) {
+                self.events.send(payload).unwrap();
+            }
+
+            fn resolve_launch(&self) -> Result<PiLaunch, String> {
+                Err("unused".into())
+            }
+
+            fn workspace_root(&self) -> Option<PathBuf> {
+                self.workspace_root.clone()
+            }
+
+            fn figwright_host(&self) -> Option<Arc<dyn canvas::FigwrightHost>> {
+                self.canvas_requests.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "pigma-pi-mention-command-{}-{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let support = dir.join("support");
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&support).unwrap();
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+        std::fs::write(workspace.join("src/Button.tsx"), "fixture").unwrap();
+        std::fs::write(workspace.join("README.md"), "fixture").unwrap();
+        std::fs::write(
+            support.join("workspaces.json"),
+            json!({ "default": workspace, "recent": [] }).to_string(),
+        )
+        .unwrap();
+
+        let search = |workspace_root, query: &str| {
+            let (events, receiver) = mpsc::channel();
+            let transport = Arc::new(MentionTransport {
+                events,
+                workspace_root,
+                canvas_requests: AtomicU64::new(0),
+            });
+            let session = PiChatSession::new(transport.clone());
+            session.dispatch_command(Envelope {
+                cmd: Some("list_mention_targets".into()),
+                request_id: Some("mention-1".into()),
+                query: Some(query.into()),
+                ..Default::default()
+            });
+            let response = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(transport.canvas_requests.load(Ordering::Relaxed), 0);
+            response
+        };
+
+        let found = search(Some(support.clone()), "BUTTON");
+        let unmatched = search(Some(support), "missing");
+        let no_workspace = search(None, "");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(
+            found,
+            json!({
+                "channel": CHANNEL, "event": "mention_targets_result", "requestId": "mention-1",
+                "ok": true, "workspaceSelected": true, "files": ["src/Button.tsx"],
+            })
+        );
+        assert_eq!(unmatched["workspaceSelected"], true);
+        assert_eq!(unmatched["files"], json!([]));
+        assert_eq!(no_workspace["workspaceSelected"], false);
+        assert_eq!(no_workspace["files"], json!([]));
     }
 
     #[test]
