@@ -22,6 +22,7 @@ mod file_load;
 #[cfg(windows)]
 mod figma_scheme;
 mod frame_colors;
+mod gradients;
 #[cfg(windows)]
 mod frame;
 mod game_mode;
@@ -417,6 +418,7 @@ fn main() {
             toolbar::init(&settings);
             adjustments::init(&settings);
             color_adjustments::init(&settings);
+            gradients::init(&settings);
             ai_actions::init(&settings);
             three_d::init(&settings);
             copy_code::init(&settings);
