@@ -349,6 +349,81 @@ function extractToolNodeIds(args) {
   return out.slice(0, 8);
 }
 
+const CONTENT_EXPORT_EXT = {
+  js: 'js',
+  javascript: 'js',
+  jsx: 'jsx',
+  ts: 'ts',
+  typescript: 'ts',
+  tsx: 'tsx',
+  json: 'json',
+  css: 'css',
+  html: 'html',
+  xml: 'xml',
+  rust: 'rs',
+  rs: 'rs',
+  py: 'py',
+  python: 'py',
+  sh: 'sh',
+  bash: 'sh',
+  powershell: 'ps1',
+  pwsh: 'ps1',
+  sql: 'sql',
+};
+
+function defaultContentExportName(kind, language) {
+  if (kind === 'table') return 'table.md';
+  const ext = CONTENT_EXPORT_EXT[String(language ?? '').trim().toLowerCase()] || 'txt';
+  return `snippet.${ext}`;
+}
+
+function buildSafeCodeFence(text, language = '') {
+  let maxTicks = 2;
+  const matches = String(text ?? '').match(/`+/g);
+  if (matches) {
+    for (const m of matches) {
+      if (m.length > maxTicks) maxTicks = m.length;
+    }
+  }
+  const fence = '`'.repeat(maxTicks + 1);
+  const lang = String(language ?? '').trim().replace(/[^A-Za-z0-9_.+-]/g, '');
+  return `${fence}${lang}\n${String(text ?? '')}\n${fence}`;
+}
+
+function findClosestClass(node, className) {
+  let cur = node;
+  while (cur) {
+    if (cur.nodeType === 1) {
+      if (cur.classList?.contains?.(className)) return cur;
+      if (String(cur.className || '').split(/\s+/).includes(className)) return cur;
+    }
+    cur = cur.parentNode || cur.parentElement || null;
+  }
+  return null;
+}
+
+function isDescendantOf(node, ancestor) {
+  let cur = node;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parentNode || cur.parentElement || null;
+  }
+  return false;
+}
+
+function getElementText(node) {
+  if (!node) return '';
+  if (node.nodeType === 3) return String(node.textContent ?? '');
+  if (node.textContent) return String(node.textContent);
+  const list = node.childNodes || node.children;
+  if (list && list.length > 0) {
+    let out = '';
+    for (const child of list) out += getElementText(child);
+    return out;
+  }
+  return '';
+}
+
 export class ThreadViewport {
   constructor(rootEl, options = {}) {
     this.root = rootEl;
@@ -364,6 +439,9 @@ export class ThreadViewport {
     this.onAnswerQuestion = typeof options.onAnswerQuestion === 'function' ? options.onAnswerQuestion : null;
     this.onSwitchBranch = typeof options.onSwitchBranch === 'function' ? options.onSwitchBranch : null;
     this.onForkToNewSession = typeof options.onForkToNewSession === 'function' ? options.onForkToNewSession : null;
+    this.onOpenExternalUrl = typeof options.onOpenExternalUrl === 'function' ? options.onOpenExternalUrl : null;
+    this.onExportText = typeof options.onExportText === 'function' ? options.onExportText : null;
+    this.onQuoteSelection = typeof options.onQuoteSelection === 'function' ? options.onQuoteSelection : null;
     this.pinnedToBottom = true;
     this.disclosurePaused = false;
     this.actionsDisabled = false;
@@ -376,31 +454,45 @@ export class ThreadViewport {
     this.markdownRafId = null;
     this.blobUrls = new Set();
     this.lastLightboxCopyAt = 0;
+    this.searchMatches = [];
+    this.searchActiveIndex = -1;
+    this.searchQuery = '';
+    this.quoteSelectionText = '';
     this.lightbox = this.createLightbox();
+    this.contentLightbox = this.createContentLightbox();
+    this.quotePopover = this.createQuotePopover();
 
     this.viewport.addEventListener('scroll', () => {
       const distance = this.viewport.scrollHeight - this.viewport.scrollTop - this.viewport.clientHeight;
       if (distance > BOTTOM_THRESHOLD_PX) {
         this.pinnedToBottom = false;
       } else {
-        // Reaching the bottom manually re-enables follow even after a tool/reasoning disclosure paused it.
+        // Reaching the bottom manually re-enables follow even after a tool/reasoning disclosure paused it
         this.pinnedToBottom = true;
       }
       this.disclosurePaused = false;
+      this.hideQuotePopover();
       this.updateScrollButton();
+    });
+
+    this.viewport.addEventListener('mouseup', () => {
+      this.updateQuoteSelectionPopover();
+    });
+    this.viewport.addEventListener('selectionchange', () => {
+      this.updateQuoteSelectionPopover();
     });
 
     this.viewport.addEventListener('click', event => {
       const summary = event?.target?.closest?.('summary');
       if (summary && summary.parentElement?.tagName === 'DETAILS') {
-        // Pause immediately before the browser's async `toggle` task fires.
+        // Pause immediately before the browser's async `toggle` task fires
         this.pinnedToBottom = false;
         this.disclosurePaused = true;
       }
     }, true);
 
     this.viewport.addEventListener('toggle', event => {
-      // Pausing auto-scroll when the user toggles a tool/reasoning <details> keeps reading rock-solid.
+      // Pausing auto-scroll when the user toggles a tool/reasoning <details> keeps reading rock-solid
       const target = event?.target;
       if (target && target.tagName && target.tagName !== 'DETAILS') return;
       this.pinnedToBottom = false;
@@ -417,14 +509,24 @@ export class ThreadViewport {
       : (typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : null);
     if (keyTarget) {
       keyTarget.addEventListener('keydown', event => {
-        if (this.lightbox.overlay.hidden) return;
         if (event.key === 'Escape') {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          event.stopImmediatePropagation?.();
-          this.closeImagePreview();
+          if (this.isContentPreviewOpen()) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            event.stopImmediatePropagation?.();
+            this.closeContentPreview();
+            return;
+          }
+          if (!this.lightbox.overlay.hidden) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            event.stopImmediatePropagation?.();
+            this.closeImagePreview();
+            return;
+          }
           return;
         }
+        if (this.lightbox.overlay.hidden) return;
         const key = String(event.key || '').toLowerCase();
         if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && key === 'c') {
           const selected = typeof window !== 'undefined' ? window.getSelection?.()?.toString?.() : '';
@@ -442,6 +544,9 @@ export class ThreadViewport {
         if (selected) return;
         event.preventDefault?.();
         void this.copyLightboxImage();
+      });
+      document.addEventListener('selectionchange', () => {
+        this.updateQuoteSelectionPopover();
       });
     }
   }
@@ -593,6 +698,259 @@ export class ThreadViewport {
     this.lightbox.originalUrl = null;
   }
 
+  createContentLightbox() {
+    const overlay = document.createElement('div');
+    overlay.className = 'aui-content-lightbox';
+    overlay.hidden = true;
+    overlay.tabIndex = -1;
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', '内容全屏预览');
+
+    const panel = document.createElement('div');
+    panel.className = 'aui-content-lightbox-panel';
+
+    const header = document.createElement('div');
+    header.className = 'aui-content-lightbox-header';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'aui-content-lightbox-title';
+
+    const actions = document.createElement('div');
+    actions.className = 'aui-content-lightbox-actions';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'aui-content-lightbox-btn';
+    copyBtn.setAttribute('data-action', 'copy');
+    copyBtn.textContent = '复制';
+
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'aui-content-lightbox-btn';
+    exportBtn.setAttribute('data-action', 'export');
+    exportBtn.textContent = '导出';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aui-content-lightbox-close';
+    closeBtn.setAttribute('data-action', 'close');
+    closeBtn.textContent = '关闭';
+    closeBtn.setAttribute('aria-label', '关闭预览');
+
+    const body = document.createElement('div');
+    body.className = 'aui-content-lightbox-body';
+
+    const state = { overlay, panel, titleEl, copyBtn, exportBtn, closeBtn, body, payload: null };
+
+    this.bindCopyFeedback(copyBtn, () => state.payload?.text ?? '', '复制');
+    exportBtn.addEventListener('click', () => {
+      if (!state.payload) return;
+      this.onExportText?.({
+        defaultName: defaultContentExportName(state.payload.kind, state.payload.language),
+        content: state.payload.text,
+      });
+    });
+    closeBtn.addEventListener('click', () => this.closeContentPreview());
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay) this.closeContentPreview();
+    });
+
+    actions.append(copyBtn, exportBtn, closeBtn);
+    header.append(titleEl, actions);
+    panel.append(header, body);
+    overlay.append(panel);
+    this.root.append(overlay);
+    return state;
+  }
+
+  isContentPreviewOpen() {
+    return Boolean(this.contentLightbox?.overlay && !this.contentLightbox.overlay.hidden);
+  }
+
+  openContentPreview({ title = '', kind = 'code', text = '', language = '' } = {}) {
+    const normalizedKind = kind === 'table' ? 'table' : 'code';
+    const rawText = String(text ?? '');
+    const lang = String(language ?? '');
+    const displayTitle = stripTrailingPeriod(title)
+      || (normalizedKind === 'table' ? '表格预览' : (lang ? `${lang} 代码` : '代码预览'));
+
+    this.contentLightbox.payload = {
+      title: displayTitle,
+      kind: normalizedKind,
+      text: rawText,
+      language: lang,
+    };
+    this.contentLightbox.titleEl.textContent = displayTitle;
+    this.contentLightbox.overlay.setAttribute('data-kind', normalizedKind);
+    const mdSource = normalizedKind === 'table'
+      ? rawText
+      : buildSafeCodeFence(rawText, lang);
+    this.renderMarkdownInto(this.contentLightbox.body, mdSource, { disableCollapsible: true });
+    this.contentLightbox.overlay.hidden = false;
+    this.contentLightbox.closeBtn.focus?.();
+  }
+
+  closeContentPreview() {
+    if (!this.contentLightbox) return;
+    this.contentLightbox.payload = null;
+    this.contentLightbox.overlay.hidden = true;
+    this.contentLightbox.body.replaceChildren();
+  }
+
+  createQuotePopover() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'aui-quote-popover';
+    btn.setAttribute('data-action', 'quote-selection');
+    btn.textContent = '引用追问';
+    btn.hidden = true;
+    btn.addEventListener('mousedown', event => {
+      event?.preventDefault?.();
+    });
+    btn.addEventListener('click', event => {
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      const selected = this.quoteSelectionText;
+      this.hideQuotePopover();
+      if (selected) {
+        this.onQuoteSelection?.(selected);
+      }
+    });
+    this.root.append(btn);
+    return btn;
+  }
+
+  hideQuotePopover() {
+    this.quoteSelectionText = '';
+    if (this.quotePopover) {
+      this.quotePopover.hidden = true;
+    }
+  }
+
+  updateQuoteSelectionPopover() {
+    if (!this.quotePopover) return;
+    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    if (!sel) {
+      this.hideQuotePopover();
+      return;
+    }
+    const selectedText = String(sel.toString?.() ?? '').trim();
+    if (!selectedText) {
+      this.hideQuotePopover();
+      return;
+    }
+    const anchor = sel.anchorNode ?? null;
+    const focus = sel.focusNode ?? null;
+    let range = null;
+    if (typeof sel.getRangeAt === 'function' && (sel.rangeCount ?? 0) > 0) {
+      try {
+        range = sel.getRangeAt(0);
+      } catch {
+        range = null;
+      }
+    }
+    const anchorContent = anchor ? findClosestClass(anchor, 'aui-assistant-content') : null;
+    const focusContent = focus ? findClosestClass(focus, 'aui-assistant-content') : null;
+    const rangeContent = range?.commonAncestorContainer
+      ? findClosestClass(range.commonAncestorContainer, 'aui-assistant-content')
+      : null;
+
+    let valid = false;
+    if (anchor || focus) {
+      const aOk = !anchor || (Boolean(anchorContent) && isDescendantOf(anchorContent, this.viewport));
+      const fOk = !focus || (Boolean(focusContent) && isDescendantOf(focusContent, this.viewport));
+      valid = aOk && fOk && Boolean(anchorContent || focusContent);
+    } else if (rangeContent) {
+      valid = isDescendantOf(rangeContent, this.viewport);
+    }
+
+    if (!valid) {
+      this.hideQuotePopover();
+      return;
+    }
+
+    this.quoteSelectionText = selectedText;
+    const rect = range?.getBoundingClientRect?.();
+    const rootRect = this.root.getBoundingClientRect?.();
+    if (rect && rootRect && (rect.width > 0 || rect.height > 0)) {
+      const left = Math.max(8, Math.round(rect.left - rootRect.left));
+      const top = Math.max(8, Math.round(rect.top - rootRect.top - 34));
+      this.quotePopover.style.left = `${left}px`;
+      this.quotePopover.style.top = `${top}px`;
+    }
+    this.quotePopover.hidden = false;
+  }
+
+  clearSearch() {
+    for (const article of this.searchMatches) {
+      article.removeAttribute?.('data-search-match');
+      article.removeAttribute?.('data-search-active');
+      if (article.dataset) {
+        delete article.dataset.searchMatch;
+        delete article.dataset.searchActive;
+      }
+    }
+    for (const child of this.viewport.children || []) {
+      if (child.nodeType !== 1) continue;
+      if (child.dataset?.searchMatch !== undefined || child.dataset?.searchActive !== undefined) {
+        child.removeAttribute?.('data-search-match');
+        child.removeAttribute?.('data-search-active');
+        delete child.dataset.searchMatch;
+        delete child.dataset.searchActive;
+      }
+    }
+    this.searchMatches = [];
+    this.searchActiveIndex = -1;
+    this.searchQuery = '';
+  }
+
+  searchMessages(query) {
+    this.clearSearch();
+    const needle = String(query ?? '').trim().toLowerCase();
+    if (!needle) {
+      return { total: 0, current: 0 };
+    }
+    this.searchQuery = needle;
+    for (const child of this.viewport.children || []) {
+      if (child.nodeType !== 1) continue;
+      const classes = String(child.className || '').split(/\s+/);
+      if (!classes.includes('aui-user-message') && !classes.includes('aui-assistant-message')) continue;
+      const contentEl = child.querySelector('.aui-user-message-content') || child.querySelector('.aui-assistant-content');
+      if (!contentEl) continue;
+      if (getElementText(contentEl).toLowerCase().includes(needle)) {
+        child.setAttribute('data-search-match', 'true');
+        this.searchMatches.push(child);
+      }
+    }
+    if (this.searchMatches.length === 0) {
+      return { total: 0, current: 0 };
+    }
+    this.searchActiveIndex = 0;
+    const active = this.searchMatches[0];
+    active.setAttribute('data-search-active', 'true');
+    active.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    return { total: this.searchMatches.length, current: 1 };
+  }
+
+  stepSearchMatch(delta = 1) {
+    const len = this.searchMatches.length;
+    if (len === 0) {
+      return { total: 0, current: 0 };
+    }
+    const prev = this.searchMatches[this.searchActiveIndex];
+    if (prev) {
+      prev.removeAttribute?.('data-search-active');
+      if (prev.dataset) delete prev.dataset.searchActive;
+    }
+    const step = Number(delta) || 0;
+    this.searchActiveIndex = ((this.searchActiveIndex + step) % len + len) % len;
+    const next = this.searchMatches[this.searchActiveIndex];
+    next.setAttribute('data-search-active', 'true');
+    next.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    return { total: len, current: this.searchActiveIndex + 1 };
+  }
+
   createPreviewableImage(src, alt, buttonLabel, meta = null) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -686,10 +1044,15 @@ export class ThreadViewport {
     return url;
   }
 
-  renderMarkdownInto(container, text) {
-    const mdOptions = {};
+  renderMarkdownInto(container, text, extraOptions = {}) {
+    const mdOptions = {
+      onOpenFullscreen: payload => this.openContentPreview(payload),
+      ...extraOptions,
+    };
     if (this.onCopy) mdOptions.onCopy = this.onCopy;
     if (this.onRevealNode) mdOptions.onRevealNode = this.onRevealNode;
+    if (this.onOpenExternalUrl) mdOptions.onOpenExternalUrl = this.onOpenExternalUrl;
+    if (this.onExportText) mdOptions.onExportText = this.onExportText;
     renderSafeMarkdown(container, text, mdOptions);
   }
 
@@ -1967,6 +2330,9 @@ export class ThreadViewport {
 
   clear() {
     this.closeImagePreview();
+    this.closeContentPreview();
+    this.hideQuotePopover();
+    this.clearSearch();
     if (this.markdownRafId !== null) {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.markdownRafId);
