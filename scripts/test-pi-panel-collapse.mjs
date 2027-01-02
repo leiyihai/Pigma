@@ -337,3 +337,120 @@ test('Pi draft header includes top-right collapse button wired to hide_panel', (
   assert.match(appJs, /cmd:\s*'hide_panel'/);
   assert.match(appJs, /collapseButton/);
 });
+
+test('Pi Panel stays sticky across tab switches without sending /hide on visibilitychange', () => {
+  const tabA = createHarness();
+  tabA.win.__pigmaPiToggle();
+  assert.equal(tabA.win.__pigmaPiState().open, true);
+  assert.equal(tabA.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
+
+  // Switching away from Tab A hides the document but must not emit /hide
+  const beforeHideCount = tabA.signals.filter(u => u === 'https://pi-panel.ligma.invalid/hide').length;
+  tabA.doc.hidden = true;
+  tabA.doc.dispatchEvent({ type: 'visibilitychange' });
+  const afterHideCount = tabA.signals.filter(u => u === 'https://pi-panel.ligma.invalid/hide').length;
+  assert.equal(afterHideCount, beforeHideCount, 'visibilitychange hidden must not send /hide');
+  assert.equal(tabA.win.__pigmaPiState().open, false);
+  assert.equal(tabA.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
+
+  // Returning to Tab A queries /status so the host can restore if still sticky-open
+  tabA.doc.hidden = false;
+  tabA.doc.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(tabA.signals.at(-1), 'https://pi-panel.ligma.invalid/status');
+
+  // Restoring onto Design Tab B collapses Tab B Properties Panel and sends /restore flush right
+  const tabB = createHarness();
+  assert.equal(tabB.win.__pigmaPiRestore({ coexist: false }), true);
+  assert.equal(tabB.win.__pigmaPiState().open, true);
+  assert.equal(tabB.win.__pigmaPiState().collapsedByPi, true);
+  assert.equal(tabB.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
+  const restoreSignal = tabB.signals.find(u => u.startsWith('https://pi-panel.ligma.invalid/restore?'));
+  assert.ok(restoreSignal, 'Expected /restore signal on Tab B');
+  const [bx, , bw] = restoreSignal.split('?')[1].split(',').map(Number);
+  assert.equal(bx + bw, tabB.win.innerWidth);
+
+  // Restoring onto Design Tab C in coexist mode keeps Properties Panel visible side-by-side
+  const tabC = createHarness();
+  assert.equal(tabC.win.__pigmaPiRestore({ coexist: true }), true);
+  assert.equal(tabC.win.__pigmaPiState().open, true);
+  assert.equal(tabC.win.__pigmaPiState().coexisting, true);
+  assert.equal(tabC.win.__pigmaPiState().collapsedByPi, false);
+  assert.equal(tabC.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
+  const coexistRestore = tabC.signals.find(u => u.startsWith('https://pi-panel.ligma.invalid/restore?'));
+  assert.ok(coexistRestore, 'Expected /restore signal on Tab C');
+  const [cx, , cw] = coexistRestore.split('?')[1].split(',').map(Number);
+  assert.equal(cx + cw, tabC.rightSidebar.getBoundingClientRect().left);
+});
+
+test('window.__pigmaPiToggleProperties swaps between collapsed and side-by-side coexist modes', () => {
+  const h = createHarness();
+  assert.equal(h.win.__pigmaPiToggleProperties(), false);
+
+  h.win.__pigmaPiToggle();
+  assert.equal(h.win.__pigmaPiState().collapsedByPi, true);
+  assert.equal(h.win.__pigmaPiState().coexisting, false);
+
+  // Swap to coexist mode
+  assert.equal(h.win.__pigmaPiToggleProperties(), true);
+  assert.equal(h.win.__pigmaPiState().collapsedByPi, false);
+  assert.equal(h.win.__pigmaPiState().coexisting, true);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), false);
+  assert.ok(h.signals.includes('https://pi-panel.ligma.invalid/coexist?1'));
+  const coexistPlace = [...h.signals].reverse().find(u => u.startsWith('https://pi-panel.ligma.invalid/place?'));
+  assert.ok(coexistPlace, 'Expected /place signal when entering coexist mode');
+  const [cx, , cw] = coexistPlace.split('?')[1].split(',').map(Number);
+  assert.equal(cx + cw, h.rightSidebar.getBoundingClientRect().left);
+
+  // Swap back to collapsed full-canvas mode
+  assert.equal(h.win.__pigmaPiToggleProperties(), true);
+  assert.equal(h.win.__pigmaPiState().collapsedByPi, true);
+  assert.equal(h.win.__pigmaPiState().coexisting, false);
+  assert.equal(h.rightSidebar.hasAttribute('data-pigma-pi-collapsed'), true);
+  assert.ok(h.signals.includes('https://pi-panel.ligma.invalid/coexist?0'));
+  const collapsedPlace = [...h.signals].reverse().find(u => u.startsWith('https://pi-panel.ligma.invalid/place?'));
+  const [fx, , fw] = collapsedPlace.split('?')[1].split(',').map(Number);
+  assert.equal(fx + fw, h.win.innerWidth);
+});
+
+test('Ctrl+Shift+` opens Pi Panel with /open_selection and keeps it open if already open', () => {
+  const h = createHarness();
+  const dispatchCtrlShiftBackquote = () => {
+    h.doc.dispatchEvent({
+      type: 'keydown',
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: true,
+      metaKey: false,
+      repeat: false,
+      code: 'Backquote',
+      key: '~',
+      preventDefault() {},
+      stopImmediatePropagation() {},
+    });
+  };
+
+  // Closed -> opens with /open_selection
+  dispatchCtrlShiftBackquote();
+  assert.equal(h.win.__pigmaPiState().open, true);
+  assert.equal(h.win.__pigmaPiState().collapsedByPi, true);
+  const firstSel = h.signals.filter(u => u.startsWith('https://pi-panel.ligma.invalid/open_selection?'));
+  assert.equal(firstSel.length, 1);
+
+  // Already open -> stays open and emits /open_selection again
+  dispatchCtrlShiftBackquote();
+  assert.equal(h.win.__pigmaPiState().open, true);
+  assert.equal(h.win.__pigmaPiState().collapsedByPi, true);
+  const secondSel = h.signals.filter(u => u.startsWith('https://pi-panel.ligma.invalid/open_selection?'));
+  assert.equal(secondSel.length, 2);
+
+  // Already open in coexist mode -> stays in coexist mode and emits /open_selection
+  h.win.__pigmaPiToggleProperties();
+  assert.equal(h.win.__pigmaPiState().coexisting, true);
+  dispatchCtrlShiftBackquote();
+  assert.equal(h.win.__pigmaPiState().open, true);
+  assert.equal(h.win.__pigmaPiState().coexisting, true);
+  const thirdSel = h.signals.filter(u => u.startsWith('https://pi-panel.ligma.invalid/open_selection?'));
+  assert.equal(thirdSel.length, 3);
+  const [sx, , sw] = thirdSel[2].split('?')[1].split(',').map(Number);
+  assert.equal(sx + sw, h.rightSidebar.getBoundingClientRect().left);
+});

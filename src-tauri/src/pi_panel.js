@@ -347,14 +347,14 @@
     }, 220);
   };
 
-  const restoreRightPanel = () => {
+  const restoreRightPanel = ({ preserveCoexist = false } = {}) => {
     clearPanelAnimTimer();
     const panel = collapsedPanel;
     const saved = savedPanelStyles;
     const shouldRestore = collapsedByPi && panel && panel.isConnected;
     collapsedPanel = null;
     collapsedByPi = false;
-    coexisting = false;
+    if (!preserveCoexist) coexisting = false;
     savedPanelStyles = null;
     if (!shouldRestore) {
       if (panel) {
@@ -381,7 +381,7 @@
     }, 220);
   };
 
-  const releaseCollapsedForCoexist = () => {
+  const releaseCollapsedForCoexist = (notify = true) => {
     clearPanelAnimTimer();
     const panel = collapsedPanel;
     const saved = savedPanelStyles;
@@ -394,6 +394,7 @@
     collapsedByPi = false;
     coexisting = true;
     savedPanelStyles = null;
+    if (notify) signal('coexist', [1]);
   };
 
   const observeSize = new ResizeObserver(() => schedule());
@@ -531,7 +532,7 @@
     setStyle(resizer, 'height', `${h}px`);
   };
 
-  const stop = () => {
+  const detach = ({ preserveCoexist = true } = {}) => {
     if (!open) return;
     open = false;
     last = '';
@@ -542,7 +543,12 @@
     watched = [];
     button.setAttribute('aria-pressed', 'false');
     restoreFloatingButtons();
-    restoreRightPanel();
+    restoreRightPanel({ preserveCoexist });
+  };
+
+  const stop = () => {
+    if (!open) return;
+    detach({ preserveCoexist: false });
     signal('hide');
   };
 
@@ -623,31 +629,95 @@
     if (!frame) frame = requestAnimationFrame(update);
   }
 
-  const toggle = () => {
-    if (open) {
-      stop();
-      return;
-    }
+  const openPanel = (action = 'open', { preserveCoexist = false } = {}) => {
     const helpBtn = findHelpButton();
-    if (!helpBtn && !editorReady()) return;
+    if (!helpBtn && !editorReady()) return false;
     ensureStyle();
     if (document.body && button.parentElement !== document.body) document.body.append(button);
     if (document.body && resizer.parentElement !== document.body) document.body.append(resizer);
     const btnRect = positionButton(helpBtn);
     const rightPanel = findRightPanel();
-    const bounds = measure(rightPanel, btnRect, Boolean(rightPanel));
-    if (!bounds) return;
+    const shouldCollapse = Boolean(rightPanel) && !(preserveCoexist && coexisting);
+    const bounds = measure(shouldCollapse ? null : rightPanel, btnRect, shouldCollapse);
+    if (!bounds) return false;
     open = true;
     last = bounds.join(',');
     button.setAttribute('aria-pressed', 'true');
     hideFloatingButtons(helpBtn);
-    if (rightPanel) collapseRightPanel(rightPanel);
+    if (shouldCollapse) {
+      collapseRightPanel(rightPanel);
+    } else if (!preserveCoexist) {
+      coexisting = false;
+    }
     watchNodes([helpBtn, rightPanel]);
     syncResizer(bounds);
-    signal('open', bounds);
+    signal(action, bounds);
+    return true;
   };
+
+  const toggle = () => {
+    if (open) {
+      stop();
+      return;
+    }
+    openPanel('open', { preserveCoexist: false });
+  };
+
+  const openSelection = () => {
+    openPanel('open_selection', { preserveCoexist: open });
+  };
+
+  const restore = (opts = {}) => {
+    const wantCoexist = typeof opts?.coexist === 'boolean' ? opts.coexist : coexisting;
+    if (open) {
+      schedule();
+      return true;
+    }
+    coexisting = wantCoexist;
+    return openPanel('restore', { preserveCoexist: wantCoexist });
+  };
+
+  const toggleProperties = () => {
+    if (!open) return false;
+    const helpBtn = findHelpButton();
+    const btnRect = positionButton(helpBtn);
+    if (collapsedByPi) {
+      releaseCollapsedForCoexist(true);
+      const rightPanel = findRightPanel();
+      watchNodes([helpBtn, rightPanel]);
+      const bounds = measure(rightPanel, btnRect, false);
+      if (bounds) {
+        syncResizer(bounds);
+        if (bounds.join(',') !== last) {
+          last = bounds.join(',');
+          signal('place', bounds);
+        }
+      }
+      return true;
+    }
+    const rightPanel = findRightPanel();
+    if (rightPanel) {
+      collapseRightPanel(rightPanel);
+    } else {
+      coexisting = false;
+    }
+    signal('coexist', [0]);
+    watchNodes([helpBtn, rightPanel]);
+    const bounds = measure(null, btnRect, true);
+    if (bounds) {
+      syncResizer(bounds);
+      if (bounds.join(',') !== last) {
+        last = bounds.join(',');
+        signal('place', bounds);
+      }
+    }
+    return true;
+  };
+
   window.__pigmaPiToggle = toggle;
   window.__pigmaPiHide = stop;
+  window.__pigmaPiRestore = restore;
+  window.__pigmaPiToggleProperties = toggleProperties;
   window.__pigmaPiState = () => ({ open, collapsedByPi, coexisting });
 
   button.addEventListener('click', event => {
@@ -656,11 +726,16 @@
   });
 
   document.addEventListener('keydown', event => {
-    if (event.repeat || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
-    if (event.code !== 'Backquote' && event.key !== '`') return;
+    if (event.repeat || !event.ctrlKey || event.altKey || event.metaKey) return;
+    const isBackquote = event.code === 'Backquote' || event.key === '`' || event.key === '~';
+    if (!isBackquote) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    toggle();
+    if (event.shiftKey) {
+      openSelection();
+    } else {
+      toggle();
+    }
   }, true);
 
   resizer.addEventListener('pointerdown', event => {
@@ -699,7 +774,13 @@
   resizer.addEventListener('pointerup', endDrag);
   resizer.addEventListener('pointercancel', endDrag);
 
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      detach({ preserveCoexist: true });
+    } else {
+      signal('status');
+    }
+  });
   window.addEventListener('resize', schedule);
   new MutationObserver(records => {
     for (const r of records) {

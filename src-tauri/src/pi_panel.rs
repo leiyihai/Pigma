@@ -31,6 +31,7 @@ pub fn invalidate_insert(app: &AppHandle) {
 
 pub fn on_tab_closed(app: &AppHandle, id: u32) {
     insert::on_tab_closed(app, id);
+    hide(app, id);
 }
 
 #[derive(Default)]
@@ -40,6 +41,8 @@ struct Owner(Mutex<Placement>);
 struct Placement {
     tab: Option<u32>,
     generation: u64,
+    sticky_open: bool,
+    coexist: bool,
 }
 
 impl Placement {
@@ -48,6 +51,32 @@ impl Placement {
             self.generation += 1;
         }
         self.tab = tab;
+    }
+
+    fn open_on(&mut self, tab: u32) {
+        self.sticky_open = true;
+        self.set(Some(tab));
+    }
+
+    fn hide_temporarily(&mut self, tab: u32) -> bool {
+        if self.tab == Some(tab) {
+            self.set(None);
+            return true;
+        }
+        false
+    }
+
+    fn close_explicitly(&mut self, tab: Option<u32>) -> bool {
+        self.sticky_open = false;
+        self.coexist = false;
+        let should_hide = match tab {
+            Some(id) => self.tab == Some(id),
+            None => self.tab.is_some(),
+        };
+        if should_hide {
+            self.set(None);
+        }
+        should_hide
     }
 }
 
@@ -106,8 +135,7 @@ pub fn apply_theme(app: &AppHandle, theme: &serde_json::Value) {
     chat::apply_theme(app, theme);
 }
 
-/// Hide without unloading, so returning to Pi does not recreate the draft
-pub fn hide(app: &AppHandle, id: u32) {
+fn hide_inner(app: &AppHandle, id: u32, clear_sticky: bool) {
     insert::invalidate(app);
     let Some(state) = app.try_state::<Owner>() else {
         return;
@@ -115,8 +143,12 @@ pub fn hide(app: &AppHandle, id: u32) {
     let mut hid = false;
     {
         let mut owner = state.0.lock().unwrap();
-        if owner.tab == Some(id) {
-            owner.set(None);
+        let should_hide = if clear_sticky {
+            owner.close_explicitly(Some(id))
+        } else {
+            owner.hide_temporarily(id)
+        };
+        if should_hide {
             hid = true;
             if let Some(panel) = app.get_webview(LABEL) {
                 let _ = panel.hide();
@@ -126,6 +158,11 @@ pub fn hide(app: &AppHandle, id: u32) {
     if hid {
         chat::set_panel_open(app, false);
     }
+}
+
+/// Hide without unloading, so returning to Pi does not recreate the draft
+pub fn hide(app: &AppHandle, id: u32) {
+    hide_inner(app, id, false);
 }
 
 pub(super) fn broadcast_indicator(app: &AppHandle, state: chat::PiIndicatorState) {
@@ -152,9 +189,61 @@ pub fn check_owner(app: &AppHandle) {
     let Some(state) = app.try_state::<Owner>() else {
         return;
     };
-    let id = state.0.lock().unwrap().tab;
+    let (id, sticky_open) = {
+        let owner = state.0.lock().unwrap();
+        (owner.tab, owner.sticky_open)
+    };
     if let Some(id) = id.filter(|&id| !crate::tabs::pi_panel_source(app, id)) {
-        hide(app, id);
+        if !sticky_open || crate::tabs::active_pi_tab(app).is_none() {
+            hide(app, id);
+        }
+    }
+}
+
+pub fn on_tab_activated(app: &AppHandle) {
+    let Some(state) = app.try_state::<Owner>() else {
+        return;
+    };
+    let (sticky_open, coexist, current_owner) = {
+        let owner = state.0.lock().unwrap();
+        (owner.sticky_open, owner.coexist, owner.tab)
+    };
+    if !sticky_open {
+        if let Some(id) = current_owner.filter(|&id| !crate::tabs::pi_panel_source(app, id)) {
+            hide(app, id);
+        }
+        return;
+    }
+    let Some((active_id, webview)) = crate::tabs::active_pi_tab(app) else {
+        if let Some(id) = current_owner {
+            hide(app, id);
+        }
+        return;
+    };
+    let script = format!("window.__pigmaPiRestore?.({{coexist:{coexist}}})");
+    let _ = webview.eval(&script);
+    if current_owner.is_some_and(|id| id != active_id) {
+        state.0.lock().unwrap().set(None);
+    }
+}
+
+fn maybe_restore_tab(app: &AppHandle, id: u32) {
+    if !crate::tabs::pi_panel_source(app, id) {
+        return;
+    }
+    let Some(state) = app.try_state::<Owner>() else {
+        return;
+    };
+    let (sticky_open, coexist) = {
+        let owner = state.0.lock().unwrap();
+        (owner.sticky_open, owner.coexist)
+    };
+    if !sticky_open {
+        return;
+    }
+    if let Some(webview) = crate::tabs::scriptable(app, id) {
+        let script = format!("window.__pigmaPiRestore?.({{coexist:{coexist}}})");
+        let _ = webview.eval(&script);
     }
 }
 
@@ -165,7 +254,8 @@ pub fn toggle_active(app: &AppHandle) {
     let _ = webview.eval("window.__pigmaPiToggle?.()");
 }
 
-pub(super) fn hide_active(app: &AppHandle) {
+#[allow(dead_code)]
+pub(super) fn toggle_properties_panel(app: &AppHandle) {
     let Some(state) = app.try_state::<Owner>() else {
         return;
     };
@@ -173,11 +263,25 @@ pub(super) fn hide_active(app: &AppHandle) {
         return;
     };
     if let Some(tab) = crate::tabs::scriptable(app, id) {
+        let _ = tab.eval("window.__pigmaPiToggleProperties?.()");
+    }
+}
+
+pub(super) fn hide_active(app: &AppHandle) {
+    let Some(state) = app.try_state::<Owner>() else {
+        return;
+    };
+    let id = state.0.lock().unwrap().tab;
+    let Some(id) = id else {
+        state.0.lock().unwrap().close_explicitly(None);
+        return;
+    };
+    if let Some(tab) = crate::tabs::scriptable(app, id) {
         if tab.eval("window.__pigmaPiHide?.()").is_ok() {
             return;
         }
     }
-    hide(app, id);
+    hide_inner(app, id, true);
 }
 
 pub fn signal(app: &AppHandle, id: u32, url: &Url) {
@@ -190,7 +294,7 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
         return;
     }
     if url.path() == "/hide" && url.query().is_none() {
-        hide(app, id);
+        hide_inner(app, id, true);
         if crate::tabs::pi_panel_source(app, id) {
             if let Some(tab) = crate::tabs::scriptable(app, id) {
                 let _ = tab.set_focus();
@@ -200,10 +304,23 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     }
     if url.path() == "/status" && url.query().is_none() {
         send_indicator_to_tab(app, id, chat::indicator_state(app));
+        maybe_restore_tab(app, id);
         return;
     }
-    let open = url.path() == "/open";
-    if !(open || url.path() == "/place") || !crate::tabs::pi_panel_source(app, id) {
+    if url.path() == "/coexist" {
+        if let Some(state) = app.try_state::<Owner>() {
+            let mut owner = state.0.lock().unwrap();
+            if owner.tab == Some(id) || owner.sticky_open {
+                owner.coexist = url.query() == Some("1");
+            }
+        }
+        return;
+    }
+    let path = url.path();
+    let open_selection = path == "/open_selection";
+    let open = path == "/open" || open_selection;
+    let restore = path == "/restore";
+    if !(open || restore || path == "/place") || !crate::tabs::pi_panel_source(app, id) {
         return;
     }
     let Some(query) = url.query().filter(|q| q.len() <= 24) else {
@@ -240,7 +357,10 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
         return;
     }
     let mut owner = state.0.lock().unwrap();
-    if !open && owner.tab != Some(id) {
+    if restore && !owner.sticky_open {
+        return;
+    }
+    if !(open || restore) && owner.tab != Some(id) {
         return;
     }
     let clamped_w = w.min(size.width);
@@ -264,7 +384,7 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
     {
         return;
     }
-    if open {
+    if open || restore {
         // Tabs created after the panel may have a newer child HWND
         let _ = panel.with_webview(|platform| {
             use windows::Win32::Foundation::HWND;
@@ -289,11 +409,59 @@ pub fn signal(app: &AppHandle, id: u32, url: &Url) {
             }
         });
         if panel.show().is_ok() {
-            owner.set(Some(id));
+            if open {
+                owner.open_on(id);
+            } else {
+                owner.set(Some(id));
+            }
             drop(owner);
             chat::set_panel_open(app, true);
-            let _ = panel.set_focus();
-            let _ = panel.eval("document.querySelector('textarea')?.focus()");
+            if open {
+                let _ = panel.set_focus();
+                let _ = panel.eval("document.querySelector('textarea')?.focus()");
+                if open_selection {
+                    // TODO(wave2): trigger selection refresh
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Placement;
+
+    #[test]
+    fn sticky_open_survives_temporary_hide_and_clears_on_explicit_close() {
+        let mut p = Placement::default();
+        p.open_on(1);
+        assert_eq!(p.tab, Some(1));
+        assert!(p.sticky_open);
+
+        // Switching to a non-editor tab hides temporarily without clearing sticky intent
+        assert!(p.hide_temporarily(1));
+        assert_eq!(p.tab, None);
+        assert!(p.sticky_open);
+
+        // Restoring onto another design tab preserves sticky_open
+        p.set(Some(2));
+        assert_eq!(p.tab, Some(2));
+        assert!(p.sticky_open);
+
+        // Explicit close clears sticky_open and coexist
+        p.coexist = true;
+        assert!(p.close_explicitly(Some(2)));
+        assert_eq!(p.tab, None);
+        assert!(!p.sticky_open);
+        assert!(!p.coexist);
+    }
+
+    #[test]
+    fn temporary_hide_ignores_non_owner_tab() {
+        let mut p = Placement::default();
+        p.open_on(1);
+        assert!(!p.hide_temporarily(2));
+        assert_eq!(p.tab, Some(1));
+        assert!(p.sticky_open);
     }
 }

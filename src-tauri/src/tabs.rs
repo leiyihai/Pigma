@@ -1373,6 +1373,8 @@ pub fn select(app: &AppHandle, id: u32) -> tauri::Result<()> {
     if split.is_some() {
         layout_split(app, &window);
     }
+    #[cfg(windows)]
+    crate::pi_panel::on_tab_activated(app);
     push_state(app);
     Ok(())
 }
